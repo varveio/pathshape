@@ -56,6 +56,11 @@ type TableOptions struct {
 	// fitted to it; 0 fits nothing, as for output that is not a terminal.
 	Width int
 
+	// Color enables ANSI styling for terminal output (cyan variable fields,
+	// amber cross-segment back-references, dimmed headers and notes).
+	// Width fitting and escaping always run on plain text before styling.
+	Color bool
+
 	// All prints every group and fits nothing, and shows the layouts
 	// unless View is ViewFolders.
 	All bool
@@ -92,6 +97,7 @@ type folder struct {
 type page struct {
 	lines []string
 	width int
+	color bool
 
 	// bound and cell come before a lower bound in a sentence and in a
 	// cell.
@@ -104,7 +110,7 @@ type page struct {
 // and observed is non-empty, the header appends "inventory of <observed>";
 // pass empty observed to omit it.
 func WriteTable(w io.Writer, s Summary, label, observed string, options TableOptions) error {
-	p := page{width: options.Width}
+	p := page{width: options.Width, color: options.Color}
 	if options.All {
 		p.width = 0
 	}
@@ -125,11 +131,14 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 	}
 	total := []string{size}
 	if options.Source != "" {
-		p.put(options.Source)
+		p.putStyled(options.Source, p.dim(options.Source))
 	} else if observed != "" {
 		total = append(total, source+" of "+terminal(observed))
 	}
-	p.wrap(terminal(label)+"  "+p.bound+files(s.Total.Count), total)
+	safeLabel := terminal(label)
+	plainHead := safeLabel + "  " + p.bound + files(s.Total.Count)
+	styledHead := p.bold(safeLabel) + "  " + p.bound + files(s.Total.Count)
+	p.wrapHeader(plainHead, styledHead, total)
 
 	groups := tableGroups(s.Top)
 	if s.Inference.Estimate != nil {
@@ -303,19 +312,28 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 	if p.width > 0 && slices.ContainsFunc(selected, func(g group) bool { return cells(g.display(0)) > room }) {
 		level = 1
 	}
-	p.put(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), "PATTERN"))
+	p.putDim(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), "PATTERN"))
 	for i, g := range selected {
 		title := g.display(level)
 		if p.width > 0 {
 			title = fit(title, room)
 		}
-		p.put(fmt.Sprintf("  %9s  %10s  %s", p.cell+count(g.measure.Count), p.size(g.measure, p.cell), title))
+		prefix := fmt.Sprintf("  %9s  %10s  ", p.cell+count(g.measure.Count), p.size(g.measure, p.cell))
+		plain := prefix + title
+		if p.width > 0 {
+			plain = fit(plain, p.width)
+		}
+		if strings.HasPrefix(plain, prefix) {
+			p.putRaw(prefix + p.pattern(plain[len(prefix):]))
+		} else {
+			p.putRaw(plain)
+		}
 		p.members(g)
 		if options.Fields {
 			p.fields(g, options.All)
 		}
 		if i == 0 && len(g.rows[0].Examples) > 0 {
-			p.put(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", terminalPath(g.rows[0].Examples[0])))
+			p.putDim(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", terminalPath(g.rows[0].Examples[0])))
 		}
 	}
 
@@ -329,7 +347,7 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		if more != "" {
 			parts = append(parts, more)
 		}
-		p.wrap(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), append(parts, "--all shows them"))
+		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), append(parts, "--all shows them"))
 	}
 
 	outside := "the pattern"
@@ -348,17 +366,17 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 	line := head + " · " + strings.Join(parts, " · ")
 	switch {
 	case options.All:
-		p.put(line)
+		p.putDim(line)
 		p.outsideNames(s.Outside.Sample)
 		p.branches(s, branches, options.FolderCommand)
 	case p.width > 0 && cells(line) > p.width:
-		p.wrap(head, parts)
+		p.wrapDim(head, parts)
 	default:
-		p.put(p.largestShare(s, line, branches))
+		p.putDim(p.largestShare(s, line, branches))
 	}
 
 	if s.Others.Size > 0 || s.Others.Unsized > 0 {
-		p.put("  Folders and other entries: " + p.size(s.Others, p.bound) + " on disk")
+		p.putDim("  Folders and other entries: " + p.size(s.Others, p.bound) + " on disk")
 	}
 
 	next := ""
@@ -381,7 +399,7 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		}
 	}
 	if level > 0 {
-		p.wrap("  {#} a number", []string{"{*} a name", "--fields shows ranges and counts"})
+		p.wrapDim("  {#} a number", []string{"{*} a name", "--fields shows ranges and counts"})
 	}
 	p.next(next)
 }
@@ -402,13 +420,13 @@ func (p *page) members(g group) {
 		case line == "":
 			line = indent + part
 		case p.width > 0 && cells(line)+cells(" | "+part) > p.width:
-			p.put(line)
+			p.putDim(line)
 			line = indent + part
 		default:
 			line += " | " + part
 		}
 	}
-	p.put(line)
+	p.putDim(line)
 }
 
 // coverage prints the line of what every layout of the answer holds, the
@@ -443,7 +461,7 @@ func (p *page) coverage(s Summary, layouts int, full bool) {
 	if s.Inference.SampleSize != nil {
 		parts = append(parts, "from "+count(*s.Inference.SampleSize)+" sampled names")
 	}
-	p.wrap(head, parts)
+	p.wrapDim(head, parts)
 }
 
 // largestShare is the line of what is outside the layouts with, after it,
@@ -574,7 +592,7 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		shown, folded = groups[:10], groups[10:]
 	}
 
-	p.put("      SHARE  PATTERN")
+	p.putDim("      SHARE  PATTERN")
 	for gi, g := range shown {
 		var groupShare float64
 		for _, row := range g.rows {
@@ -589,17 +607,25 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		if len(g.rows) > 1 && len(g.suffixes) > 0 {
 			title = "per suffix: " + title
 		}
-		rowLine := fmt.Sprintf("  %9s  %s", formatEstimateShare(groupShare), terminal(title))
+		prefix := fmt.Sprintf("  %9s  ", formatEstimateShare(groupShare))
+		rowLine := prefix + terminal(title)
 		if p.width > 0 && cells(rowLine) > p.width {
 			rowLine = truncateLine(rowLine, p.width)
 		}
-		p.put(rowLine)
+		if p.width > 0 {
+			rowLine = fit(rowLine, p.width)
+		}
+		if strings.HasPrefix(rowLine, prefix) {
+			p.putRaw(prefix + p.pattern(rowLine[len(prefix):]))
+		} else {
+			p.putRaw(rowLine)
+		}
 		if gi == 0 && len(g.rows) > 0 && len(g.rows[0].Examples) > 0 {
 			ex := fmt.Sprintf("%13se.g. %s", "", terminalPath(g.rows[0].Examples[0]))
 			if p.width > 0 && cells(ex) > p.width {
 				ex = truncateLine(ex, p.width)
 			}
-			p.put(ex)
+			p.putDim(ex)
 		}
 	}
 	if len(folded) > 0 {
@@ -714,14 +740,22 @@ func (p *page) folderTable(s Summary, options TableOptions) []folder {
 		case s.FoldersCapped:
 			heading = "FOLDER (each holds 5% of the bytes or more)"
 		}
-		p.put(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), heading))
+		p.putDim(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), heading))
 	}
 	for _, f := range shown {
 		mark := ""
 		if f.layout {
-			mark = "  · has a pattern"
+			mark = "  " + p.cyan("· has a pattern")
 		}
-		p.put(fmt.Sprintf("  %9s  %10s  %s/%s", p.cell+count(f.measure.Count), p.size(f.measure, p.cell), terminalPath(f.name), mark))
+		plain := fmt.Sprintf("  %9s  %10s  %s/", p.cell+count(f.measure.Count), p.size(f.measure, p.cell), terminalPath(f.name))
+		if f.layout {
+			plain += "  · has a pattern"
+		}
+		if p.width > 0 && cells(plain) > p.width {
+			p.put(plain)
+		} else {
+			p.putRaw(fmt.Sprintf("  %9s  %10s  %s/%s", p.cell+count(f.measure.Count), p.size(f.measure, p.cell), terminalPath(f.name), mark))
+		}
 	}
 
 	overlap := slices.Contains(s.Inference.Reasons, folderOverlap)
@@ -1032,6 +1066,10 @@ func (p *page) next(command string) {
 	if command == "" || p.width > 0 && cells(line) > p.width {
 		return
 	}
+	if p.color {
+		p.lines = append(p.lines, p.dim("  Next:")+" "+command)
+		return
+	}
 	p.lines = append(p.lines, line)
 }
 
@@ -1049,6 +1087,54 @@ func (p *page) wrap(head string, parts []string) {
 		line += " · " + part
 	}
 	p.put(line)
+}
+
+func (p *page) wrapDim(head string, parts []string) {
+	line := head
+	for _, part := range parts {
+		if p.width > 0 && cells(line)+cells(" · "+part) > p.width {
+			p.putDim(line)
+			line = "    " + part
+			continue
+		}
+		line += " · " + part
+	}
+	p.putDim(line)
+}
+
+func (p *page) wrapHeader(plainHead, styledHead string, parts []string) {
+	plain := plainHead
+	styled := styledHead
+	for _, part := range parts {
+		if p.width > 0 && cells(plain)+cells(" · "+part) > p.width {
+			p.putStyled(plain, styled)
+			plain = "    " + part
+			styled = plain
+			continue
+		}
+		plain += " · " + part
+		styled += " · " + part
+	}
+	p.putStyled(plain, styled)
+}
+
+func (p *page) putRaw(line string) {
+	p.lines = append(p.lines, line)
+}
+
+func (p *page) putDim(line string) {
+	if p.width > 0 {
+		line = fit(line, p.width)
+	}
+	p.lines = append(p.lines, p.dim(line))
+}
+
+func (p *page) putStyled(plain, styled string) {
+	if p.width > 0 && cells(plain) > p.width {
+		p.put(plain)
+		return
+	}
+	p.lines = append(p.lines, styled)
 }
 
 // wrapProse prints prose text word-wrapped to p.width with indent on each line,

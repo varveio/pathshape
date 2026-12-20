@@ -652,3 +652,57 @@ func TestCLISelectAndOutside(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIColorSuppression(t *testing.T) {
+	in := strings.Join([]string{
+		"100\tdata/HG00096/HG00096.cram",
+		"100\tdata/HG00171/HG00171.cram",
+		"100\tdata/NA12878/NA12878.cram",
+		"100\tdata/NA19240/NA19240.cram",
+	}, "\n") + "\n"
+
+	// Non-terminal buffer stdout must never emit ANSI escapes.
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), nil, strings.NewReader(in), &out, &errBuf); code != exitOK {
+		t.Fatalf("default table exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("non-terminal output contained ANSI escapes:\n%q", out.String())
+	}
+
+	// Explicit --no-color flag is accepted and emits plain text.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--no-color"}, strings.NewReader(in), &out, &errBuf); code != exitOK {
+		t.Fatalf("--no-color exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("--no-color output contained ANSI escapes:\n%q", out.String())
+	}
+
+	// Regular files, --no-color, NO_COLOR, and TERM=dumb all disable stdoutColor.
+	tmp, err := os.CreateTemp(t.TempDir(), "out-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.Close()
+	if stdoutColor(tmp, false) {
+		t.Fatal("stdoutColor returned true for a regular file")
+	}
+	if stdoutColor(&out, false) {
+		t.Fatal("stdoutColor returned true for bytes.Buffer")
+	}
+	if stdoutColor(tmp, true) {
+		t.Fatal("stdoutColor returned true with --no-color")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	if stdoutColor(os.Stdout, false) {
+		t.Fatal("stdoutColor returned true when NO_COLOR is set")
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if stdoutColor(os.Stdout, false) {
+		t.Fatal("stdoutColor returned true when TERM=dumb")
+	}
+}

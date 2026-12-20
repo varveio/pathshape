@@ -110,6 +110,7 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 `WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):
 
 - `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders and word-wrap legend prose).
+- `TableOptions.Color` enables restrained ANSI styling for terminal output (cyan variable placeholders, amber cross-segment back-references, dimmed headers and notes); width fitting and control-character escaping always run on plain text before styling.
 - `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
 - `TableOptions.All` disables folding of smaller rows.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.

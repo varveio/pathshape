@@ -57,6 +57,7 @@ type cliConfig struct {
 	folders       bool
 	patterns      bool
 	width         int
+	noColor       bool
 	bufferSize    int64
 	selectGroup   int
 	selectOutside bool
@@ -215,6 +216,7 @@ Output:
   --folders           show immediate folders instead of patterns
   --patterns          show patterns even when the summary abstains
   --width N           table width in terminal columns (0 for unlimited) (default 0)
+  --no-color          disable ANSI color in terminal output
 
 Info:
   -h, --help          print this help message
@@ -254,6 +256,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.BoolVar(&cfg.folders, "folders", false, "show immediate folders instead of patterns")
 	fs.BoolVar(&cfg.patterns, "patterns", false, "show patterns even when the summary abstains")
 	fs.IntVar(&cfg.width, "width", 0, "table width in terminal columns (0 for unlimited)")
+	fs.BoolVar(&cfg.noColor, "no-color", false, "disable ANSI color in terminal output")
 	fs.Int64Var(&cfg.bufferSize, "buffer", 16<<20, "in-memory stdin buffer in bytes before spilling to a temp file")
 	fs.BoolVar(&cfg.showVer, "version", false, "print version and algorithm details")
 
@@ -509,6 +512,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 
 	opts := pathshape.TableOptions{
 		Width:  cfg.width,
+		Color:  stdoutColor(stdout, cfg.noColor),
 		All:    cfg.all,
 		Fields: cfg.fields,
 	}
@@ -543,6 +547,23 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		fmt.Fprintf(stderr, "note: %d %s had unknown size and are excluded from byte totals\n", summary.Total.Unsized, unit)
 	}
 	return nil
+}
+
+// stdoutColor reports whether terminal ANSI color should be enabled for w.
+// Non-terminals, --no-color, non-empty NO_COLOR, and TERM=dumb disable color.
+func stdoutColor(w io.Writer, noColor bool) bool {
+	if noColor || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 type passFingerprint struct {
