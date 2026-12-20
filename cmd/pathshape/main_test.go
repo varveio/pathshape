@@ -489,6 +489,85 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 	if one.Total.Count != 1 {
 		t.Fatalf("1-line tab dropped: %+v", one.Total)
 	}
+
+	// 6. Tab-containing first path followed by an ordinary path stays plain paths.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader("dir\tname/a.txt\nplain/b.txt\n"), &out, &errBuf); code != exitOK {
+		t.Fatalf("tab path + plain path exit=%d stderr=%s", code, errBuf.String())
+	}
+	var mixed pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &mixed); err != nil {
+		t.Fatal(err)
+	}
+	if mixed.Total.Count != 2 || !strings.Contains(out.String(), `"unsized_files": 2`) {
+		t.Fatalf("tab path + plain path mismatch: %+v\n%s", mixed.Total, out.String())
+	}
+
+	// 7. TSV header followed by blank lines before numeric rows is skipped cleanly.
+	out.Reset()
+	errBuf.Reset()
+	blankHeader := "size_bytes\tpath\n\n100\tlogs/a-01.log\n200\tlogs/a-02.log\n"
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader(blankHeader), &out, &errBuf); code != exitOK {
+		t.Fatalf("header + blank line exit=%d stderr=%s", code, errBuf.String())
+	}
+	var blankSum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &blankSum); err != nil {
+		t.Fatal(err)
+	}
+	if blankSum.Total.Count != 2 || blankSum.Total.Size != 300 || strings.Contains(out.String(), `"unsized_files"`) {
+		t.Fatalf("header + blank line mismatch: %+v\n%s", blankSum.Total, out.String())
+	}
+
+	// 8. Explicit --input=size-key rejects a non-numeric header row.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--input", "size-key"}, strings.NewReader("size\tpath\n10\ta.txt\n"), &out, &errBuf); code != exitError {
+		t.Fatalf("explicit size-key header exit=%d, want %d", code, exitError)
+	}
+
+	// 9. --emit-rules refuses overwriting a same-file hard-link alias.
+	hardAlias := filepath.Join(dir, "list-alias.tsv")
+	if err := os.Link(listFile, hardAlias); err == nil {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), []string{"--emit-rules", hardAlias, listFile}, nil, &out, &errBuf); code != exitUsage {
+			t.Fatalf("--emit-rules hard-link alias exit=%d, want %d", code, exitUsage)
+		}
+	}
+
+	// 10. --help writes to stdout with empty stderr.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("--help exit=%d, want %d", code, exitOK)
+	}
+	if !strings.Contains(out.String(), "Usage: pathshape") || errBuf.Len() != 0 {
+		t.Fatalf("--help stdout/stderr mismatch: out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	// 11. Leading ./ normalization matches between plain paths and -0 NUL input.
+	plainIn := "./sub/item-01.csv\n./sub/item-02.csv\n./sub/item-03.csv\n"
+	nullIn := "./sub/item-01.csv\x00./sub/item-02.csv\x00./sub/item-03.csv\x00"
+	var outPlain, outNull bytes.Buffer
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json", "--prefix", "sub"}, strings.NewReader(plainIn), &outPlain, &errBuf); code != exitOK {
+		t.Fatalf("plain ./ exit=%d stderr=%s", code, errBuf.String())
+	}
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--json", "--prefix", "sub"}, strings.NewReader(nullIn), &outNull, &errBuf); code != exitOK {
+		t.Fatalf("null ./ exit=%d stderr=%s", code, errBuf.String())
+	}
+	if outPlain.String() != outNull.String() {
+		t.Fatalf("plain vs -0 ./ JSON diverged:\nplain: %s\nnull:  %s", outPlain.String(), outNull.String())
+	}
+	var normSum pathshape.Summary
+	if err := json.Unmarshal(outPlain.Bytes(), &normSum); err != nil {
+		t.Fatal(err)
+	}
+	if normSum.Total.Count != 3 {
+		t.Fatalf("normalized ./ count=%d, want 3", normSum.Total.Count)
+	}
 }
 
 func TestCLISelectAndOutside(t *testing.T) {

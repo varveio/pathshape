@@ -27,13 +27,25 @@ Listing (directory walk, file, stdin, or parallel shards)
 
 ### Layer 1: Lexical tokenizer
 
-Each segment (directory name or file stem) is scanned independently into fixed and provisional captures ([tokens.go](../tokens.go)):
+Each segment (directory name or file stem) is scanned independently into fixed and provisional lexical captures ([tokens.go](../tokens.go)). A recognized capture may still be pinned to a literal value later if only one spelling appears in the sample:
 
-- **Fixed captures:** ISO dates (`YYYY-MM-DD`) and compact dates (`YYYYMMDD`) with years in 1900–2199, compact timestamps (which can include pre-1900 years), UUIDs, multi-digit numbers, digits ending a short stem (`v1`, `chr1`), `key=value` Hive-style partitions, and hexadecimal IDs of at least 8 characters containing a digit (with separate rules for commit hashes and corroborated IDs).
+- **Fixed captures:** ISO dates (`YYYY-MM-DD`) and compact dates (`YYYYMMDD`) with years in 1900–2199, compact timestamps (which can include pre-1900 years), UUIDs, multi-digit ASCII numbers, multi-digit (or year/compact-date) space-preceded parenthesized or square-bracketed ASCII decimal counters in filenames, digits ending a short stem (up to five Unicode letters with no uppercase letters, such as `v1`, `chr1`, `café1`), `key=value` Hive-style partitions, and hexadecimal IDs of at least 8 characters containing a digit (with separate rules for commit hashes and corroborated IDs).
 - **Provisional captures:**
   - `prefixCode` — 2–4 uppercase ASCII letters directly before 4+ digits, up to 16 characters total (for example `HG00096`, `ERR3239276`). Checked before `{hex}` so hex-alphabet prefixes like `CA0103040` or `AE000041196` do not split a family.
   - `upperCode` — a delimited 3-letter uppercase ASCII token within a multi-token filename (for example `CEU`, `YRI`, `CUR`, `PRO`); hyphenated short tokens can take a separate short-code path.
-  - `oneDigit` — an isolated initial filename digit or a single-digit run embedded in qualifying words.
+  - Single-digit captures — an isolated single digit (`'i'`, including a single bracketed digit) or an embedded single-digit run (`oneDigit`) inside a qualifying word token; both require sibling corroboration to vary.
+
+Tokenizer boundaries for bracketed counters and Unicode stems:
+
+| Input family | Behavior |
+| --- | --- |
+| `Report (1).pdf` through `Report (40).pdf` | Space-preceded parenthesized ASCII decimal counter in a filename |
+| `doc [1].txt` through `doc [12].txt` | Space-preceded square-bracket ASCII decimal counter in a filename |
+| `run(001).txt`, `doc (1].txt`, `doc (1)a.txt` | Attached, mismatched, or non-delimited brackets remain literal |
+| `Glass Orchard (2022)/` | Directory titles remain literal under the bracket rule |
+| `фото001.jpg`, `写真01.png`, `café1.pdf` | Unicode letter stems before ASCII decimal counters |
+
+Bracketed counters require a preceding ASCII space, a matching closing delimiter, and either the end of the stem or another recognized delimiter. Inside brackets, compact dates (`YYYYMMDD`) and years (`1900–2199`) take precedence over ordinary multi-digit counters, and numeric capture extraction operates on ASCII digits (`0–9`).
 
 ### Layer 2: Sibling corroboration and discovery
 

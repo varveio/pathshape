@@ -34,14 +34,16 @@ Each worker creates its own `Sampler` with `NewSampler(InferenceSampleK)` and fe
 s1 := pathshape.NewSampler(pathshape.InferenceSampleK)
 s2 := pathshape.NewSampler(pathshape.InferenceSampleK)
 // feed shard 1 into s1 and shard 2 into s2 ...
-s1.Merge(s2)
+if err := s1.Merge(s2); err != nil {
+	return err
+}
 ```
 
 For disjoint shards with unique, consistently spelled keys, `Sampler.Merge` selects the same sample as a single sampler using the smallest shard limit.
 
 ### 2. Learn and serialize (`Learn` and `Rules`)
 
-Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. `Rules.Prefix()` returns the normalized scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 3):
+Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. Pass `""` for the root scope, or a normalized prefix already ending in `/` (the library does not add a trailing `/` or strip `./`, and callers must supply keys matching that scope). `Rules.Prefix()` returns the scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 3):
 
 ```go
 rules, err := pathshape.Learn(ctx, s1, "")
@@ -49,6 +51,9 @@ if err != nil {
 	return err
 }
 encoded, err := json.Marshal(rules)
+if err != nil {
+	return err
+}
 ```
 
 See [Rules JSON format](rules-format.md) for validation guarantees on `json.Unmarshal`.
@@ -56,20 +61,22 @@ See [Rules JSON format](rules-format.md) for validation guarantees on `json.Unma
 ### 3. Recount (`Rules.Recount` or parallel `Rules.Count`)
 
 - **Single-lane replay:** Call `rules.Recount(ctx, scan, totalCount)`. Pass `UnknownCount` (`-1`) if total file count is not known ahead of time.
-- **Parallel replay:** Create one `Count` via `rules.Count(totalCount)`, allocate one `CountLane` (`count.Lane()`) and one `ScopeTally` per goroutine, feed each shard into its lane and tally (stripping `rules.Prefix()` for `ScopeTally.Add`), then fold lanes into `count` (`count.Fold(lane)`) and merge tallies (`tally.Merge(&other)`). Finally call `count.Summary(ctx, tally.Figures())`.
+- **Parallel replay:** Create one `Count` via `rules.Count(totalCount)`, allocate one `CountLane` (`count.Lane()`) and one `ScopeTally` per worker goroutine, feed each shard into its lane and tally (stripping `rules.Prefix()` for `ScopeTally.Add`), then fold lanes into `count` (`count.Fold(lane)`) and merge tallies (`tally.Merge(&workerTally)`). Check errors returned by `CountLane.Add`, `ScopeTally.Add`, `Count.Fold`, and `ScopeTally.Merge`. Finally call `count.Summary(ctx, tally.Figures())`.
 
 ```go
+// Pseudocode outline; see ExampleCount in example_test.go for a runnable version.
 count := rules.Count(pathshape.UnknownCount)
 prefix := rules.Prefix()
-// Per worker goroutine:
+var tally pathshape.ScopeTally
+// Per worker goroutine (check returned errors on Add):
 //   lane := count.Lane()
-//   var tally pathshape.ScopeTally
+//   var workerTally pathshape.ScopeTally
 //   for each (key, size):
-//     lane.Add(key, size)
-//     tally.Add(strings.TrimPrefix(key, prefix), size)
+//     _ = lane.Add(key, size)
+//     _ = workerTally.Add(strings.TrimPrefix(key, prefix), size)
 // After workers finish:
-//   count.Fold(lane)
-//   tally.Merge(&workerTally)
+//   if err := count.Fold(lane); err != nil { return err }
+//   if err := tally.Merge(&workerTally); err != nil { return err }
 summary, err := count.Summary(ctx, tally.Figures())
 ```
 
@@ -102,8 +109,8 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 
 `WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):
 
-- `TableOptions.Width` sets the target column width (`0` for unlimited).
-- `TableOptions.Fields` expands `{#}` and `{*}` placeholders to observed ranges, missing-value indicators, and code sets.
+- `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders).
+- `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
 - `TableOptions.All` disables folding of smaller rows.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
 

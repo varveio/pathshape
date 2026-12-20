@@ -184,6 +184,8 @@ def _encode_entry(item: Entry, weighted: bool) -> bytes:
         path, size = item
         if not isinstance(path, str):
             raise TypeError(f"expected str path in (path, size) tuple, got {type(path).__name__}")
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise TypeError(f"expected int size in (path, size) tuple, got {type(size).__name__}")
         if "\n" in path or "\r" in path or "\x00" in path:
             raise ValueError("weighted pathshape entries cannot contain newline or NUL bytes")
         if path.startswith("./"):

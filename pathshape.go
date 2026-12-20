@@ -56,10 +56,10 @@ func FromSlice(entries []Entry) Scan {
 	}
 }
 
-// FromSeq adapts a replayable Go iterator factory into a [Scan]. Because
-// [Compute] reads the input twice (discovery sample, then exact recount), seq
-// is called once per pass and must yield the same entries in deterministic
-// order. Passing a nil factory returns a Scan that errors on call.
+// FromSeq adapts a replayable Go iterator factory into a [Scan]. [Compute]
+// calls seq once per pass. Each invocation must yield the same key and size
+// pairs, including multiplicities. Passing a nil factory or a factory that
+// returns a nil iterator causes the scan to return an error.
 func FromSeq(seq func() iter.Seq2[string, int64]) Scan {
 	return func(yield func(string, int64) error) error {
 		if seq == nil {
