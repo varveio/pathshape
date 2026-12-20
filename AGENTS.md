@@ -6,10 +6,10 @@ Read this guide and [CONTRIBUTING.md](CONTRIBUTING.md) before changing pathshape
 
 pathshape is organized into four layers. Keep heuristic logic strictly inside Layer 2 and never let it compromise Layer 3's exact accounting:
 
-1. **Lexical tokenizer** ([tokens.go](tokens.go), [vocabulary.go](vocabulary.go)) — splits a single path segment into literal runs and fixed or provisional captures without inspecting siblings.
+1. **Lexical tokenizer** ([tokens.go](tokens.go)) — splits a single path segment into literal runs and fixed or provisional captures without inspecting siblings.
 2. **Sibling corroboration and discovery** ([discover.go](discover.go), [token_reading.go](token_reading.go), [folders.go](folders.go), [learn.go](learn.go)) — evaluates sampled siblings together to decide which provisional captures actually vary (`prefixEvidence`, `codeEvidence`, `digitEvidence`, `idFamilies`, `withFolders`). Uncorroborated captures stay literal in the frozen rule.
-3. **Exact recount and aggregation** ([rules.go](rules.go), [recount.go](recount.go), [count.go](count.go), [fields.go](fields.go), [scope_tally.go](scope_tally.go)) — counts every eligible path against frozen `Rules` in deterministic `claimOrder`. Supports single-threaded recount and parallel caller-managed shards (`CountLane` + `ScopeTally.Merge`).
-4. **Presentation and wire encoding** ([output.go](output.go), [render.go](render.go), [table.go](table.go), [rules_json.go](rules_json.go)) — ranks rows, groups sidecar suffixes, escapes untrusted terminal text, renders tables, and encodes versioned JSON rules.
+3. **Exact recount and aggregation** ([rules.go](rules.go), [count.go](count.go)) — counts every eligible path against frozen `Rules` in deterministic `claimOrder`. Supports single-threaded recount and parallel caller-managed shards (`CountLane` + `ScopeTally.Merge`).
+4. **Presentation and wire encoding** ([output.go](output.go), [render.go](render.go), [rules_json.go](rules_json.go)) — ranks rows, groups sidecar suffixes, escapes untrusted terminal text, renders tables, and encodes versioned JSON rules.
 
 Read [docs/architecture.md](docs/architecture.md) for the full invariants and memory bounds.
 

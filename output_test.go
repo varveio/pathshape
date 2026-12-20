@@ -5,10 +5,19 @@ package pathshape
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1090,6 +1099,949 @@ func TestGenericSidecarFolding(t *testing.T) {
 			if groups[i].measure != want.Measure || groups[i].title != want.Display() {
 				t.Errorf("group %d = (%q, %+v), want (%q, %+v)", i, groups[i].title, groups[i].measure, want.Display(), want.Measure)
 			}
+		}
+	})
+}
+
+// ownedSummaries summarizes every scope of files as a builder does in one
+// read: each file feeds the Sampler of its owner, the deepest of the
+// scopes above it, on one of lanes lanes; the lanes are merged, each
+// owner's Sampler is folded into the scope above it, and every scope is
+// learned and summarized. Scopes are "" and folder prefixes.
+func ownedSummaries(t *testing.T, files []file, scopes []string, limit, lanes int, seed uint64) (map[string]Summary, map[string]bool) {
+	t.Helper()
+	registered := map[string]bool{}
+	for _, scope := range scopes {
+		registered[scope] = true
+	}
+	owner := func(key string) string {
+		for i := len(key) - 1; i >= 0; i-- {
+			if key[i] == '/' && registered[key[:i+1]] {
+				return key[:i+1]
+			}
+		}
+		return ""
+	}
+	parent := func(scope string) string { return owner(strings.TrimSuffix(scope, "/")) }
+	random := rand.New(rand.NewPCG(seed, 2))
+	samplers := map[string][]*Sampler{}
+	for _, scope := range scopes {
+		for range lanes {
+			samplers[scope] = append(samplers[scope], NewSampler(limit))
+		}
+	}
+	for _, f := range files {
+		if err := samplers[owner(f.key)][random.IntN(lanes)].Add(f.key, f.size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merged := map[string]*Sampler{}
+	for _, scope := range scopes {
+		merged[scope] = samplers[scope][0]
+		for _, lane := range samplers[scope][1:] {
+			if err := merged[scope].Merge(lane); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// The deepest first, so that each scope holds its subtree when it is
+	// folded into the one above it.
+	byDepth := slices.Clone(scopes)
+	slices.SortFunc(byDepth, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+	for _, scope := range byDepth {
+		if scope != "" {
+			if err := merged[parent(scope)].Merge(merged[scope]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	summaries := map[string]Summary{}
+	exact := map[string]bool{}
+	for _, scope := range scopes {
+		rules, err := Learn(context.Background(), merged[scope], scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summaries[scope], err = rules.Summarize(context.Background(), merged[scope]); err != nil {
+			t.Fatal(err)
+		}
+		exact[scope] = merged[scope].complete()
+	}
+	return summaries, exact
+}
+
+// pinnedFiles reads a pinned inventory, sorted by key, and the folders
+// at its first two levels.
+func pinnedFiles(t *testing.T, name string) ([]file, []string) {
+	t.Helper()
+	var files []file
+	folders := map[string]bool{"": true}
+	if err := tsvScan(name)(func(key string, size int64) error {
+		files = append(files, file{key, size})
+		parts := strings.Split(key, "/")
+		for depth := 1; depth < len(parts) && depth <= 2; depth++ {
+			folders[strings.Join(parts[:depth], "/")+"/"] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(files, func(a, b file) int { return strings.Compare(a.key, b.key) })
+	return files, slices.Sorted(maps.Keys(folders))
+}
+
+func scopeScan(files []file, scope string) Scan {
+	return func(add func(string, int64) error) error {
+		for _, f := range files {
+			if key, ok := strings.CutPrefix(f.key, scope); ok {
+				if err := add(key, f.size); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func encode(t *testing.T, s Summary) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A scope whose files all fit in its sample, nested or not, summarizes as
+// Compute does; every other is a labeled estimate; and neither depends on
+// how its files were split among owners and lanes.
+func TestSummarizeFromSample(t *testing.T) {
+	for _, name := range []string{"1000G_2504_high_coverage", "data", "release", "bids", "cmip6"} {
+		files, scopes := pinnedFiles(t, name)
+		computed := map[string]string{}
+		for _, limit := range []int{512, 4096, InferenceSampleK} {
+			got, exact := ownedSummaries(t, files, scopes, limit, 1, 1)
+			again, _ := ownedSummaries(t, files, scopes, limit, 3, 2)
+			counts := [2]int{}
+			for _, scope := range scopes {
+				summary := encode(t, got[scope])
+				if again := encode(t, again[scope]); again != summary {
+					t.Fatalf("%s:%s at %d: the summary depends on the partition:\n%s\n%s", name, scope, limit, summary, again)
+				}
+				if !exact[scope] {
+					counts[1]++
+					checkEstimate(t, got[scope], summary)
+					continue
+				}
+				counts[0]++
+				if _, ok := computed[scope]; !ok {
+					want, err := Compute(context.Background(), scopeScan(files, scope))
+					if err != nil {
+						t.Fatal(err)
+					}
+					computed[scope] = encode(t, want)
+				}
+				if want := computed[scope]; summary != want {
+					t.Fatalf("%s:%s at %d: differs from Compute:\n%s\n%s", name, scope, limit, summary, want)
+				}
+			}
+			if limit == InferenceSampleK && counts[1] > 0 {
+				t.Fatalf("%s: %d estimates within the largest sample", name, counts[1])
+			}
+			t.Logf("%s, limit %d: %d exact, %d estimated", name, limit, counts[0], counts[1])
+		}
+	}
+}
+
+// checkEstimate fails unless s is a labeled estimate of file shares
+// alone, at most 1 in all, with rows of file names grouped on what they
+// show, and whose JSON, encoded, has only what a sample can prove.
+func checkEstimate(t *testing.T, s Summary, encoded string) {
+	t.Helper()
+	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-8" {
+		t.Fatalf("unlabeled estimate: %+v", s.Inference)
+	}
+	var sum float64
+	for _, row := range s.Top {
+		if row.Share == nil || *row.Share < 0 || *row.Share > 1 || row.Measure != (Measure{}) || row.Rule.Folder != nil {
+			t.Fatalf("row %s: share %v, measure %v, folder %v", row.Template, row.Share, row.Measure, row.Rule.Folder)
+		}
+		sum += *row.Share
+	}
+	if covered := s.Inference.Estimate.Covered; covered < 0 || covered > 1 || sum > 1+1e-9 || math.Abs(sum-covered) > 1e-9 {
+		t.Fatalf("covered %v, rows %v", covered, sum)
+	}
+	// Grouping reads a row's files and what it shows, and nothing else.
+	regrouped := slices.Clone(s.Top)
+	for i := range regrouped {
+		regrouped[i].Measure.Count = max(1, int64(math.Round(*regrouped[i].Share*float64(s.Total.Count))))
+	}
+	numberGroups(regrouped)
+	for i := range regrouped {
+		if regrouped[i].Group != s.Top[i].Group {
+			t.Fatalf("row %s is in group %d and shows as one of group %d", s.Top[i].Template, s.Top[i].Group, regrouped[i].Group)
+		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(encoded), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(v any) []string { return slices.Sorted(maps.Keys(v.(map[string]any))) }
+	if got := keys(decoded); !slices.Equal(got, []string{"algorithm_version", "descriptive_totals", "distinct", "inference", "largest_files", "scope_mode", "top"}) {
+		t.Fatalf("estimate gives %v", got)
+	}
+	for _, row := range decoded["top"].([]any) {
+		if got := keys(row); !slices.Equal(got, []string{"estimated_file_share", "examples", "fields", "group", "rule", "template"}) {
+			t.Fatalf("estimated row gives %v", got)
+		}
+		for _, field := range row.(map[string]any)["fields"].([]any) {
+			if got := keys(field); !slices.Equal(got, []string{"name", "position", "type"}) {
+				t.Fatalf("estimated field gives %v", got)
+			}
+		}
+	}
+}
+
+// Summarize leaves its rules as they were: a second summary is the first.
+func TestSummarizeTwice(t *testing.T) {
+	files, _ := pinnedFiles(t, "1000G_2504_high_coverage")
+	for _, limit := range []int{4096, InferenceSampleK} {
+		s := NewSampler(limit)
+		feed(t, s, files)
+		rules, err := Learn(context.Background(), s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := rules.Summarize(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := rules.Summarize(context.Background(), s)
+		if err != nil || encode(t, first) != encode(t, second) {
+			t.Fatalf("limit %d: second summary differs (%v)", limit, err)
+		}
+	}
+}
+
+// A sample of 4,096 of about 100,000 files estimates the share of files
+// of a layout that holds most of them within three standard errors of its
+// counted share.
+func TestEstimatedShareOfDominantLayout(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 7))
+	var files []file
+	words := []string{"alpha", "beta", "gamma", "delta", "notes", "draft"}
+	for i := range 120000 {
+		switch {
+		case random.Float64() < 0.7:
+			files = append(files, file{fmt.Sprintf("runs/r%03d/part-%06d.parquet", i%500, i), 1<<20 + random.Int64N(1<<20)})
+		case random.Float64() < 0.5:
+			files = append(files, file{fmt.Sprintf("misc/%s %s %c.txt", words[random.IntN(6)], words[random.IntN(6)], 'a'+random.IntN(26)), random.Int64N(1 << 12)})
+		default:
+			files = append(files, file{fmt.Sprintf("img/%s/%x.png", words[random.IntN(6)], random.Uint64()), random.Int64N(1 << 16)})
+		}
+	}
+	slices.SortFunc(files, func(a, b file) int { return strings.Compare(a.key, b.key) })
+	files = slices.CompactFunc(files, func(a, b file) bool { return a.key == b.key })
+
+	s := NewSampler(4096)
+	feed(t, s, files)
+	rules, err := Learn(context.Background(), s, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := rules.Summarize(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted, err := Compute(context.Background(), scopeScan(files, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if estimate.Total != counted.Total {
+		t.Fatalf("totals %v, counted %v", estimate.Total, counted.Total)
+	}
+	const template = "runs/r{1}/part-{2}.parquet"
+	row := slices.IndexFunc(estimate.Top, func(r Row) bool { return r.Template == template })
+	want := slices.IndexFunc(counted.Top, func(r Row) bool { return r.Template == template })
+	if row < 0 || want < 0 {
+		t.Fatalf("no row %s: %s", template, encode(t, estimate))
+	}
+	share := *estimate.Top[row].Share
+	counted0 := float64(counted.Top[want].Measure.Count) / float64(counted.Total.Count)
+	tolerance := 3 * math.Sqrt(counted0*(1-counted0)/4096)
+	if math.Abs(share-counted0) > tolerance {
+		t.Fatalf("estimated share %.4f of files, counted %.4f, tolerance %.4f", share, counted0, tolerance)
+	}
+	checkEstimate(t, estimate, encode(t, estimate))
+	t.Logf("estimated share %.4f of files, counted %.4f, tolerance %.4f", share, counted0, tolerance)
+}
+
+// A file that holds more than half of the bytes has a line of its own,
+// after the line of what is outside, and a smaller largest file has none.
+func TestDominantFileHasItsOwnLine(t *testing.T) {
+	var keys []Example
+	for n := range 10 {
+		keys = append(keys, Example{Key: fmt.Sprintf("runs/run-%03d.bin", n), Size: 30})
+	}
+	keys = append(keys, Example{Key: "full_dump.tar", Size: 400})
+	_, lines := writeReport(t, keys, TableOptions{})
+
+	want := "  One file is 57% of the bytes: full_dump.tar (400 B)"
+	at := slices.Index(lines, want)
+	if at < 1 || lines[at-1] != "  Outside the pattern: 1 file · 400 B" {
+		t.Fatalf("no dominant-file line after the outside line:\n%s", strings.Join(lines, "\n"))
+	}
+
+	keys[len(keys)-1].Size = 300
+	_, lines = writeReport(t, keys, TableOptions{})
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "  One file is") }) {
+		t.Fatalf("a file of half the bytes or less has a dominant-file line:\n%s", strings.Join(lines, "\n"))
+	}
+
+	keys[len(keys)-1].Size = 400
+	_, lines = writeReport(t, keys, TableOptions{Truncated: true})
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "  One file is") }) {
+		t.Fatalf("a truncated listing has a dominant-file line:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// The inventory of example-wide in acceptance/scenarios/summary.txtar: one
+// family of twenty one-byte files is left out by the 15-group limit, and
+// the outside line counts its files once.
+func TestCappedFamilyIsCountedOutside(t *testing.T) {
+	var keys []Example
+	for _, name := range []string{"amber", "basil", "cedar", "delta", "ember", "fjord", "grove", "heron", "iris", "juniper", "kelp", "lagoon"} {
+		for n := range 20 {
+			keys = append(keys, Example{Key: fmt.Sprintf("main/%s/%s-%04d.dat", name, name, n), Size: 1})
+		}
+	}
+	for _, name := range []string{"maple", "nectar", "onyx"} {
+		for n := range 6 {
+			keys = append(keys, Example{Key: fmt.Sprintf("main/%s/%s-%04d.dat", name, name, n), Size: 200})
+		}
+	}
+	for n := range 4 {
+		keys = append(keys, Example{Key: fmt.Sprintf("big/part-%04d.bin", n), Size: 250})
+	}
+	keys = append(keys, Example{Key: "vault/keys.kdbx", Size: 300}, Example{Key: "vault/ledger.sqlite", Size: 500}, Example{Key: "vault/notes.txt", Size: 100})
+	r, lines := writeReport(t, keys, TableOptions{})
+
+	if len(r.Omitted) != 1 || r.Outside.Measure.Count != 23 || r.Outside.Measure.Size != 920 || r.Matched.Count+r.Outside.Measure.Count != r.Total.Count {
+		t.Fatalf("omitted %v, outside %+v, covered %+v, total %+v", r.Omitted, r.Outside.Measure, r.Matched, r.Total)
+	}
+	if !slices.Contains(lines, "  Outside all 15 patterns: 23 files · 920 B · largest share in vault/ (900 B)") {
+		t.Fatalf("the outside line does not count the family left out:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// A folder of one file is not offered to be summarized alone; one of two is.
+func TestOneFileFolderHasNoAdvice(t *testing.T) {
+	var keys []Example
+	for n := range 40 {
+		keys = append(keys, Example{Key: fmt.Sprintf("runs/run-%03d.bin", n), Size: 10})
+	}
+	keys = append(keys, Example{Key: "solo/huge.bin", Size: 100}, Example{Key: "pair/a.txt", Size: 50}, Example{Key: "pair/b.csv", Size: 60})
+	options := TableOptions{FolderCommand: func(name string) string { return "pathshape archive/" + name + "/" }}
+	r, lines := writeReport(t, keys, options)
+
+	if len(r.UncoveredBranches) != 2 {
+		t.Fatalf("want hints for solo/ and pair/, have %+v", r.UncoveredBranches)
+	}
+	report := strings.Join(lines, "\n")
+	if strings.Contains(report, "solo/") {
+		t.Fatalf("a one-file folder is offered:\n%s", report)
+	}
+	if !strings.Contains(report, "\n  Outside the pattern: 3 files · 210 B · largest share in pair/ (110 B)\n") || !slices.Contains(lines, "  Next: pathshape archive/pair/") {
+		t.Fatalf("a two-file folder is not offered:\n%s", report)
+	}
+}
+
+// Exercise the public row and suffix titles with exact, independently known
+// sets. The same folder and leaf capture also exercise the equality rendering.
+func TestSparseRangeParity(t *testing.T) {
+	cases := [][]int{{11, 20}, {1, 2}, {1, 2, 3}, {1, 2, 3, 4}, {1, 2, 4, 8, 16, 32}}
+	var capped []int
+	for i := range distinctCap + 1 {
+		capped = append(capped, 2*i)
+	}
+	cases = append(cases, capped)
+	bare := regexp.MustCompile(`\{(?:[A-Z]=)?[0-9]+\.\.[0-9]+\}`)
+	for _, values := range cases {
+		t.Run(fmt.Sprintf("%d_%d", len(values), values[0]), func(t *testing.T) {
+			var input []Example
+			for _, n := range values {
+				for _, ext := range []string{".bam", ".bam.bai"} {
+					input = append(input, Example{Key: fmt.Sprintf("sample-%02d/chrom%02d%s", n, n, ext), Size: 1})
+				}
+			}
+			r, err := Compute(context.Background(), fromRows(input))
+			if err != nil || len(r.Top) != 2 || len(TableGroups(r.Top)) != 1 {
+				t.Fatal(err, r.Top)
+			}
+			for _, row := range r.Top {
+				folded, _ := row.FoldedTitle()
+				for _, title := range []string{row.Display(), folded} {
+					if bare.MatchString(title) || !strings.Contains(title, "chrom{=A}") {
+						t.Fatal(title)
+					}
+					if values[0] == 11 && !strings.Contains(title, "{A=11,20}") {
+						t.Fatal(title)
+					}
+				}
+				if values[0] == 11 {
+					f := row.Fields[1]
+					f.SameAsField = 0
+					if fieldDisplay(f) != "{11,20}" || f.Statistics.Distinct != 2 {
+						t.Fatal(f)
+					}
+				}
+			}
+		})
+	}
+}
+
+// An older producer may omit the statistics or their vocabulary. An endpoint
+// pair alone is insufficient evidence for displaying an unqualified range.
+func TestRangeWithoutVocabulary(t *testing.T) {
+	for _, field := range []Evidence{
+		{Type: "COUNTER", Min: "11", Max: "20"},
+		{Type: "YEAR", Min: "2001", Max: "2011"},
+		{Type: "DATE_COMPACT", Min: "20250301", Max: "20250628"},
+		{Type: "DATE_ISO", Min: "2025-03-01", Max: "2025-06-28"},
+		{Type: "ISO_TIMESTAMP", Min: "2025-03-01T00:00:00Z", Max: "2025-06-28T00:00:00Z"},
+		{Type: "LOCAL_TIMESTAMP", Min: "20250301-000000", Max: "20250628-000000"},
+	} {
+		field.Complete = true
+		for _, st := range []*FieldStatistics{nil, {}, {Distinct: 4}} {
+			field.Statistics = st
+			if got := fieldDisplay(field); strings.Contains(got, "..") && !strings.Contains(got, " · ") {
+				t.Fatalf("%s %+v: %s", field.Type, st, got)
+			}
+		}
+	}
+}
+
+func TestSiblingCountersRecount(t *testing.T) {
+	var input []Example
+	for i := 1; i <= 12; i++ {
+		for _, step := range []string{"000500", "001000"} {
+			input = append(input, Example{Key: fmt.Sprintf("model/run_%d/ckpt-%s.pt", i, step), Size: int64(i)})
+		}
+	}
+	for i := 1; i <= 4; i++ {
+		for _, s := range []string{"A", "B", "C"} {
+			input = append(input, Example{Key: "sensor-" + s + "-" + strconv.Itoa(i) + ".csv", Size: 1})
+		}
+		input = append(input, Example{Key: fmt.Sprintf("counter-%d.csv", i), Size: 1})
+	}
+	stray := Example{Key: "model/run_3 (old)/ckpt-000500.pt", Size: 555}
+	input = append(input, stray)
+	r, err := Compute(t.Context(), fromRows(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.AuditBucket(fromRows(input)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"model/run_{1..12}/ckpt-{000500,001000}.pt": 156, "sensor-{A,B,C}-{1,2,3,4}.csv": 12, "counter-{1,2,3,4}.csv": 4}
+	for _, row := range r.Top {
+		if row.Measure.Size != want[row.Display()] {
+			t.Fatal(row.Display(), row.Measure)
+		}
+		delete(want, row.Display())
+	}
+	if len(want) > 0 || r.Outside.Measure.Count != 1 || !slices.ContainsFunc(r.Outside.Sample, func(x Example) bool { return x.Key == stray.Key && x.Size == 555 }) {
+		t.Fatal(want, r.Outside)
+	}
+}
+
+func TestCalendarRangeSpelling(t *testing.T) {
+	for _, dashed := range []bool{true, false} {
+		for _, skip := range []bool{true, false} {
+			var input []Example
+			dates := []string{"2025-02-26", "2025-02-27", "2025-02-28", "2025-03-01", "2025-03-02", "2025-03-03"}
+			for i, d := range dates {
+				if skip && i == 2 {
+					continue
+				}
+				if !dashed {
+					d = strings.ReplaceAll(d, "-", "")
+				}
+				input = append(input, Example{Key: "app-" + d + ".log", Size: 1})
+			}
+			r, err := Compute(context.Background(), fromRows(input))
+			if err != nil || len(r.Top) != 1 {
+				t.Fatal(err, r.Top)
+			}
+			want := "app-{2025-02-26..2025-03-03"
+			if !dashed {
+				want = "app-{20250226..20250303"
+			}
+			// The answer gives no calendar evidence, so a range of days
+			// shows its count as a client of the answer shows it.
+			want += fmt.Sprintf(" · %d values", len(input))
+			if got := r.Top[0].Display(); got != want+"}.log" {
+				t.Fatal(got)
+			}
+		}
+	}
+}
+
+func TestAbstentionCountsOnlyDisplayedFamilyForGuidance(t *testing.T) {
+	for _, size := range []int64{10, 200} {
+		input := []Example{{Key: "primary/a", Size: 100}}
+		for i := range 4 {
+			input = append(input, Example{Key: fmt.Sprintf("primary/item-%03d.bin", i), Size: size})
+		}
+		for _, name := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight"} {
+			input = append(input, Example{Key: "other/" + name, Size: 50})
+		}
+		r, err := Compute(context.Background(), fromRows(input))
+		if err != nil || !r.Abstain {
+			t.Fatal(err, r)
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire Summary
+		if err = json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		wire.hidden = r.hidden // The rules that are not shown are not on the wire.
+		if err = wire.AuditBucket(fromRows(input)); err != nil {
+			t.Fatal(err)
+		}
+		if err = r.AuditBucket(fromRows(input)); err != nil {
+			t.Fatal(err)
+		}
+		shown := int64(0)
+		if size == 200 {
+			shown = 800
+		}
+		if len(r.UncoveredBranches) != 2 || r.UncoveredBranches[0].Name != "other" || r.UncoveredBranches[1].Name != "primary" || r.UncoveredBranches[1].Covered.Size != shown {
+			t.Fatal(r.UncoveredBranches)
+		}
+	}
+}
+
+func makeUnreadable(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 0000 does not deny directory reads on Windows or as root")
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+// writeReport computes the summary of keys and renders it as the CLI does.
+func writeReport(t *testing.T, keys []Example, options TableOptions) (Summary, []string) {
+	t.Helper()
+	r, err := Compute(context.Background(), fromRows(keys))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	if err := WriteTable(&out, r, "archive:runs", "fixture", options); err != nil {
+		t.Fatal(err)
+	}
+	return r, strings.Split(out.String(), "\n")
+}
+
+func TestEmptyFirstComponentGetsGuidance(t *testing.T) {
+	options := TableOptions{FolderCommand: func(name string) string { return "pathshape archive/runs" + name + "/" }}
+	r, lines := writeReport(t, []Example{{Key: "/README", Size: 100}, {Key: "/notes.txt", Size: 50}}, options)
+
+	if len(r.UncoveredBranches) != 1 || r.UncoveredBranches[0].Name != "" || r.UncoveredBranches[0].UnexplainedBytes != 150 {
+		t.Fatalf("uncovered branches = %+v", r.UncoveredBranches)
+	}
+	for _, want := range []string{"          2       150 B  /", "  Next: pathshape archive/runs/"} {
+		if !slices.Contains(lines, want) {
+			t.Fatalf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func TestFolderMarkerCountsInItsFolder(t *testing.T) {
+	r, lines := writeReport(t, []Example{{Key: "foo/README", Size: 100}, {Key: "foo/", Size: 0}}, TableOptions{})
+
+	if len(r.Folders) != 1 || r.Folders[0].Name != "foo" || r.Folders[0].Measure.Count != 2 {
+		t.Fatalf("immediate folders = %+v", r.Folders)
+	}
+	if len(r.UncoveredBranches) != 1 || r.UncoveredBranches[0].Total != r.Folders[0].Measure {
+		t.Fatalf("guidance %+v disagrees with folder %+v", r.UncoveredBranches, r.Folders[0].Measure)
+	}
+	for _, want := range []string{"          2       100 B  foo/"} {
+		if !slices.Contains(lines, want) {
+			t.Fatalf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+	if slices.ContainsFunc(r.Outside.Sample, func(x Example) bool { return x.Key == "foo/" }) {
+		t.Fatalf("folder marker among outside examples: %+v", r.Outside.Sample)
+	}
+}
+
+// A truncated listing bounds every count and size it adds up: in a line
+// with at least before it, in a cell with ≥.
+func TestTruncatedReportPrintsBounds(t *testing.T) {
+	_, lines := writeReport(t, []Example{{Key: "README", Size: 100}, {Key: "logs/a.txt", Size: 5}, {Key: "logs/b.txt", Size: 7}}, TableOptions{Truncated: true})
+
+	for _, want := range []string{
+		"archive:runs  at least 3 files · at least 112 B · inventory of fixture",
+		"         ≥2       ≥12 B  logs/",
+		"  at least 1 file directly in this folder · at least 100 B",
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func TestUnreadFolderPreservesDirectFileFigures(t *testing.T) {
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data"), []byte("123456"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "hidden"), []byte("1234567"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeUnreadable(t, locked)
+
+	var keys []Example
+	var unread int
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrPermission) && path == locked {
+			unread++
+			return nil
+		}
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		key, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, Example{Key: filepath.ToSlash(key), Size: info.Size()})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unread != 1 {
+		t.Fatalf("unread entries = %d, want 1", unread)
+	}
+
+	_, lines := writeReport(t, keys, TableOptions{Filesystem: true, Incomplete: true})
+	if want := "  1 file directly in this folder · 6 B"; !slices.Contains(lines, want) {
+		t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+	}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "  All ") && strings.Contains(line, "directly in this folder") {
+			t.Errorf("unexpected direct-file claim %q", line)
+		}
+	}
+}
+
+func TestCompleteReportClaimsOneDirectFile(t *testing.T) {
+	_, lines := writeReport(t, []Example{{Key: "data", Size: 6}}, TableOptions{Filesystem: true})
+
+	if want := "  All 1 file is directly in this folder, in no folder under it."; !slices.Contains(lines, want) {
+		t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+	}
+}
+
+// TestSourceLineFirst prints the source line a terminal is given first,
+// and the header without the clause that says the same.
+func TestSourceLineFirst(t *testing.T) {
+	_, lines := writeReport(t, []Example{{Key: "data", Size: 6}}, TableOptions{Source: "Inventory as of fixture"})
+	if len(lines) < 2 || lines[0] != "Inventory as of fixture" || lines[1] != "archive:runs  1 file · 6 B" {
+		t.Errorf("report begins %q, want the source line, then the header without its clause", lines)
+	}
+}
+
+// The chromosomes named by letters cannot match chrom{1..22}, and they
+// are counted outside the rows.
+func TestLetterSpellingsAreOutside(t *testing.T) {
+	var keys []Example
+	for n := 1; n <= 22; n++ {
+		keys = append(keys, Example{Key: fmt.Sprintf("sample.chrom%d.bam", n), Size: 10})
+	}
+	for _, c := range []string{"X", "Y", "MT"} {
+		keys = append(keys, Example{Key: "sample.chrom" + c + ".bam", Size: 10})
+	}
+	_, lines := writeReport(t, keys, TableOptions{})
+
+	if !slices.Contains(lines, "         22       220 B  sample.chrom{1..22}.bam") {
+		t.Fatalf("missing chrom{1..22} row in:\n%s", strings.Join(lines, "\n"))
+	}
+	if !slices.Contains(lines, "  Outside the pattern: 3 files · 30 B") {
+		t.Errorf("chromX, chromY and chromMT are not the files outside:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestLargestFilesOmittedNamePathOrder(t *testing.T) {
+	check := func(t *testing.T, got []Example, wantKeys []string) {
+		t.Helper()
+		if len(got) != len(wantKeys) {
+			t.Fatalf("got %d largest files, want %d: %+v", len(got), len(wantKeys), got)
+		}
+		for i, want := range wantKeys {
+			if got[i].Key != want {
+				t.Fatalf("largest[%d].Key = %q, want %q (all=%+v)", i, got[i].Key, want, got)
+			}
+		}
+	}
+
+	// A >1024-byte key starting with "z" must not sort ahead of equal-sized
+	// shorter keys "a.bin".."d.bin".
+	longZ := "z/" + strings.Repeat("x", TemplateKeyBytes) + ".bin"
+	rowsZ := []Example{
+		{Key: "a.bin", Size: 1000},
+		{Key: "b.bin", Size: 1000},
+		{Key: "c.bin", Size: 1000},
+		{Key: "d.bin", Size: 1000},
+		{Key: longZ, Size: 1000},
+	}
+
+	t.Run("compute_long_after_short", func(t *testing.T) {
+		sum, err := Compute(context.Background(), fromRows(rowsZ))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, sum.Largest, []string{"a.bin", "b.bin", "c.bin", "d.bin"})
+	})
+
+	t.Run("summarize_long_after_short", func(t *testing.T) {
+		s := NewSampler(InferenceSampleK)
+		for _, r := range rowsZ {
+			if err := s.Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rules, err := Learn(context.Background(), s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		estSum, err := rules.Summarize(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, estSum.Largest, []string{"a.bin", "b.bin", "c.bin", "d.bin"})
+	})
+
+	t.Run("count_lanes_long_after_short", func(t *testing.T) {
+		s := NewSampler(InferenceSampleK)
+		for _, r := range rowsZ {
+			if err := s.Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rules, err := Learn(context.Background(), s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := rules.Count(int64(len(rowsZ)))
+		for _, r := range rowsZ {
+			l := c.Lane()
+			if err := l.Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Fold(l); err != nil {
+				t.Fatal(err)
+			}
+		}
+		laneSum, err := c.Summary(context.Background(), scopeOf(t, exampleFiles(rowsZ), ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, laneSum.Largest, []string{"a.bin", "b.bin", "c.bin", "d.bin"})
+	})
+
+	t.Run("compute_long_before_short_preserves_digest", func(t *testing.T) {
+		longA := "a/" + strings.Repeat("x", TemplateKeyBytes) + ".bin"
+		rowsA := []Example{
+			{Key: "b.bin", Size: 1000},
+			{Key: "c.bin", Size: 1000},
+			{Key: "d.bin", Size: 1000},
+			{Key: "e.bin", Size: 1000},
+			{Key: longA, Size: 1000},
+		}
+		sumA, err := Compute(context.Background(), fromRows(rowsA))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Example{
+			{omitted: digest(longA), Key: "", Size: 1000},
+			{Key: "b.bin", Size: 1000},
+			{Key: "c.bin", Size: 1000},
+			{Key: "d.bin", Size: 1000},
+		}
+		if !slices.Equal(sumA.Largest, want) {
+			t.Fatalf("published Largest = %+v, want %+v", sumA.Largest, want)
+		}
+	})
+
+	t.Run("scoped_estimate_omitted_both_branches", func(t *testing.T) {
+		// Both long keys sort ahead of b.bin..d.bin so both reach Rules.largest:
+		// - longSampler (>storedKeyBytes) is omitted by Sampler (exercises prefix strip on orderKey)
+		// - longEstimate (>TemplateKeyBytes, <=storedKeyBytes) is kept named by Sampler and omitted by Rules.largest
+		longSampler := "s/0/" + strings.Repeat("y", storedKeyBytes) + ".bin"
+		longEstimate := "s/a/" + strings.Repeat("x", TemplateKeyBytes) + ".bin"
+		scopedRows := []Example{
+			{Key: longSampler, Size: 1000},
+			{Key: longEstimate, Size: 1000},
+			{Key: "s/b.bin", Size: 1000},
+			{Key: "s/c.bin", Size: 1000},
+			{Key: "s/d.bin", Size: 1000},
+		}
+		scopedSampler := NewSampler(2) // incomplete sample forces estimate path
+		for _, r := range scopedRows {
+			if err := scopedSampler.Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scopedRules, err := Learn(context.Background(), scopedSampler, "s/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopedEst, err := scopedRules.Summarize(context.Background(), scopedSampler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scopedEst.Inference.Estimate == nil {
+			t.Fatalf("expected estimate summary, got complete summary: %+v", scopedEst.Inference)
+		}
+		want := []Example{
+			// Sampler digests full key before stripping scope prefix;
+			// Rules.largest digests the relative key when omitting a named entry.
+			{omitted: digest(longSampler), Key: "", Size: 1000},
+			{omitted: digest(strings.TrimPrefix(longEstimate, "s/")), Key: "", Size: 1000},
+			{Key: "b.bin", Size: 1000},
+			{Key: "c.bin", Size: 1000},
+		}
+		if !slices.Equal(scopedEst.Largest, want) {
+			t.Fatalf("scoped estimate Largest = %+v, want %+v", scopedEst.Largest, want)
+		}
+	})
+
+	t.Run("scoped_estimate_out_of_scope_omitted_rejected", func(t *testing.T) {
+		s := NewSampler(InferenceSampleK)
+		if err := s.Add("abc/ok.bin", 10); err != nil {
+			t.Fatal(err)
+		}
+		rules, err := Learn(context.Background(), s, "abc/")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Long out-of-scope omitted key (> storedKeyBytes).
+		longBad := NewSampler(2)
+		if err := longBad.Add("other/"+strings.Repeat("x", storedKeyBytes)+".bin", 5000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rules.largest(longBad); err == nil {
+			t.Fatal("expected long out-of-scope omitted orderKey to return an error")
+		}
+
+		// Short out-of-scope omitted orderKey (shorter than r.prefix, not a prefix of r.prefix).
+		shortBad := NewSampler(2)
+		shortBad.largest = []largestEntry{{
+			example:  Example{Size: 5000, omitted: digest("x/foo")},
+			orderKey: "x/",
+		}}
+		if _, err := rules.largest(shortBad); err == nil {
+			t.Fatal("expected short out-of-scope omitted orderKey to return an error")
+		}
+
+		// Empty key (why=="unnamed", orderKey=="") must be rejected under non-empty scope.
+		emptyBad := NewSampler(2)
+		if err := emptyBad.Add("", 5000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rules.largest(emptyBad); err == nil {
+			t.Fatal("expected empty omitted key under non-empty scope to return an error")
+		}
+
+		// Untruncated folder marker that is a prefix of r.prefix ("a/" under "a/b/")
+		// must be rejected rather than misclassified as truncated inside r.prefix.
+		nestedS := NewSampler(InferenceSampleK)
+		if err := nestedS.Add("a/b/ok.bin", 10); err != nil {
+			t.Fatal(err)
+		}
+		nestedRules, err := Learn(context.Background(), nestedS, "a/b/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentMarker := NewSampler(2)
+		if err := parentMarker.Add("a/", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := nestedRules.largest(parentMarker); err == nil {
+			t.Fatal("expected untruncated parent folder marker 'a/' under scope 'a/b/' to return an error")
+		}
+
+		// A key genuinely truncated inside a >storedKeyBytes scope prefix is allowed.
+		deepPrefix := strings.Repeat("d/", storedKeyBytes/2+2)
+		deepRules := &Rules{prefix: deepPrefix}
+		deepSampler := NewSampler(2)
+		if err := deepSampler.Add(deepPrefix+"file.bin", 5000); err != nil {
+			t.Fatal(err)
+		}
+		gotDeep, err := deepRules.largest(deepSampler)
+		if err != nil {
+			t.Fatalf("expected truncated in-scope key to succeed, got: %v", err)
+		}
+		if len(gotDeep) != 1 || gotDeep[0].Key != "" || gotDeep[0].Size != 5000 {
+			t.Fatalf("deep largest = %+v, want single omitted 5000B entry", gotDeep)
+		}
+	})
+
+	t.Run("sampler_merge_partition_invariance_omitted_orderKey", func(t *testing.T) {
+		// Partitioning >storedKeyBytes equal-sized files across merged Samplers
+		// must produce the exact same largestEntry slice (including orderKey).
+		files := []Example{
+			{Key: "a/" + strings.Repeat("p", storedKeyBytes) + ".bin", Size: 9000},
+			{Key: "b/" + strings.Repeat("q", storedKeyBytes) + ".bin", Size: 9000},
+			{Key: "c.bin", Size: 9000},
+			{Key: "d.bin", Size: 9000},
+			{Key: "z/" + strings.Repeat("r", storedKeyBytes) + ".bin", Size: 9000},
+		}
+		whole := NewSampler(16)
+		for _, f := range files {
+			if err := whole.Add(f.Key, f.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		left, right := NewSampler(16), NewSampler(16)
+		for i, f := range files {
+			if i%2 == 0 {
+				if err := left.Add(f.Key, f.Size); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := right.Add(f.Key, f.Size); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := left.Merge(right); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(left.largest, whole.largest) {
+			t.Fatalf("merged largest = %+v, want %+v", left.largest, whole.largest)
 		}
 	})
 }

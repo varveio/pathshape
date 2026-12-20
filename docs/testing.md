@@ -11,11 +11,11 @@ make race     # go test -race ./...
 
 `go test ./...` runs:
 
-- Root package unit tests, `Example*` doc tests ([example_test.go](../example_test.go)), and `From*` adapter tests ([scan_test.go](../scan_test.go)).
+- Root package unit tests, `Example*` doc tests, and `From*` adapter tests ([example_test.go](../example_test.go)).
 - **Golden tables (`TestPinnedTables`):** Replays real public dataset listings in `testdata/inputs/` and compares rendered terminal tables against `testdata/tables/`.
-- **Layout fixtures (`TestLayoutFixtures`):** Replays deterministic synthetic layouts in `testdata/layouts/`, cross-checking every count against an independent rule replay.
-- **Exhaustive oracle ([oracle_test.go](../oracle_test.go)):** Compares the production tokenizer, matcher, and rule builder against a simpler reference implementation.
-- **Differential matrix (`TestDifferentialMatrix` in [harness_test.go](../harness_test.go)):** Verifies exact parity across five execution paths (`Compute`, `Learn` -> `Recount`, JSON-serialized `Rules` -> `Recount`, parallel `CountLane` + `ScopeTally.Merge`, and JSON/table round-trip).
+- **Layout fixtures (`TestLayoutFixtures`):** Replays deterministic synthetic layouts in `testdata/layouts/`, cross-checking every count against an independent rule replay ([golden_test.go](../golden_test.go)).
+- **Exhaustive oracle ([differential_test.go](../differential_test.go)):** Compares the production tokenizer, matcher, and rule builder against a simpler reference implementation.
+- **Differential matrix (`TestDifferentialMatrix` in [helpers_test.go](../helpers_test.go)):** Verifies exact parity across five execution paths (`Compute`, `Learn` -> `Recount`, JSON-serialized `Rules` -> `Recount`, parallel `CountLane` + `ScopeTally.Merge`, and JSON/table round-trip).
 - **CLI tests (`./cmd/pathshape`):** Verifies directory walking, `s3-ls` parsing, `-0` null-delimited input, stdin spill to temp file, `--emit-rules` + `--rules --workers 4` replay parity, `--estimate`, `--version`, and exit codes.
 - **Documentation tests (`./docs`):** Checks every relative Markdown link and heading anchor, and enforces American English spelling across all documentation and source files.
 
@@ -60,4 +60,4 @@ Run the 35-case cliff, starvation, metamorphic, and peak-RSS sweep (compiled und
 make sweep
 ```
 
-The sweep builds `cmd/pathshape-bench`, exercises worst-case fan-out, deep trees, adversarial IDs, and memory bounds, and prints a Markdown report verifying every case passes with bounded work and memory.
+The sweep builds `internal/cmd/pathshape-bench`, exercises worst-case fan-out, deep trees, adversarial IDs, and memory bounds, and prints a Markdown report verifying every case passes with bounded work and memory.

@@ -947,3 +947,226 @@ func frozenConstraints(m *model) []string {
 	}
 	return m.predicate().Fixed
 }
+
+// A fixed-width decimal after a separator can change spelling while all
+// preceding captures and the literal suffix stay the same. Use the normal
+// tokenizer for widths that could change a year or calendar-date decision.
+type leafRun struct {
+	tokens         tokenBuffer
+	prefix, suffix string
+	width          int
+	cached         part
+}
+
+func (r *leafRun) scan(name string) part {
+	end := len(r.prefix) + r.width
+	if r.width != 0 && len(name) == end+len(r.suffix) &&
+		strings.HasPrefix(name, r.prefix) && strings.HasSuffix(name, r.suffix) {
+		if value := name[len(r.prefix):end]; digits(value) {
+			r.cached.values[len(r.cached.values)-1] = value
+			return r.cached
+		}
+	}
+
+	p := r.tokens.scan(name, false)
+	r.width = 0
+	if len(p.values) == 0 {
+		return p
+	}
+	i := strings.LastIndexByte(p.shape, 0)
+	if p.shape[i+1] != 'n' {
+		return p
+	}
+	last := len(p.values) - 1
+	width := len(p.values[last])
+	suffix := p.shape[i+2:]
+	at := len(name) - len(suffix) - width
+	// Six digits after a backup date can turn from an invalid clock into
+	// a timestamp when the next filename changes only those digits.
+	clock := width == 6 && at >= 9 && name[at-1] == '-' && digits(name[at-9:at-1])
+	if clock || width < 5 || width == 8 || at < 1 || !delimiter(name[at-1]) {
+		return p
+	}
+
+	r.width = width
+	r.prefix = strings.Clone(name[:at])
+	r.suffix = strings.Clone(suffix)
+	r.cached.shape = p.shape
+	if cap(r.cached.values) < len(p.values) {
+		r.cached.values = make([]string, len(p.values))
+	}
+	r.cached.values = r.cached.values[:len(p.values)]
+	for i, v := range p.values[:last] {
+		r.cached.values[i] = strings.Clone(v)
+	}
+	return p
+}
+
+// A sibling-widened literal can become a field only after recount. Combine
+// disjoint tallies whose captures align, keeping complete paths in the wire
+// predicate so the union cannot admit combinations absent from both rules.
+// The files each route matched under a folder move with their route.
+func mergeRecountTitles(models []*model, matched map[string]*routeMeasures) []*model {
+	byTitle := map[string][]int{}
+	for i, m := range models {
+		if m.folder == nil {
+			byTitle[m.row.Template] = append(byTitle[m.row.Template], i)
+		}
+	}
+	to := make([]int, len(models))
+	removed := make([]bool, len(models))
+	changed := false
+	for _, ids := range byTitle {
+		if len(ids) < 2 {
+			continue
+		}
+		slices.SortFunc(ids, func(i, j int) int {
+			if preferModel(models[i], models[j], rankByCountThenBytes) {
+				return -1
+			}
+			if preferModel(models[j], models[i], rankByCountThenBytes) {
+				return 1
+			}
+			return 0
+		})
+		first := ids[0]
+		primary := models[first]
+		pred := primary.row.Rule
+		for _, id := range ids[1:] {
+			other := models[id]
+			if !compatibleCaptures(primary, other) || len(pred.Alternatives)+len(other.row.Rule.Alternatives)+2 > FrozenRouteLimit {
+				continue
+			}
+			pred.Alternatives = append(pred.Alternatives, other.path)
+			pred.Alternatives = append(pred.Alternatives, other.row.Rule.Alternatives...)
+			primary.group.merge(&other.group)
+			removed[id] = true
+			to[id] = first
+			changed = true
+		}
+		primary.row = renderRow(primary.path, &primary.group)
+		primary.row.Rule = pred
+	}
+	if !changed {
+		return models
+	}
+
+	kept := models[:0]
+	for i, m := range models {
+		if !removed[i] {
+			to[i] = len(kept)
+			kept = append(kept, m)
+		}
+	}
+	for i := range to {
+		if removed[i] {
+			to[i] = to[to[i]]
+		}
+	}
+	for _, routes := range matched {
+		routes.renumber(to)
+	}
+	return kept
+}
+
+// A branch is notable from a twentieth of the scope's bytes.
+const branchSlots = 20
+
+// routeMeasures is, for one immediate folder, the files each route matched
+// under it, by route; a route that matched none has no entry.
+type routeMeasures []routeMeasure
+
+type routeMeasure struct {
+	route int
+	m     Measure
+}
+
+func (r *routeMeasures) add(route int, m Measure) {
+	for i := range *r {
+		if (*r)[i].route == route {
+			addM(&(*r)[i].m, m)
+			return
+		}
+	}
+	*r = append(*r, routeMeasure{route, m})
+}
+
+func (r routeMeasures) of(route int) Measure {
+	for _, x := range r {
+		if x.route == route {
+			return x.m
+		}
+	}
+	return Measure{}
+}
+
+// renumber moves each route's files to its route in to, adding up those
+// of two routes that are now one.
+func (r *routeMeasures) renumber(to []int) {
+	old := *r
+	*r = nil
+	for _, x := range old {
+		r.add(to[x.route], x.m)
+	}
+}
+
+// BranchHint reports exact coverage of an immediate child by the displayed rows.
+// UnexplainedBytes is the bytes of its files that the rows leave out, which on
+// a Filesystem leaves out the folders' own blocks that Total holds.
+type BranchHint struct {
+	Name             string  `json:"name"`
+	Total            Measure `json:"total"`
+	UnexplainedBytes int64   `json:"unexplained_bytes"`
+	// Covered adds up the branch's files that the shown rows hold.
+	Covered   Measure `json:"covered"`
+	ByteShare float64 `json:"covered_byte_share"`
+}
+
+// branchTally is one branch's measure, the usage tally's, the part of its
+// size that is no file's (a Filesystem's own blocks of its folders and
+// other entries), and its files by the row that holds them.
+type branchTally struct {
+	total    Measure
+	nonFiles int64
+	matched  routeMeasures
+}
+
+// At least five percent, using integer arithmetic at the boundary.
+func (b *branchTally) notable(scopeBytes int64) bool {
+	return scopeBytes > 0 && b.total.Size >= 1+(scopeBytes-1)/branchSlots
+}
+
+// branchHints names the branches whose files outside the shown rows hold a
+// twentieth or more of total's size. On a Bucket a total with a file of
+// unknown size gives none. On a Filesystem the share is of the space on disk
+// that is recorded, and a branch is named only when all of its files have it.
+func branchHints(total Measure, branches map[string]*branchTally, shown []int, onDisk bool) []BranchHint {
+	if !onDisk && total.Partial() || total.Size == 0 {
+		return nil
+	}
+	var hints []BranchHint
+	for name, b := range branches {
+		if b.total.Partial() {
+			continue
+		}
+		var covered Measure
+		for _, i := range shown {
+			addM(&covered, b.matched.of(i))
+		}
+		gap := b.total.Size - b.nonFiles - covered.Size
+		if gap < 1+(total.Size-1)/branchSlots {
+			continue
+		}
+		hints = append(hints, BranchHint{name, b.total, gap, covered, float64(covered.Size) / float64(b.total.Size)})
+	}
+	slices.SortFunc(hints, func(a, b BranchHint) int {
+		if a.UnexplainedBytes > b.UnexplainedBytes {
+			return -1
+		}
+		if a.UnexplainedBytes < b.UnexplainedBytes {
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return hints[:min(5, len(hints))]
+}

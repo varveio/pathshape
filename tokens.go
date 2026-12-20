@@ -592,3 +592,12 @@ func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
 		h = k
 	}
 }
+
+// Literal vocabularies used by discovery and presentation.
+var vocabulary = struct {
+	descriptors, parquet, compression []string
+}{
+	descriptors: []string{"README", "LICENSE", "COPYING", "manifest", "dataset_config", "dataset_description"},
+	parquet:     []string{".snappy.parquet", ".zstd.parquet", ".gz.parquet", ".lz4.parquet"},
+	compression: []string{".gz", ".zst", ".bz2", ".xz", ".snappy"},
+}

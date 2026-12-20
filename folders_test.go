@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/varveio/pathshape/internal/race"
 )
 
 // qcReport is the relative paths of one per-sample QC report: many file
@@ -514,7 +517,7 @@ func skewedSnapshots() []Example {
 // reference's 60,000 shapes with each snapshot, about 30 million visits,
 // a second on a laptop; bounded, a few hundredths.
 func TestFolderSearchIsBounded(t *testing.T) {
-	if raceEnabled {
+	if race.Enabled {
 		t.Skip("timing under the race detector")
 	}
 	keys := skewedSnapshots()
@@ -533,7 +536,7 @@ func TestFolderSearchIsBounded(t *testing.T) {
 
 // The search for repeated folders ends when its context does.
 func TestFolderSearchStopsWithItsContext(t *testing.T) {
-	if raceEnabled {
+	if race.Enabled {
 		t.Skip("timing under the race detector")
 	}
 	keys := skewedSnapshots()
@@ -1493,5 +1496,1111 @@ func TestDisplacingKeepsRowsWithoutSharedNames(t *testing.T) {
 	checkRows(t, s, "25 {S0,S4}/zz_{001..025}.log", "364 {S0,S1,S2,S3}/{91 paths}")
 	if s.Outside.Measure.Count != 30 {
 		t.Fatalf("outside %+v", s.Outside.Measure)
+	}
+}
+
+// checkedSummary computes the summary of in and replays every published rule
+// independently, so a file that two rules claim or a rule that miscounts
+// fails the test.
+func checkedSummary(t *testing.T, in []Example) Summary {
+	t.Helper()
+	s, err := Compute(context.Background(), fromRows(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AuditBucket(fromRows(in)); err != nil {
+		t.Fatal(err)
+	}
+	checkEveryRecord(t, in, s)
+	checkDiscoveryIsCount(t, in)
+	return s
+}
+
+// rowTitles lists each row as its file count and its displayed layout.
+func rowTitles(s Summary) []string {
+	var titles []string
+	for _, row := range s.Top {
+		titles = append(titles, fmt.Sprintf("%d %s", row.Measure.Count, row.Display()))
+	}
+	slices.Sort(titles)
+	return titles
+}
+
+func checkRows(t *testing.T, s Summary, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	if got := rowTitles(s); !slices.Equal(got, want) {
+		t.Fatalf("rows\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// filesUnder puts each of names in each of folders.
+func filesUnder(folders []string, names ...string) []Example {
+	var in []Example
+	for _, folder := range folders {
+		for _, name := range names {
+			in = append(in, Example{Key: folder + "/" + name, Size: 10})
+		}
+	}
+	return in
+}
+
+// Pipelines write one results folder per commit, such as
+// results-68b9930a74962f3c42eee71f51e6dd2646269199/. The commit is a field
+// of the folder name, so the commits' trees form one layout.
+func TestCommitFoldersShareOneLayout(t *testing.T) {
+	var in []Example
+	for _, commit := range []string{"686c054c33ec1606aa05d2347460994dfa2cd618", "76e2382b6d443db4dc2396e6831d1243256d80b0", "f47e8ed0680096be2e361d4b3b63bab697e497a1"} {
+		for _, aligner := range []string{"bowtie2", "bwa", "star"} {
+			in = append(in, Example{Key: "results-" + commit + "/" + aligner + "/merged_library/INPUT_TKO_REP2.mLb.clN.sorted.bam", Size: 30})
+		}
+	}
+	in = append(in, Example{Key: "results-dev/bwa/merged_library/INPUT_TKO_REP2.mLb.clN.sorted.bam", Size: 30})
+	s := checkedSummary(t, in)
+	if len(s.Top) != 1 || s.Top[0].Template != "results-{1}/{2}/merged_library/INPUT_TKO_REP2.mLb.clN.sorted.bam" || s.Top[0].Measure.Count != 9 || s.Top[0].Fields[0].Type != "HEX_ID" {
+		t.Fatal(rowTitles(s))
+	}
+	verifyOracle(t, in)
+}
+
+// A commit or a hex-looking word beside dated folders leaves their dates
+// counters.
+func TestHexBesideDecimalFolders(t *testing.T) {
+	in := filesUnder([]string{"backup-20260101", "backup-20260102", "backup-a1b2c3d4", "backup-68b9930a74962f3c42eee71f51e6dd2646269199"}, "out.bin")
+	s := checkedSummary(t, in)
+	checkRows(t, s, "2 backup-{20260101,20260102}/out.bin")
+	if s.Top[0].Fields[0].Type != "COUNTER" {
+		t.Fatal(s.Top[0].Fields)
+	}
+	verifyOracle(t, in)
+}
+
+// A word with hex letters and digits, such as cafe1234, keeps its letters
+// literal.
+func TestHexLettersStayLiteralInFolders(t *testing.T) {
+	in := filesUnder([]string{"batch-cafe1234", "batch-cafe1235", "batch-face1234", "batch-face1235"}, "out.bin")
+	s := checkedSummary(t, in)
+	checkRows(t, s, "2 batch-cafe{1234,1235}/out.bin", "2 batch-face{1234,1235}/out.bin")
+	verifyOracle(t, in)
+}
+
+// Two families of commit folders each learn their own layout, beside a
+// literal folder.
+func TestCommitFolderFamilies(t *testing.T) {
+	var folders []string
+	for _, family := range []string{"results-", "results-test-"} {
+		for _, commit := range []string{"686c054c33ec1606aa05d2347460994dfa2cd618", "76e2382b6d443db4dc2396e6831d1243256d80b0", strings.Repeat("0123456789abcdef", 4)} {
+			folders = append(folders, family+commit)
+		}
+	}
+	in := filesUnder(append(folders, "results-dev"), "out.bin", "log.txt")
+	s := checkedSummary(t, in)
+	checkRows(t, s, "3 results-{hex}/out.bin", "3 results-{hex}/log.txt", "3 results-test-{hex}/out.bin", "3 results-test-{hex}/log.txt")
+	verifyOracle(t, in)
+}
+
+// Commit folders that start with a digit pin their single digits and the
+// others do not, so the two rules learned overlap. Each folder is counted
+// once, by the rule that pins it.
+func TestCommitFoldersPinAlike(t *testing.T) {
+	h := func(c string, n int) string { return c + strings.Repeat("a", 37) + fmt.Sprint(n) }
+	in := filesUnder([]string{h("a", 12) + ".5.x", h("b", 12) + ".6.x", h("c", 12) + ".7.x", h("1", 12) + ".5.x", h("1", 13) + ".5.x"}, "out.bin")
+	s := checkedSummary(t, in)
+	checkRows(t, s, "3 {hex}.5.x/out.bin", "2 {hex}.{6,7}.x/out.bin")
+	verifyOracle(t, in)
+}
+
+// A cache that moved from numbered child folders to digest folders learns
+// a rule that pins the number and a broader one. The pinned rule keeps its
+// files, whichever rule ranks first, and each row counts what it claims.
+func TestNumberedAndDigestFoldersUnderCommits(t *testing.T) {
+	commits := []string{"686c054c33ec1606aa05d2347460994dfa2cd618", "76e2382b6d443db4dc2396e6831d1243256d80b0", "f47e8ed0680096be2e361d4b3b63bab697e497a1", "e3952161090602b2b96dd729f604f8558e9b6e32", "68b9930a74962f3c42eee71f51e6dd2646269199"}
+	children := []string{"1", "1", "a82c0e17", "6fb9e302", "c9f01ad4"}
+	var in []Example
+	for i, commit := range commits {
+		in = append(in, Example{Key: "results-" + commit + "/" + children[i] + "/out.bin", Size: 10})
+	}
+	s := checkedSummary(t, in)
+	checkRows(t, s, "2 results-{hex}/1/out.bin", "3 results-{hex}/{hex}/out.bin")
+	verifyOracle(t, in)
+
+	in = in[:4]
+	in[0].Size, in[1].Size = 100, 100
+	s = checkedSummary(t, in)
+	checkRows(t, s, "2 results-{hex}/1/out.bin", "2 results-{hex}/{hex}/out.bin")
+	verifyOracle(t, in)
+}
+
+// The same overlap arises under any folded parent, such as numbered runs,
+// dates, partitions or UUIDs.
+func TestNumberedAndDigestFoldersUnderRuns(t *testing.T) {
+	children := []string{"1", "1", "a82c0e17", "6fb9e302", "c9f01ad4"}
+	for _, tc := range []struct {
+		parents []string
+		want    []string
+	}{
+		{[]string{"run-11", "run-12", "run-13", "run-14", "run-15"}, []string{"2 run-{11,12}/1/out.bin", "3 run-{13,14,15}/{hex}/out.bin"}},
+		{[]string{"year=2021", "year=2022", "year=2023", "year=2024", "year=2025"}, []string{"2 year={2021,2022}/1/out.bin", "3 year={2023,2024,2025}/{hex}/out.bin"}},
+	} {
+		var in []Example
+		for i, parent := range tc.parents {
+			in = append(in, Example{Key: parent + "/" + children[i] + "/out.bin", Size: 10})
+		}
+		s := checkedSummary(t, in)
+		checkRows(t, s, tc.want...)
+		verifyOracle(t, in)
+	}
+}
+
+// Two learned rules that pin different captures of one path, here the
+// folder 1 and the version 5, tie on every count. The tie is broken by the
+// pinned values, so the recount, the audit and the replay give the shared
+// file to the same row whatever order they read the rules in.
+func TestRulesThatPinDifferentCaptures(t *testing.T) {
+	h := []string{"686c054c33ec1606aa05d2347460994dfa2cd618", "76e2382b6d443db4dc2396e6831d1243256d80b0", "f47e8ed0680096be2e361d4b3b63bab697e497a1", "e3952161090602b2b96dd729f604f8558e9b6e32"}
+	in := []Example{
+		{Key: "1/" + h[2] + ".5.x/out-11.bin", Size: 10},
+		{Key: "1/" + h[2] + ".5.x/out-12.bin", Size: 10},
+		{Key: "1/" + h[3] + ".6.x/out-13.bin", Size: 10},
+		{Key: "1/" + h[0] + ".5.x/out-11.bin", Size: 10},
+		{Key: "1/" + h[1] + ".5.x/out-11.bin", Size: 10},
+		{Key: "a82c0e17/" + h[0] + ".5.x/out-12.bin", Size: 100},
+		{Key: "6fb9e302/" + h[1] + ".5.x/out-14.bin", Size: 100},
+	}
+	s := checkedSummary(t, in)
+	var rows []string
+	for _, row := range s.Top {
+		rows = append(rows, fmt.Sprintf("%d %d %s", row.Measure.Count, row.Measure.Size, row.Display()))
+	}
+	want := []string{"3 210 {hex}/{hex}.5.x/out-{12,14}.bin", "3 30 1/{hex}.5.x/out-11.bin", "1 10 1/" + h[3] + ".6.x/out-13.bin"}
+	if !slices.Equal(rows, want) {
+		t.Fatalf("rows\n%s", strings.Join(rows, "\n"))
+	}
+	verifyOracle(t, in)
+}
+
+// Paths claim a file in a total order: fewer free captures first, then
+// more pinned ones, then fewer captures of ids, then the lesser path, the
+// lesser pinned values and the lesser predicate. Each case is decided by
+// one of them, the ones before it equal and the ones after it, where they
+// differ, the other way. Any order of the same predicates gives the same
+// paths in the same order.
+func TestClaimOrder(t *testing.T) {
+	pinned := func(fixed ...string) *Predicate {
+		return &Predicate{Segments: []SegmentRule{{Shape: mark + "q"}, {Shape: mark + "g." + mark + "q.x"}, {Shape: "out-" + mark + "q.bin"}}, Fixed: fixed}
+	}
+	ids := []SegmentRule{{Shape: "d"}, {Shape: idMark + ".dat", IDWidths: "4"}}
+	scan := []SegmentRule{{Shape: "d"}, {Shape: mark + "q.dat"}}
+	other := []SegmentRule{{Shape: "e"}, {Shape: mark + "q.dat"}}
+	deeper := []SegmentRule{{Shape: "e"}, {Shape: mark + "q"}, {Shape: mark + "q.dat"}}
+	cases := []struct {
+		predicates []*Predicate
+		// want is each claim's predicate and path, as index.alternative.
+		want []string
+	}{
+		{[]*Predicate{pinned("1", "", "", ""), pinned("", "", "5", ""), pinned("1", "", "5", ""), pinned("", "", "", ""), pinned("", "", "5", "11")}, []string{"4.0", "2.0", "1.0", "0.0", "3.0"}},
+		{[]*Predicate{{Segments: ids, Fixed: []string{""}}, {Segments: scan, Fixed: []string{""}}}, []string{"1.0", "0.0"}},
+		{[]*Predicate{{Segments: ids, Alternatives: [][]SegmentRule{scan}, Fixed: []string{""}}}, []string{"0.1", "0.0"}},
+		// Free: the path of one free capture claims before the one of two,
+		// though that one is pinned twice.
+		{[]*Predicate{{Segments: deeper, Fixed: []string{"", "", "7", "8"}}, {Segments: scan, Fixed: []string{""}}}, []string{"1.0", "0.0"}},
+		// Pinned: the path pinned once claims before the lesser path.
+		{[]*Predicate{{Segments: scan, Fixed: []string{""}}, {Segments: deeper, Fixed: []string{"7", ""}}}, []string{"1.0", "0.0"}},
+		// Path: the lesser path claims before the lesser pinned value.
+		{[]*Predicate{{Segments: other, Fixed: []string{"1"}}, {Segments: scan, Fixed: []string{"2"}}}, []string{"1.0", "0.0"}},
+		// Pinned values: two predicates share a path, and the lesser value
+		// claims it before the predicate that has another path.
+		{[]*Predicate{
+			{Segments: scan, Alternatives: [][]SegmentRule{{{Shape: "d"}, {Shape: mark + "q.bin"}}}, Fixed: []string{"2"}},
+			{Segments: scan, Fixed: []string{"1"}},
+		}, []string{"0.1", "1.0", "0.0"}},
+		// Predicate: two predicates share a path, and the one whose other
+		// path is the lesser claims it first.
+		{[]*Predicate{
+			{Segments: scan, Alternatives: [][]SegmentRule{{{Shape: "d"}, {Shape: mark + "q.csv"}}}, Fixed: []string{""}},
+			{Segments: scan, Alternatives: [][]SegmentRule{{{Shape: "d"}, {Shape: mark + "q.bin"}}}, Fixed: []string{""}},
+		}, []string{"1.1", "0.1", "1.0", "0.0"}},
+	}
+	for _, c := range cases {
+		order := func(ps []*Predicate) []string {
+			var out []string
+			for _, cl := range claimOrder(ps) {
+				out = append(out, fmt.Sprintf("%d.%d", slices.Index(c.predicates, ps[cl.index]), cl.alternative))
+			}
+			return out
+		}
+		for shift := range c.predicates {
+			for _, reverse := range []bool{false, true} {
+				ps := append(slices.Clone(c.predicates[shift:]), c.predicates[:shift]...)
+				if reverse {
+					slices.Reverse(ps)
+				}
+				if got := order(ps); !slices.Equal(got, c.want) {
+					t.Fatalf("shift %d reverse %v: %q, want %q", shift, reverse, got, c.want)
+				}
+			}
+		}
+	}
+}
+
+// A bare commit folder beside numbered build folders leaves their single
+// digits pinned, so each build keeps its own layout.
+func TestNumberedFoldersBesideABareCommit(t *testing.T) {
+	var in []Example
+	for i, folder := range []string{"1", "2"} {
+		for n := 1; n <= 3; n++ {
+			in = append(in, Example{Key: fmt.Sprintf("%s/part-%d.dat", folder, 3*i+n), Size: 10})
+		}
+	}
+	in = append(in, Example{Key: "686c054c33ec1606aa05d2347460994dfa2cd618/index.json", Size: 10})
+	s := checkedSummary(t, in)
+	checkRows(t, s, "3 1/part-{1,2,3}.dat", "3 2/part-{4,5,6}.dat")
+	verifyOracle(t, in)
+}
+
+// Commit folders beside dated folders of the same title share one row: the
+// counts are exact, and the field is typed as the commits' (a known limit).
+func TestCommitFoldersBesideADatedFamily(t *testing.T) {
+	in := filesUnder([]string{"backup-20260101", "backup-20260102", "backup-686c054c33ec1606aa05d2347460994dfa2cd618", "backup-76e2382b6d443db4dc2396e6831d1243256d80b0"}, "out.bin")
+	s := checkedSummary(t, in)
+	if len(s.Top) != 1 || s.Top[0].Measure.Count != 4 || s.Top[0].Fields[0].Type != "HEX_ID" {
+		t.Fatal(rowTitles(s), s.Top[0].Fields)
+	}
+	verifyOracle(t, in)
+}
+
+// Commit folders are pooled, and the one-digit counters that differ
+// between two commits take three values or more among them, so the
+// counters vary and the six files are one row.
+func TestCommitFoldersWithDisjointShards(t *testing.T) {
+	var in []Example
+	for n := 1; n <= 6; n++ {
+		commit := "686c054c33ec1606aa05d2347460994dfa2cd618"
+		if n > 3 {
+			commit = "76e2382b6d443db4dc2396e6831d1243256d80b0"
+		}
+		in = append(in, Example{Key: fmt.Sprintf("results-%s/part-%d.dat", commit, n), Size: 10})
+	}
+	s := checkedSummary(t, in)
+	checkRows(t, s, "6 results-{hex}/part-{1..6}.dat")
+	verifyOracle(t, in)
+}
+
+// A folder that appears in one commit only joins the pooled folder names
+// once, which keeps them from forming a category, so every file counts
+// outside (a known limit).
+func TestCommitFoldersWithAnExtraFolder(t *testing.T) {
+	commit := "results-686c054c33ec1606aa05d2347460994dfa2cd618"
+	in := filesUnder([]string{commit + "/bowtie2", commit + "/bwa", commit + "/star"}, "out.bin", "log.txt")
+	in = append(in, Example{Key: "results-76e2382b6d443db4dc2396e6831d1243256d80b0/debug/trace.log", Size: 10})
+	s := checkedSummary(t, in)
+	checkRows(t, s)
+	verifyOracle(t, in)
+}
+
+func TestPlateCoordinatesNotSplitAsHexShards(t *testing.T) {
+	var in []Example
+	for row := 'A'; row <= 'H'; row++ {
+		for col := 1; col <= 12; col++ {
+			in = append(in, Example{Key: fmt.Sprintf("plate/%c%02d/img.tif", row, col), Size: 100})
+		}
+	}
+	s := checkedSummary(t, in)
+	var want []string
+	for row := 'A'; row <= 'H'; row++ {
+		want = append(want, fmt.Sprintf("12 plate/%c{01..12}/img.tif", row))
+	}
+	checkRows(t, s, want...)
+	verifyOracle(t, in)
+
+	// A single digit-only control folder beside the plate does not turn A01..F12
+	// into hex shards because no non-counter hex-letter sibling is present.
+	withDigit := append(slices.Clone(in), Example{Key: "plate/001/img.tif", Size: 100})
+	s2 := checkedSummary(t, withDigit)
+	checkRows(t, s2, want...)
+	if s2.Outside.Measure.Count != 1 {
+		t.Fatalf("loose count = %d, want 1", s2.Outside.Measure.Count)
+	}
+	verifyOracle(t, withDigit)
+}
+
+func TestShortHexRouteDisjointFromSiblingHexShard(t *testing.T) {
+	// Real 3-char hex shards (including a01, b02 alongside digit-only 000, 001
+	// and non-counter hex c3d, fff) beside 4-char letter+digits folders (a001..a006).
+	// The a{counter} rule carries HexMask so a01 matches only the hex shard.
+	var in []Example
+	for _, shard := range []string{"000", "001", "a01", "b02", "c3d", "fff"} {
+		in = append(in, Example{Key: fmt.Sprintf("store/%s/obj.bin", shard), Size: 100})
+	}
+	for i := 1; i <= 6; i++ {
+		in = append(in, Example{Key: fmt.Sprintf("store/a%03d/obj.bin", i), Size: 100})
+	}
+	s := checkedSummary(t, in)
+	if s.Outside.Measure.Count != 0 {
+		t.Fatalf("unexpected loose count %d in %v", s.Outside.Measure.Count, rowTitles(s))
+	}
+	checkRows(t, s,
+		"6 store/a{001..006}/obj.bin",
+		"6 store/{hex}/obj.bin",
+	)
+	verifyOracle(t, in)
+
+	// Verify the serialized Rules roundtrip preserves HexMask disjointness.
+	ctx := context.Background()
+	sampler := NewSampler(1024)
+	for _, x := range in {
+		sampler.Add(x.Key, x.Size)
+	}
+	rules, err := Learn(ctx, sampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recounted, err := roundTrip(t, rules).Recount(ctx, fromRows(in), int64(len(in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, recounted,
+		"6 store/a{001..006}/obj.bin",
+		"6 store/{hex}/obj.bin",
+	)
+}
+
+func TestShortHexRouteExhaustive(t *testing.T) {
+	const hexChars = "0123456789abcdef"
+	var buf [4]byte
+	var check func(width, pos int)
+	check = func(width, pos int) {
+		if pos == width {
+			s := string(buf[:width])
+			seg := folderSegment(s)
+			route := routeShape(seg.scan.shape)
+			if scannedShortHex(s) {
+				if !shortHexRoute(route) {
+					t.Fatalf("scannedShortHex(%q)=true but shortHexRoute(%q)=false", s, route)
+				}
+			} else {
+				if seg.scan.shape != s {
+					t.Fatalf("scannedShortHex(%q)=false but folderSegment shape=%q", s, seg.scan.shape)
+				}
+				if shortHexRoute(route) {
+					t.Fatalf("scannedShortHex(%q)=false but shortHexRoute(%q)=true", s, route)
+				}
+			}
+			return
+		}
+		for i := range len(hexChars) {
+			buf[pos] = hexChars[i]
+			check(width, pos+1)
+		}
+	}
+	for width := 1; width <= 4; width++ {
+		check(width, 0)
+	}
+	// Spot-check uppercase letter+digits names as well.
+	for _, s := range []string{"A01", "F12", "A001", "AB01", "FE99"} {
+		route := routeShape(folderSegment(s).scan.shape)
+		if !scannedShortHex(s) || !shortHexRoute(route) {
+			t.Fatalf("uppercase %q: scanned=%v route=%q shortHexRoute=%v", s, scannedShortHex(s), route, shortHexRoute(route))
+		}
+	}
+}
+
+// naiveClustersBudgeted is the ungrouped reference clustering algorithm with
+// the original seed and extend budget charges, used to verify that signature
+// grouping never gets less far than the ungrouped code under any finite budget.
+func naiveClustersBudgeted(candidates []*sibling, limit int) [][]*sibling {
+	work := &folderWork{ctx: context.Background(), limit: limit}
+	byTail := map[string][]int{}
+	for i, k := range candidates {
+		for t := range k.tails {
+			byTail[t] = append(byTail[t], i)
+		}
+	}
+	files := func(k *sibling) int { return k.hi - k.lo }
+
+	assigned := make([]bool, len(candidates))
+	var out [][]*sibling
+	for i, seed := range candidates {
+		if assigned[i] {
+			continue
+		}
+		cost := len(seed.tails)
+		for t := range seed.tails {
+			cost += len(byTail[t])
+		}
+		if !work.affordAt(workStageSeed, cost) {
+			return out
+		}
+		overlap := map[int]int{}
+		for t := range seed.tails {
+			for _, o := range byTail[t] {
+				if o != i && !assigned[o] {
+					overlap[o] += candidates[o].tails[t]
+				}
+			}
+		}
+		var others []int
+		for o, n := range overlap {
+			if 2*n >= files(candidates[o]) {
+				others = append(others, o)
+			}
+		}
+		if len(others) == 0 {
+			continue
+		}
+		slices.Sort(others)
+
+		core := map[string]bool{}
+		for t := range seed.tails {
+			core[t] = true
+		}
+		members := []*sibling{seed}
+		for _, o := range others {
+			c := candidates[o]
+			if !work.affordAt(workStageExtend, len(c.tails)*(len(members)+1)) {
+				return out
+			}
+			next := make([]int, len(members))
+			in := 0
+			var common []string
+			for t, n := range c.tails {
+				if !core[t] {
+					continue
+				}
+				common = append(common, t)
+				in += n
+				for j, m := range members {
+					next[j] += m.tails[t]
+				}
+			}
+			ok := 2*in >= files(c) && in >= 2
+			for j, m := range members {
+				ok = ok && 2*next[j] >= files(m) && next[j] >= 2
+			}
+			if !ok {
+				continue
+			}
+			core = make(map[string]bool, len(common))
+			for _, t := range common {
+				core[t] = true
+			}
+			members = append(members, c)
+		}
+		if len(members) < 2 || len(core) < 2 {
+			continue
+		}
+		assigned[i] = true
+		for _, m := range members[1:] {
+			assigned[slices.Index(candidates, m)] = true
+		}
+		out = append(out, members)
+	}
+	return out
+}
+
+func naiveClusters(candidates []*sibling) [][]*sibling {
+	return naiveClustersBudgeted(candidates, -1)
+}
+
+func clusterNames(cs [][]*sibling) [][]string {
+	out := make([][]string, len(cs))
+	for i, c := range cs {
+		names := make([]string, len(c))
+		for j, s := range c {
+			names[j] = s.name
+		}
+		out[i] = names
+	}
+	return out
+}
+
+func assertClustersEqual(t *testing.T, got, want [][]*sibling) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("clusters differ:\n got %v\nwant %v", clusterNames(got), clusterNames(want))
+	}
+	for i := range want {
+		if !slices.Equal(got[i], want[i]) {
+			t.Fatalf("cluster %d differs:\n got %v\nwant %v", i, clusterNames(got), clusterNames(want))
+		}
+	}
+}
+
+func runClustersUnbounded(candidates []*sibling) [][]*sibling {
+	fs := &folderSearch{folderWork: &folderWork{ctx: context.Background(), limit: -1}}
+	return fs.clusters(candidates)
+}
+
+func TestClustersMatchesNaiveDeterministic(t *testing.T) {
+	cases := []struct {
+		name       string
+		candidates []*sibling
+		wantNames  [][]string // optional explicit expectation in addition to naiveClusters
+	}{
+		{
+			// Counterexample where seeding a group only once loses [c a]:
+			// a fails because d shrinks core to {A}; b then claims d; c retries and pairs with a.
+			name: "failed_seed_group_retries_after_assignment",
+			candidates: []*sibling{
+				{name: "a", lo: 10, hi: 14, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "b", lo: 20, hi: 24, tails: map[string]int{"X": 2, "Y": 2}},
+				{name: "c", lo: 30, hi: 34, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "d", lo: 40, hi: 44, tails: map[string]int{"A": 2, "X": 1, "Y": 1}},
+			},
+			wantNames: [][]string{{"b", "d"}, {"c", "a"}},
+		},
+		{
+			// A sibling with one distinct tail (len(tails) == 1) that still satisfies
+			// 2*sumTails >= files && sumTails >= 2 must remain in byTail because it
+			// joins and shrinks an earlier seed's core to size 1.
+			name: "single_tail_sibling_shrinks_core_to_one",
+			candidates: []*sibling{
+				{name: "a", lo: 0, hi: 4, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "b", lo: 4, hi: 8, tails: map[string]int{"A": 4}},
+				{name: "c", lo: 8, hi: 12, tails: map[string]int{"A": 2, "B": 2}},
+			},
+			wantNames: [][]string{},
+		},
+		{
+			name: "empty_tails_and_precheck_failed_in_byTail",
+			candidates: []*sibling{
+				{name: "empty1", lo: 100, hi: 105, tails: map[string]int{}},
+				{name: "empty2", lo: 105, hi: 110, tails: map[string]int{}},
+				// Fails 2*sumTails >= files (2*2 < 6) while sharing tails with valid siblings.
+				{name: "low_cov", lo: 110, hi: 116, tails: map[string]int{"A": 1, "B": 1}},
+				// Fails sumTails >= 2 while sharing a tail.
+				{name: "one_tail", lo: 116, hi: 117, tails: map[string]int{"A": 1}},
+				{name: "ok1", lo: 200, hi: 204, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "ok2", lo: 300, hi: 304, tails: map[string]int{"A": 2, "B": 2}},
+			},
+			wantNames: [][]string{{"ok1", "ok2"}},
+		},
+		{
+			// Multiple interleaved copies across groups with varying lo offsets.
+			name: "interleaved_identical_groups_varying_lo",
+			candidates: []*sibling{
+				{name: "s0", lo: 5, hi: 10, tails: map[string]int{"A": 2, "B": 2, "C": 1}},
+				{name: "s1", lo: 100, hi: 104, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "s2", lo: 200, hi: 205, tails: map[string]int{"A": 2, "B": 2, "C": 1}},
+				{name: "s3", lo: 300, hi: 304, tails: map[string]int{"X": 2, "Y": 2}},
+				{name: "s4", lo: 400, hi: 404, tails: map[string]int{"A": 2, "B": 2}},
+				{name: "s5", lo: 500, hi: 504, tails: map[string]int{"X": 2, "Y": 2}},
+			},
+			wantNames: [][]string{{"s0", "s1", "s2", "s4"}, {"s3", "s5"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := naiveClusters(tc.candidates)
+			got := runClustersUnbounded(tc.candidates)
+			assertClustersEqual(t, got, want)
+			if tc.wantNames != nil {
+				gotNames := clusterNames(got)
+				if len(gotNames) != len(tc.wantNames) {
+					t.Fatalf("got %v, want explicit %v", gotNames, tc.wantNames)
+				}
+				for i := range tc.wantNames {
+					if !slices.Equal(gotNames[i], tc.wantNames[i]) {
+						t.Fatalf("cluster %d: got %v, want explicit %v", i, gotNames, tc.wantNames)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestClustersMatchesNaiveRandom(t *testing.T) {
+	shapes := []string{"A", "B", "C", "D"}
+	rng := rand.New(rand.NewPCG(20261219, 42))
+
+	for trial := range 300 {
+		// Build 3-6 base templates, deriving some as subsets/supersets so
+		// core shrinking and multi-seed interference occur frequently.
+		numTemplates := 3 + rng.IntN(4)
+		templates := make([]map[string]int, numTemplates)
+		for ti := range numTemplates {
+			m := map[string]int{}
+			if ti > 0 && rng.IntN(2) == 0 {
+				// Copy an earlier template and mutate one shape.
+				for k, v := range templates[rng.IntN(ti)] {
+					m[k] = v
+				}
+				sh := shapes[rng.IntN(len(shapes))]
+				if _, ok := m[sh]; ok && rng.IntN(2) == 0 {
+					delete(m, sh)
+				} else {
+					m[sh] = 1 + rng.IntN(3)
+				}
+			} else {
+				for _, sh := range shapes {
+					if rng.IntN(2) == 0 {
+						m[sh] = 1 + rng.IntN(3)
+					}
+				}
+			}
+			templates[ti] = m
+		}
+
+		n := 2 + rng.IntN(16)
+		candidates := make([]*sibling, n)
+		offset := rng.IntN(50)
+		for i := range n {
+			base := templates[rng.IntN(numTemplates)]
+			tails := make(map[string]int, len(base))
+			sum := 0
+			for k, v := range base {
+				tails[k] = v
+				sum += v
+			}
+			invalid := rng.IntN(4)
+			lo := offset
+			hi := lo + sum + invalid
+			offset = hi + rng.IntN(7)
+			candidates[i] = &sibling{
+				name:  fmt.Sprintf("s%02d", i),
+				lo:    lo,
+				hi:    hi,
+				tails: tails,
+			}
+		}
+
+		t.Run(fmt.Sprint(trial), func(t *testing.T) {
+			want := naiveClusters(candidates)
+			got := runClustersUnbounded(candidates)
+			assertClustersEqual(t, got, want)
+
+			// Finite budget trial: grouped clusters must always return a prefix of
+			// the unbounded result and get at least as far as the ungrouped code on
+			// the exact same budget.
+			budget := 1 + rng.IntN(64)
+			limited := &folderSearch{folderWork: &folderWork{ctx: context.Background(), limit: budget}}
+			gotLimited := limited.clusters(candidates)
+			naiveLimited := naiveClustersBudgeted(candidates, budget)
+			if len(gotLimited) > len(want) {
+				t.Fatalf("budget %d: limited returned %d clusters > unbounded %d", budget, len(gotLimited), len(want))
+			}
+			assertClustersEqual(t, gotLimited, want[:len(gotLimited)])
+			if len(gotLimited) < len(naiveLimited) {
+				t.Fatalf("budget %d: grouped got %d clusters < ungrouped %d (grouped=%v ungrouped=%v)",
+					budget, len(gotLimited), len(naiveLimited), clusterNames(gotLimited), clusterNames(naiveLimited))
+			}
+		})
+	}
+}
+
+func FuzzClustersMatchesNaive(f *testing.F) {
+	// Seed with a failed seed group retried after another cluster assigns, a
+	// single-tail core shrink, and precheck-failed / empty-tail siblings.
+	// Format: 5 bytes per sibling = [countA, countB, countX, countY, invalid] (each mod 4).
+	f.Add([]byte{
+		2, 2, 0, 0, 0,
+		0, 0, 2, 2, 0,
+		2, 2, 0, 0, 0,
+		2, 0, 1, 1, 0,
+	})
+	f.Add([]byte{
+		2, 2, 0, 0, 0,
+		4, 0, 0, 0, 0,
+		2, 2, 0, 0, 0,
+	})
+	f.Add([]byte{
+		0, 0, 0, 0, 3,
+		1, 1, 0, 0, 4,
+		2, 2, 0, 0, 0,
+		2, 2, 0, 0, 0,
+	})
+
+	shapes := []string{"A", "B", "X", "Y"}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		n := min(len(data)/5, 16)
+		if n < 2 {
+			return
+		}
+		candidates := make([]*sibling, n)
+		offset := 0
+		for i := range n {
+			b := data[i*5 : i*5+5]
+			tails := map[string]int{}
+			sum := 0
+			for j, sh := range shapes {
+				if c := int(b[j] % 4); c > 0 {
+					tails[sh] = c
+					sum += c
+				}
+			}
+			invalid := int(b[4] % 4)
+			candidates[i] = &sibling{
+				name:  fmt.Sprintf("f%02d", i),
+				lo:    offset,
+				hi:    offset + sum + invalid,
+				tails: tails,
+			}
+			offset += sum + invalid + 1
+		}
+		want := naiveClusters(candidates)
+		got := runClustersUnbounded(candidates)
+		assertClustersEqual(t, got, want)
+	})
+}
+
+// TestIdenticalSiblingsClusterWithinTheBudget verifies that large sets of
+// identical repeated folders stay well within folderWorkLimit and scale
+// linearly with sampled files rather than quadratically in siblings.
+func TestIdenticalSiblingsClusterWithinTheBudget(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		siblings int
+		shapes   int
+	}{
+		{512, 32},
+		{450, 40},
+		{316, 80},
+	}
+
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%dx%d", tc.siblings, tc.shapes), func(t *testing.T) {
+			files := tc.siblings * tc.shapes
+			keys := make([]Example, 0, files)
+			for s := range tc.siblings {
+				for f := range tc.shapes {
+					keys = append(keys, Example{
+						Key:  fmt.Sprintf("runs/sample_%s/report_%s.txt", word(s), word(f)),
+						Size: int64(100 + f),
+					})
+				}
+			}
+			slices.SortFunc(keys, func(a, b Example) int { return strings.Compare(a.Key, b.Key) })
+
+			s := NewSampler(InferenceSampleK)
+			for _, x := range keys {
+				if err := s.Add(x.Key, x.Size); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rules, stats, err := learnWithWork(ctx, s, "", 0, false)
+			if err != nil {
+				t.Fatalf("learnWithWork: %v", err)
+			}
+			sum, err := rules.Recount(ctx, fromRows(keys), int64(len(keys)))
+			if err != nil {
+				t.Fatalf("Recount: %v", err)
+			}
+			if len(folderRows(sum)) != 1 {
+				t.Fatalf("expected 1 repeated-folder row, got %d (%v); work=%+v", len(folderRows(sum)), templates(sum.Top), stats)
+			}
+			if stats.Exhausted {
+				t.Fatalf("identical %dx%d exhausted folderWorkLimit: %+v", tc.siblings, tc.shapes, stats)
+			}
+			// Read (1*files) + seed (2*shapes) + weigh (4*files) + fit (<=4*files).
+			maxWork := 10*files + 4*tc.shapes
+			if stats.Done > maxWork {
+				t.Fatalf("work.Done=%d exceeded linear bound %d (files=%d shapes=%d)", stats.Done, maxWork, files, tc.shapes)
+			}
+		})
+	}
+}
+
+func TestNoFilesInPartialSummary(t *testing.T) {
+	for _, options := range []TableOptions{{Incomplete: true}, {Truncated: true, All: true}} {
+		_, lines := writeReport(t, nil, options)
+		if !slices.Contains(lines, "  No files observed.") || slices.Contains(lines, "  No files here.") {
+			t.Errorf("partial report:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func TestEmptyFolderHasNoPattern(t *testing.T) {
+	s, err := ComputeFilesystem(t.Context(), entryScan([]fsEntry{
+		{Key: []byte("empty/"), Kind: fsKindDir, AllocatedBytes: new(int64(4096))},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Abstain || len(s.Folders) != 1 || s.FolderLayouts["empty"] {
+		t.Errorf("abstained %v, folders %v, layouts %v", s.Abstain, s.Folders, s.FolderLayouts)
+	}
+}
+
+// TestEmptyFilesSumUp shows the pattern of files that are all empty: the
+// files alone decide where they hold no bytes, though their folders' own
+// blocks do.
+func TestEmptyFilesSumUp(t *testing.T) {
+	var entries []fsEntry
+	for i := 1; i <= 3; i++ {
+		entries = append(entries, fsEntry{Key: fmt.Appendf(nil, "set-%d/", i), Kind: fsKindDir, AllocatedBytes: new(int64(4096))})
+		for j := 1; j <= 30; j++ {
+			entries = append(entries, fsEntry{Key: fmt.Appendf(nil, "set-%d/part-%d.csv", i, j), Kind: fsKindFile, Size: new(int64(0)), AllocatedBytes: new(int64(0)), Links: new(uint32(1))})
+		}
+	}
+	s, err := ComputeFilesystem(t.Context(), entryScan(entries))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{Width: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if report := out.String(); s.Abstain || s.Matched.Count != 90 || !strings.Contains(report, "PATTERN") || strings.Contains(report, "sums this") {
+		t.Errorf("abstained %v, matched %+v, report:\n%s\nwant the pattern of the 90 files shown", s.Abstain, s.Matched, report)
+	}
+}
+
+// A single object named a/ counts both directly and in a/. Subtracting
+// both figures from the total would hide the last folder's file.
+func TestCappedFolderWithSoleObject(t *testing.T) {
+	files := []file{{"a/", 0}}
+	for i := range folderCap {
+		files = append(files, file{fmt.Sprintf("d%02d/item", i), 4096})
+	}
+	sample := NewSampler(InferenceSampleK)
+	feed(t, sample, files)
+	rules, err := Learn(t.Context(), sample, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := rules.Summarize(t.Context(), sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteTable(&out, s, "archive:", "now", TableOptions{View: ViewFolders, All: true}); err != nil {
+		t.Fatal(err)
+	}
+	report := out.String()
+	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  a/\n") ||
+		!strings.Contains(report, "overlap") || strings.Contains(report, "directly in this folder") {
+		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
+	}
+}
+
+// Both large folders count the same inode. Even a positive difference
+// between the parent and their sum would understate the other folders.
+func TestCappedFoldersWithSharedFiles(t *testing.T) {
+	var entries []fsEntry
+	for i := range folderCap + 1 {
+		file := fsEntry{Key: fmt.Appendf(nil, "d%02d/item", i), Kind: fsKindFile, Size: new(int64(10)), AllocatedBytes: new(int64(4096)), Links: new(uint32(1))}
+		if i < 2 {
+			file.Key = fmt.Appendf(nil, "d%02d/README", i)
+			file.Device, file.Inode, file.Links = new(uint64(1)), new(uint64(9)), new(uint32(2))
+			file.AllocatedBytes = new(int64(16384))
+		}
+		entries = append(entries, file)
+	}
+	s, err := ComputeFilesystem(t.Context(), entryScan(entries))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := folderView(t, s)
+	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  d01/") ||
+		!strings.Contains(report, "overlap") || strings.Contains(report, "+ other folders") {
+		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
+	}
+
+	// A file linked into the root and one folder counts in direct and in
+	// that folder.
+	rooted := slices.Clone(entries)
+	rooted[0].Key = []byte("README")
+	if s, err = ComputeFilesystem(t.Context(), entryScan(rooted)); err != nil || !slices.Contains(s.Inference.Reasons, "folder_overlap") {
+		t.Errorf("root and folder: caps %v, error %v", s.Inference.Reasons, err)
+	}
+
+	// Below the cap, keep the direct figure but do not sum the two
+	// folders hidden after the first 16. They have one inode in common.
+	small := slices.Clone(entries[:18])
+	small[0].AllocatedBytes, small[1].AllocatedBytes = new(int64(1)), new(int64(1))
+	small = append(small, fsEntry{Key: []byte("file"), Kind: fsKindFile, Links: new(uint32(1)), AllocatedBytes: new(int64(4096))})
+	s, err = ComputeFilesystem(t.Context(), entryScan(small))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := folderView(t, s); !strings.Contains(got, "+ 2 smaller folders\n  1 file directly in this folder · 4.0 KiB") {
+		t.Errorf("uncapped report:\n%s", got)
+	}
+}
+
+// The direct measure holds files alone. The remainder includes the
+// current directory's own blocks even when every child folder is empty.
+func TestCappedFoldersWithDirectoryBlocks(t *testing.T) {
+	entries := []fsEntry{
+		{Kind: fsKindDir, AllocatedBytes: new(int64(4096))},
+		{Key: []byte("file"), Kind: fsKindFile, Links: new(uint32(1)), AllocatedBytes: new(int64(4096))},
+	}
+	for i := range folderCap + 1 {
+		entries = append(entries, fsEntry{Key: fmt.Appendf(nil, "d%02d/", i), Kind: fsKindDir, AllocatedBytes: new(int64(4096))})
+	}
+	s, err := ComputeFilesystem(t.Context(), entryScan(entries))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := folderView(t, s)
+	if !strings.Contains(report, "+ other folders and entries · 0 files · 136.0 KiB") || !strings.Contains(report, "1 file directly in this folder · 4.0 KiB") {
+		t.Errorf("report:\n%s", report)
+	}
+}
+
+// Non-file entries add blocks without adding files. Two names of the
+// same symlink in different children can inflate their sum even when
+// every regular file has one name.
+func TestFolderOverlapOfSymlinkBlocks(t *testing.T) {
+	link := func(key string) fsEntry {
+		return fsEntry{
+			Key: []byte(key), Kind: fsKindSymlink, LinkTarget: []byte("target"),
+			Links: new(uint32(2)), Device: new(uint64(1)), Inode: new(uint64(7)), AllocatedBytes: new(int64(4096)),
+		}
+	}
+	entries := []fsEntry{{Kind: fsKindDir, AllocatedBytes: new(int64(4096))}}
+	for i := range folderCap + 1 {
+		entries = append(entries, fsEntry{Key: fmt.Appendf(nil, "d%02d/item", i), Kind: fsKindFile, Links: new(uint32(1)), Size: new(int64(1)), AllocatedBytes: new(int64(4096))})
+	}
+	report := func(rows []fsEntry, first, second string, all bool) string {
+		t.Helper()
+		s, err := ComputeFilesystem(t.Context(), entryScan(append(rows, link(first), link(second))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := WriteTable(&out, s, "disk:", "now", TableOptions{View: ViewFolders, All: all}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	// With the cap, subtracting both children would lose the root's
+	// own blocks. Two links under the same child still count once there.
+	capped := report(entries, "d00/link", "d01/link", true)
+	if !strings.Contains(capped, "overlap") || strings.Contains(capped, "+ other folders") {
+		t.Errorf("capped report:\n%s", capped)
+	}
+	// direct counts files alone, so a link in the root and one in a child
+	// count the blocks once, in the child.
+	if root := report(entries, "link", "d00/link", true); strings.Contains(root, "overlap") {
+		t.Errorf("root and child:\n%s", root)
+	}
+	same := report(entries, "d00/link", "d00/sub/link", true)
+	if strings.Contains(same, "overlap") || !strings.Contains(same, "+ other folders and entries · 1 file · 8.0 KiB") {
+		t.Errorf("same child:\n%s", same)
+	}
+
+	// After the 16 named folders the last two hold the symlink alone.
+	hidden := report(entries[:17], "x/link", "y/link", false)
+	if !strings.Contains(hidden, "overlap") || !strings.Contains(hidden, "+ 2 smaller folders\n") {
+		t.Errorf("uncapped report:\n%s", hidden)
+	}
+}
+
+// With no folder row printed there is no count for the overlap note to
+// qualify, and the smaller folders give no total that counts a file twice.
+func TestFolderOverlapWithoutFolderRows(t *testing.T) {
+	s := Summary{Total: Measure{Count: 300, Size: 300}, Direct: Measure{Count: 101, Size: 101}}
+	s.Inference.Reasons = []string{folderOverlap}
+	for i := range 200 {
+		s.Folders = append(s.Folders, NamedMeasure{Name: fmt.Sprintf("d%03d", i), Measure: Measure{Count: 1, Size: 1}})
+	}
+	var out strings.Builder
+	if err := WriteTable(&out, s, "home:", "now", TableOptions{View: ViewFolders}); err != nil {
+		t.Fatal(err)
+	}
+	report := out.String()
+	if strings.Contains(report, "overlap") || !strings.Contains(report, "  + 200 smaller folders\n") {
+		t.Errorf("report:\n%s", report)
+	}
+}
+
+// A folder whose name a summary cannot show is named nowhere, so the
+// object at its own key that direct counts overlaps no folder listed.
+func TestCappedFoldersWithAnUnnamedMarker(t *testing.T) {
+	rows := []Example{{Key: "\xff/", Size: 0}}
+	for i := range folderCap + 1 {
+		rows = append(rows, Example{Key: fmt.Sprintf("d%02d/item", i), Size: 10})
+	}
+	s, err := Compute(t.Context(), fromRows(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.FoldersCapped || slices.Contains(s.Inference.Reasons, folderOverlap) {
+		t.Fatalf("capped %v, reasons %v", s.FoldersCapped, s.Inference.Reasons)
+	}
+}
+
+// Forty folders named by ids repeat one another's sixteen reports beside
+// a folder marker: one repeated-folder row, decided after the search for
+// repeated folders, owns every report once, and the folders, capped, set
+// folder_overlap for the marker that direct counts too. Rules learned
+// from a sample count alike on any split among lanes.
+func TestOverlapBesideARepeatedFolder(t *testing.T) {
+	reports := strings.Fields("coverage/depth.tsv coverage/histogram.png flagstat.txt idxstats.txt insert_size.pdf logs/run.log logs/stderr.txt metrics.json qc/adapter.png qc/a.html qc/b.zip qc/c.txt qc/d.json qc/e.pdf qc/f.log qc/g.tsv")
+	files := []file{{"marker/", 0}}
+	for i := range folderCap + 8 {
+		for _, r := range reports {
+			files = append(files, file{fmt.Sprintf("case_%s/%s", word(500+i), r), 10})
+		}
+	}
+	files = sortedFiles(files)
+	var rows []Example
+	for _, f := range files {
+		rows = append(rows, Example{Key: f.key, Size: f.size})
+	}
+	s, err := Compute(t.Context(), fromRows(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Top) != 1 || s.Top[0].Rule.Folder == nil || s.Top[0].Measure.Count != int64(len(files)-1) ||
+		!s.FoldersCapped || !slices.Contains(s.Inference.Reasons, folderOverlap) {
+		t.Fatalf("rows %v, capped %v, reasons %v", templates(s.Top), s.FoldersCapped, s.Inference.Reasons)
+	}
+	if err := auditFolderSummary(s, fromRows(rows)); err != nil {
+		t.Fatal(err)
+	}
+
+	sampler := NewSampler(InferenceSampleK)
+	feed(t, sampler, files)
+	rules, err := Learn(t.Context(), sampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := countOnLanes(t, rules, files, 1, 0)
+	if len(one.Top) != 1 || one.Top[0].Measure != s.Top[0].Measure || !slices.Contains(one.Inference.Reasons, folderOverlap) {
+		t.Fatalf("count: rows %v, reasons %v", templates(one.Top), one.Inference.Reasons)
+	}
+	want := everything(t, one)
+	for seed, lanes := range []int{2, 3, 5} {
+		if got := everything(t, countOnLanes(t, rules, files, lanes, uint64(seed))); got != want {
+			t.Fatalf("on %d lanes:\n%s\n%s", lanes, got, want)
+		}
+	}
+}
+
+func TestFiveFoldersGetGuidanceInOrder(t *testing.T) {
+	// Unrelated names in each folder form no family, so every folder is unexplained.
+	keys := []Example{
+		{Key: "alpha/kestrel.dat", Size: 1000},
+		{Key: "alpha/marmot.log", Size: 1000},
+		{Key: "bravo/otter.csv", Size: 900},
+		{Key: "bravo/heron.bin", Size: 900},
+		{Key: "charlie/badger.txt", Size: 800},
+		{Key: "charlie/lynx.json", Size: 800},
+		{Key: "delta/osprey.gz", Size: 700},
+		{Key: "delta/vole.xml", Size: 700},
+		{Key: "echo/wren.tar", Size: 600},
+		{Key: "echo/stoat.yaml", Size: 600},
+	}
+	_, lines := writeReport(t, keys, TableOptions{All: true})
+
+	var got []string
+	for _, line := range lines {
+		if strings.HasSuffix(line, "covered") {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		"  alpha/ · 2 files · 2.0 KiB · 2.0 KiB unexplained · 0% covered",
+		"  bravo/ · 2 files · 1.8 KiB · 1.8 KiB unexplained · 0% covered",
+		"  charlie/ · 2 files · 1.6 KiB · 1.6 KiB unexplained · 0% covered",
+		"  delta/ · 2 files · 1.4 KiB · 1.4 KiB unexplained · 0% covered",
+		"  echo/ · 2 files · 1.2 KiB · 1.2 KiB unexplained · 0% covered",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("guidance lines = %q, want %q in:\n%s", got, want, strings.Join(lines, "\n"))
 	}
 }

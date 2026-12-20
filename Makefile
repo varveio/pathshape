@@ -11,7 +11,7 @@ build:
 
 build-bench:
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -tags pathshapebench -trimpath -o bin/pathshape-bench ./cmd/pathshape-bench
+	CGO_ENABLED=0 go build -tags pathshapebench -trimpath -o bin/pathshape-bench ./internal/cmd/pathshape-bench
 
 fmt-check:
 	@unformatted=$$(gofmt -l .); \
@@ -40,7 +40,7 @@ bench:
 	go test -run='^$$' -bench=. -benchmem .
 
 sweep:
-	go run -tags pathshapebench ./cmd/pathshape-bench sweep
+	go run -tags pathshapebench ./internal/cmd/pathshape-bench sweep
 
 check: fmt-check vet test test-bench docs-check
 

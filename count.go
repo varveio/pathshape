@@ -5,12 +5,17 @@ package pathshape
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"math/bits"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // countedFolders bounds the immediate folders a count on lanes keeps the
@@ -235,4 +240,792 @@ func (l *laneState) merge(o *laneState) {
 		l.baseline.merge(o.baseline)
 	}
 	l.overlap = l.overlap || o.overlap
+}
+
+type directoryRow struct {
+	leafShape string
+	// leaf is the rule of the file name, whose shape is leafShape.
+	leaf rule
+	// ids reports a row learned in the id reading (hasIDCapture).
+	ids bool
+	// prefix and suffix are the literal text before the first capture of
+	// leafShape and after its last, which a name must have to match.
+	prefix, suffix string
+	index, fields  int
+	parts          []part
+	matches        int64
+	// claim is the index of the row's path in the claims.
+	claim int
+}
+
+type dirCache struct {
+	scopeNames       uint64
+	leaf             leafRun
+	reader           tokenReader
+	lastShape, route string
+	// provisional is the provisional captures of lastShape.
+	provisional int
+	prefix      string
+	ready       bool
+	fields      int
+	rows        []directoryRow
+	// segs are the folders of prefix, read once for every rule, and
+	// arena holds the parts of the rows that read them.
+	segs  []segment
+	arena []part
+
+	// claims holds the rules' paths in claimOrder, so that a file two
+	// rules match is counted by the first. folders gives each claim's
+	// reading of the folders of a directory, which claims of the same
+	// folder rules and fixed values share (dirCache.order), and reads
+	// holds those of the directory prepared.
+	claims  []claim
+	folders []int
+	reads   []folderRead
+	// claimRows holds each claim's directory row as order makes it,
+	// before a directory gives it its folders' parts.
+	claimRows []directoryRow
+}
+
+// folderRead is how the claims of one reading of folders read those of a
+// directory: the parts and their values, or ok false where they do not
+// match.
+type folderRead struct {
+	done, ok bool
+	parts    []part
+	fields   int
+}
+
+// order sets the claims of models in claimOrder and the reading of folders
+// that each shares with the claims of the same folder rules and the same
+// fixed values of their captures.
+func (d *dirCache) order(models []*model) {
+	predicates := make([]*Predicate, len(models))
+	for i, m := range models {
+		predicates[i] = m.row.Rule
+	}
+	d.claims = claimOrder(predicates)
+	d.folders = make([]int, len(d.claims))
+	reads := map[string]int{}
+	for ci, c := range d.claims {
+		last := max(len(c.path)-1, 0)
+		n := 0
+		for _, r := range c.path[:last] {
+			n += strings.Count(r.Shape, mark)
+		}
+		key, _ := json.Marshal(struct {
+			Path  []rule
+			Fixed []string
+		}{c.path[:last], c.fixed[:min(n, len(c.fixed))]})
+		i, ok := reads[string(key)]
+		if !ok {
+			i = len(reads)
+			reads[string(key)] = i
+		}
+		d.folders[ci] = i
+	}
+	d.reads = make([]folderRead, len(reads))
+	d.claimRows = make([]directoryRow, len(d.claims))
+	for ci, c := range d.claims {
+		if len(c.path) == 0 {
+			continue
+		}
+		leaf := c.path[len(c.path)-1]
+		d.claimRows[ci] = directoryRow{index: c.index, claim: ci, leaf: leaf, leafShape: leaf.Shape, ids: hasIDCapture(leaf.Shape), prefix: literalPrefix(leaf.Shape), suffix: literalSuffix(leaf.Shape)}
+	}
+}
+
+func (d *dirCache) prepare(prefix string, models []*model) {
+	d.ready = true
+	d.prefix = strings.Clone(prefix)
+	clear(d.rows)
+	d.rows = d.rows[:0]
+	d.fields = 0
+	var raw []string
+	if prefix != "" {
+		raw = strings.Split(d.prefix[:len(d.prefix)-1], "/")
+	}
+	clear(d.segs)
+	d.segs = d.segs[:0]
+	clear(d.arena)
+	d.arena = d.arena[:0]
+	for i, s := range raw {
+		d.segs = append(d.segs, folderSegment(s))
+		d.fields += len(d.segs[i].scan.values) - countProvisional(d.segs[i].scan.shape)
+	}
+	if d.claims == nil && len(models) > 0 {
+		d.order(models)
+	}
+	clear(d.reads)
+	for ci, c := range d.claims {
+		if models[c.index].row.Rule.Folder != nil {
+			continue
+		}
+		last := len(c.path) - 1
+		read := &d.reads[d.folders[ci]]
+		if !read.done {
+			read.done = true
+			at := len(d.arena)
+			d.arena, read.ok = matchSegments(c.path[:last], models[c.index].row.Rule.Fixed, d.segs, &d.reader, d.arena)
+			read.parts = d.arena[at:len(d.arena):len(d.arena)]
+			for _, p := range read.parts {
+				read.fields += len(p.values)
+			}
+		}
+		if !read.ok {
+			continue
+		}
+		row := d.claimRows[ci]
+		row.fields, row.parts = read.fields, read.parts
+		d.rows = append(d.rows, row)
+	}
+}
+
+// lookup is the directory row of the first row of file names that
+// accepts k, with the file name as the row reads it, or nil; over reports
+// a name that no row accepts with more fields in its scan than a template
+// holds. Each row reads the name with the captures of its own folders,
+// which may be fewer than their scans hold.
+func (d *dirCache) lookup(k string, models []*model, tallies []tally) (row *directoryRow, leaf part, over bool) {
+	i := strings.LastIndexByte(k, '/') + 1
+	if !d.ready || k[:i] != d.prefix {
+		d.flush(models, tallies)
+		d.prepare(k[:i], models)
+	}
+	leaf = d.leaf.scan(k[i:])
+	if d.lastShape != leaf.shape {
+		d.lastShape = strings.Clone(leaf.shape)
+		d.route = routeShape(d.lastShape)
+		d.provisional = countProvisional(d.lastShape)
+	}
+	provisional := d.provisional > 0
+	base := segment{name: k[i:], scan: leaf}
+	for i := range d.rows {
+		r := &d.rows[i]
+		rule := models[r.index].row.Rule
+		if !r.ids && (!provisional || r.leafShape == d.route) {
+			if rule.acceptsLeaf(r.leafShape, d.route, leaf.values, r.fields) {
+				return r, leaf, false
+			}
+			continue
+		}
+		// A row learned in the id reading, or one that may spell a pinned
+		// provisional capture of the scan, takes the name projected on it,
+		// where the name has the row's literal ends.
+		if !strings.HasPrefix(base.name, r.prefix) || !strings.HasSuffix(base.name, r.suffix) {
+			continue
+		}
+		if p, ok := d.reader.fit(&base, r.leaf); ok && rule.acceptsLeaf(r.leafShape, r.leafShape, p.values, r.fields) {
+			return r, p, false
+		}
+	}
+	// A provisional capture, which a rule may spell, need take no place.
+	return nil, leaf, d.fields+len(leaf.values)-d.provisional > TemplateMaxFields
+}
+
+func (d *dirCache) record(k string, x Example, m Measure, models []*model, tallies []tally, reasons map[string]bool, routes func() *routeMeasures) bool {
+	r, leaf, over := d.lookup(k, models, tallies)
+	if over {
+		reasons["field_limit"] = true
+	}
+	if r != nil {
+		p := models[r.index].row.Rule
+		t := &tallies[r.index]
+		if t.stats == nil {
+			t.stats = make([]fieldCounter, len(p.Fixed))
+		}
+		t.checkEquality(r.parts, leaf.values, p.Fixed)
+		t.countFields([]part{leaf}, r.fields, p.Fixed, d.scopeNames, 1)
+		r.observe(t, leaf, m)
+		t.examples = example(t.examples, k)
+		t.bag.addMatched(x)
+		if under := routes(); under != nil {
+			under.add(r.index, m)
+		}
+		return true
+	}
+	return false
+}
+
+// observe counts in t a file that r takes, of measure m: the captures of
+// its name, leaf, and where it is the row's first in its directory those
+// of the row's folders, which a directory's files share. It reports
+// whether it is the first.
+func (r *directoryRow) observe(t *tally, leaf part, m Measure) bool {
+	first := r.matches == 0
+	if first {
+		observeFields(t, r.parts, 0)
+	}
+	r.matches++
+	observeFields(t, []part{leaf}, r.fields)
+	addM(&t.m, m)
+	return first
+}
+
+// flush counts each constant directory capture once with its matched path multiplicity.
+func (d *dirCache) flush(models []*model, tallies []tally) {
+	if tallies == nil {
+		// A lookup alone counts nothing.
+		return
+	}
+	for _, row := range d.rows {
+		if row.matches > 0 {
+			tallies[row.index].countFields(row.parts, 0, models[row.index].row.Rule.Fixed, d.scopeNames, row.matches)
+		}
+	}
+}
+
+// literalPrefix is the literal text of shape before its first capture.
+func literalPrefix(shape string) string {
+	if i := strings.IndexByte(shape, 0); i >= 0 {
+		return shape[:i]
+	}
+	return shape
+}
+
+// literalSuffix is the literal text of shape after its last capture, or
+// shape where it ends in a bare mark, which no rule's shape does.
+func literalSuffix(shape string) string {
+	if i := strings.LastIndexByte(shape, 0); i >= 0 && i+1 < len(shape) {
+		return shape[i+2:]
+	}
+	return shape
+}
+
+func ptr(n int64) *int64 { return &n }
+
+// MarshalJSON encodes unavailable measurements or omitted names as null where applicable.
+func (m Measure) MarshalJSON() ([]byte, error) {
+	x := struct {
+		Count int64  `json:"file_count"`
+		Size  *int64 `json:"size_bytes"`
+	}{m.Count, nil}
+	if !m.Sizeless() {
+		x.Size = ptr(m.Size)
+	}
+	return json.Marshal(x)
+}
+
+// MarshalJSON encodes unavailable measurements or omitted names as null where applicable.
+func (s Shares) MarshalJSON() ([]byte, error) {
+	var b *float64
+	if !s.unknown {
+		b = &s.Size
+	}
+	return json.Marshal(struct {
+		Count float64  `json:"file_count"`
+		Size  *float64 `json:"size_bytes"`
+	}{s.Count, b})
+}
+
+// MarshalJSON encodes unavailable measurements or omitted names as null where applicable.
+func (x Example) MarshalJSON() ([]byte, error) {
+	var key *string
+	if x.Key != "" {
+		key = &x.Key
+	}
+	var n *int64
+	if x.Size >= 0 {
+		n = &x.Size
+	}
+	return json.Marshal(struct {
+		Key      *string `json:"key"`
+		Size     *int64  `json:"size_bytes"`
+		Omitted  bool    `json:"name_omitted,omitempty"`
+		Modified *string `json:"modified_at"`
+	}{key, n, key == nil, nil})
+}
+
+// example is the Example of the file of key that m counts.
+func (m Measure) example(key string) Example {
+	x := Example{Key: key, Size: m.Size, Length: m.Length}
+	if m.Partial() {
+		x.Size = -1
+	}
+	if m.Unlengthed > 0 {
+		x.Length = -1
+	}
+	return x
+}
+
+func addM(a *Measure, b Measure) {
+	if b.Size > math.MaxInt64-a.Size || b.Length > math.MaxInt64-a.Length || b.Count > math.MaxInt64-a.Count {
+		a.bad = true
+		return
+	}
+	a.Size += b.Size
+	a.Length += b.Length
+	a.Count += b.Count
+	a.Unsized += b.Unsized
+	a.Unlengthed += b.Unlengthed
+	a.bad = a.bad || b.bad
+}
+
+// ErrSizeOverflow reports a sum of file sizes that exceeds math.MaxInt64.
+var ErrSizeOverflow = errors.New("pathshape: sizes add up past the largest figure")
+
+// ScopeFolder holds one immediate child folder's aggregate figures for a scope.
+// Label is relative to the scope (with or without a trailing "/").
+// NonFiles holds the space of non-file entries (such as filesystem directory
+// blocks) included in Measure, if any. SoleObject reports that the folder
+// consists solely of a single object whose key equals the folder key itself
+// (such as an empty "a/" marker with no children under it).
+type ScopeFolder struct {
+	Label      string
+	Measure    Measure
+	NonFiles   Measure
+	SoleObject bool
+}
+
+// ScopeTally accumulates per-scope totals, direct files, and immediate child
+// folders for an object listing whose keys are relative to the scope. The zero
+// value is ready to use on a single goroutine.
+type ScopeTally struct {
+	total    Measure
+	direct   Measure
+	children map[string]*scopeChild
+	last     *scopeChild
+}
+
+type scopeChild struct {
+	label   string
+	measure Measure
+	exact   bool
+}
+
+// Add counts one object relative to the scope, with size nonnegative or
+// UnknownLength. It returns an error on negative sizes below UnknownLength or
+// ErrSizeOverflow without mutating the tally.
+func (t *ScopeTally) Add(key string, size int64) error {
+	if size < UnknownLength {
+		return errors.New("negative size")
+	}
+	if size > 0 && t.total.Size > math.MaxInt64-size {
+		return ErrSizeOverflow
+	}
+	addScopeMeasure(&t.total, size)
+	slash := strings.IndexByte(key, '/')
+	if slash < 0 {
+		addScopeMeasure(&t.direct, size)
+		return nil
+	}
+	label := key[:slash+1]
+	var child *scopeChild
+	if t.last != nil && t.last.label == label {
+		child = t.last
+	} else {
+		if t.children == nil {
+			t.children = map[string]*scopeChild{}
+		}
+		if child = t.children[label]; child == nil {
+			owned := strings.Clone(label)
+			child = &scopeChild{label: owned}
+			t.children[owned] = child
+		}
+		t.last = child
+	}
+	addScopeMeasure(&child.measure, size)
+	if len(key) == len(label) {
+		child.exact = true
+	}
+	return nil
+}
+
+// Figures returns the ScopeFigures accumulated so far, with Children sorted by
+// Label. A child folder that holds only an object at its own key ("a/" alone)
+// counts both as a folder with SoleObject set and in Direct, matching bucket
+// direct accounting.
+func (t *ScopeTally) Figures() ScopeFigures {
+	direct := t.direct
+	var children []ScopeFolder
+	if len(t.children) > 0 {
+		children = make([]ScopeFolder, 0, len(t.children))
+		for _, child := range t.children {
+			sole := child.exact && child.measure.Count == 1
+			if sole {
+				direct.Count += child.measure.Count
+				direct.Size += child.measure.Size
+				direct.Unsized += child.measure.Unsized
+			}
+			children = append(children, ScopeFolder{
+				Label:      child.label,
+				Measure:    child.measure,
+				SoleObject: sole,
+			})
+		}
+		slices.SortFunc(children, func(a, b ScopeFolder) int {
+			return strings.Compare(a.Label, b.Label)
+		})
+	}
+	return ScopeFigures{
+		Total:    t.total,
+		Direct:   direct,
+		Children: children,
+	}
+}
+
+// Merge adds another ScopeTally's disjoint observations into t without mutating
+// t if the combined size would overflow math.MaxInt64.
+func (t *ScopeTally) Merge(other *ScopeTally) error {
+	if other == nil {
+		return nil
+	}
+	if other == t {
+		return errors.New("pathshape: merge of a scope tally into itself")
+	}
+	if other.total.Size > 0 && t.total.Size > math.MaxInt64-other.total.Size {
+		return ErrSizeOverflow
+	}
+	t.total.Count += other.total.Count
+	t.total.Size += other.total.Size
+	t.total.Unsized += other.total.Unsized
+	t.direct.Count += other.direct.Count
+	t.direct.Size += other.direct.Size
+	t.direct.Unsized += other.direct.Unsized
+	if len(other.children) == 0 {
+		return nil
+	}
+	if t.children == nil {
+		t.children = make(map[string]*scopeChild, len(other.children))
+	}
+	for label, oc := range other.children {
+		c := t.children[label]
+		if c == nil {
+			owned := strings.Clone(label)
+			c = &scopeChild{label: owned}
+			t.children[owned] = c
+		}
+		c.measure.Count += oc.measure.Count
+		c.measure.Size += oc.measure.Size
+		c.measure.Unsized += oc.measure.Unsized
+		c.exact = c.exact || oc.exact
+	}
+	return nil
+}
+
+func addScopeMeasure(dst *Measure, size int64) {
+	dst.Count++
+	if size == UnknownLength {
+		dst.Unsized++
+		return
+	}
+	dst.Size += size
+}
+
+const distinctCap = 256
+
+// rangeChunks bounds the evidence a field keeps of which numbers it has:
+// a bit for each number, in chunks of 4,096 consecutive numbers, each
+// about 550 bytes. 1,024 chunks check a range of up to 4,194,304 numbers
+// in about 560 KB, however many files are counted. A count holds a field
+// for each numeric part of each of its rows, at most 50 rows of 16 parts,
+// so one count's fields hold at most about 450 MB, and a field reaches its
+// bound only with numbers in 1,024 chunks, from at least 1,024 files. A
+// field whose numbers fill more chunks gives the evidence up
+// (fieldCounter.unchecked): its range is not checked for missing numbers,
+// unless one is missing anyway because the range holds more numbers
+// than the field has files.
+const (
+	rangeChunks    = 1024
+	rangeChunkSize = 4096
+)
+
+// ValueFrequency counts matched path names carrying a field value.
+type ValueFrequency struct {
+	Value string `json:"value"`
+	Paths int64  `json:"paths"`
+}
+
+// FieldStatistics describes observations across all names matching the row.
+type FieldStatistics struct {
+	Width       int              `json:"fixed_width,omitempty"`
+	Overlong    bool             `json:"overlong,omitempty"` // a value longer than TemplateValueBytes; an answer then gives no endpoints
+	Timestamp   bool             `json:"calendar_timestamp,omitempty"`
+	Distinct    int              `json:"distinct,omitempty"`
+	MoreThan    int              `json:"distinct_more_than,omitempty"`
+	Top         []ValueFrequency `json:"top,omitempty"`
+	IntegerSpan json.Number      `json:"integer_span,omitempty"`
+	Range       string           `json:"range_status,omitempty"`
+	// Missing is how many whole numbers of the range no name has, where
+	// that is known exactly: 0 for a complete range.
+	Missing *int64 `json:"missing_count,omitempty"`
+}
+
+// fieldCounter counts one field's values. Its chunks hold the numbers
+// seen until a wide gap or the chunk limit makes it give them up.
+type fieldCounter struct {
+	// Consecutive names commonly repeat a directory capture or timestamp.
+	// Own the spelling here so the cache cannot pin an inventory reader block.
+	last              [16]byte
+	lastLength        int
+	lastCount         *int64
+	invalidTimestamp  bool
+	counts            map[string]*int64
+	chunks            map[uint64]*[64]uint64
+	capped, unchecked bool
+	anchor            uint64
+	observations      int64
+
+	// bound is the most names of the scope the field is counted over,
+	// the same in every lane of one count.
+	bound              uint64
+	minWidth, maxWidth int
+
+	// A field may mix numbers with text, even after its counts are lost.
+	// For fixed-width counters the ordinary extrema already give byte order.
+	byteMin, byteMax []byte
+}
+
+func (s *fieldCounter) count(v string, n int64) {
+	if s.capped {
+		return
+	}
+	if c, ok := s.counts[v]; ok {
+		*c += n
+		return
+	}
+	if len(s.counts) == distinctCap {
+		s.capped = true
+		s.counts = nil
+		return
+	}
+	if s.counts == nil {
+		s.counts = make(map[string]*int64)
+	}
+	s.counts[strings.Clone(v)] = new(n)
+}
+
+// mark sets the bits of mask in word word of chunk chunk, each the bit of
+// a number seen.
+func (s *fieldCounter) mark(chunk uint64, word int, mask uint64) {
+	if s.unchecked {
+		return
+	}
+	c := s.chunks[chunk]
+	if c == nil {
+		if len(s.chunks) == rangeChunks {
+			s.unchecked = true
+			s.chunks = nil
+			return
+		}
+		if s.chunks == nil {
+			s.chunks = make(map[uint64]*[64]uint64)
+		}
+		c = new([64]uint64)
+		s.chunks[chunk] = c
+	}
+	c[word] |= mask
+}
+
+// parseUint64Residue returns v mod 2^64 for a nonempty ASCII decimal integer.
+// Only residues are needed: a span reaching 2^64 exceeds every possible path count.
+func parseUint64Residue(v string) (uint64, bool) {
+	if len(v) == 0 {
+		return 0, false
+	}
+	var n uint64
+	for i := range len(v) {
+		c := v[i]
+		if !digit(c) {
+			return 0, false
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	return n, true
+}
+
+func (s *fieldCounter) add(v string, numeric bool, scopeNames uint64, count int64) {
+	// An empty value has width 0, so the first value is known by the
+	// observations and not by the width.
+	first := s.observations == 0
+	s.observations += count
+	if s.lastLength > 0 && len(v) == s.lastLength && v == string(s.last[:s.lastLength]) {
+		if s.lastCount != nil {
+			*s.lastCount += count
+		}
+		return
+	}
+	if first || len(v) < s.minWidth {
+		s.minWidth = len(v)
+	}
+	s.maxWidth = max(s.maxWidth, len(v))
+	_, seen := s.counts[v]
+	s.count(v, count)
+	s.lastLength = 0
+	if len(v) <= len(s.last) {
+		s.lastLength = copy(s.last[:], v)
+		s.lastCount = s.counts[v]
+	}
+	if !seen && len(v) == 14 && numeric && !s.invalidTimestamp {
+		_, err := time.Parse("20060102150405", v)
+		s.invalidTimestamp = err != nil
+	}
+	if !numeric || seen || s.unchecked {
+		return
+	}
+	n, ok := parseUint64Residue(v)
+	if !ok {
+		return
+	}
+	if s.chunks == nil {
+		s.anchor = n
+	}
+	s.bound = max(s.bound, scopeNames)
+	// A span longer than the file count proves a gap; one chunk's worth
+	// of numbers more is kept so that a small gap is still counted.
+	// Circular distance is a lower bound on the distance between the
+	// integers.
+	if min(n-s.anchor, s.anchor-n) >= scopeNames+rangeChunkSize {
+		s.unchecked = true
+		s.chunks = nil
+		return
+	}
+	s.mark(n/rangeChunkSize, int(n/64%64), 1<<(n%64))
+}
+
+func (s *fieldCounter) merge(b fieldCounter) {
+	s.invalidTimestamp = s.invalidTimestamp || b.invalidTimestamp
+	if b.observations > 0 && (s.observations == 0 || b.minWidth < s.minWidth) {
+		s.minWidth = b.minWidth
+	}
+	s.observations += b.observations
+	s.bound = max(s.bound, b.bound)
+	s.maxWidth = max(s.maxWidth, b.maxWidth)
+	if b.capped {
+		s.capped = true
+		s.counts = nil
+	}
+	for v, n := range b.counts {
+		s.count(v, *n)
+	}
+	// Preserve invariants if a caller adds to s after merging (current callers
+	// fold lanes only after all adds complete).
+	if s.capped {
+		s.lastCount = nil
+	}
+	if s.unchecked || b.unchecked {
+		s.unchecked = true
+		s.chunks = nil
+		return
+	}
+	if s.chunks == nil && b.chunks != nil {
+		s.anchor = b.anchor
+	}
+	for k, c := range b.chunks {
+		for i, m := range c {
+			if m != 0 {
+				s.mark(k, i, m)
+			}
+		}
+	}
+}
+
+func (s fieldCounter) summary(f Evidence) *FieldStatistics {
+	// A zero-padded counter can be longer than both of its endpoints.
+	r := &FieldStatistics{Overlong: s.maxWidth > TemplateValueBytes}
+	if s.minWidth == s.maxWidth {
+		r.Width = s.minWidth
+		r.Timestamp = r.Width == 14 && !s.invalidTimestamp && f.Type == "COUNTER"
+	}
+	if s.capped {
+		r.MoreThan = distinctCap
+	} else {
+		r.Distinct = len(s.counts)
+		for v, n := range s.counts {
+			r.Top = append(r.Top, ValueFrequency{v, *n})
+		}
+		sort.Slice(r.Top, func(i, j int) bool {
+			a, b := r.Top[i], r.Top[j]
+			if a.Paths != b.Paths {
+				return a.Paths > b.Paths
+			}
+			return a.Value < b.Value
+		})
+		r.Top = r.Top[:min(5, len(r.Top))]
+	}
+	if !f.Complete || f.Type != "COUNTER" && f.Type != "YEAR" && f.Type != "DATE_COMPACT" {
+		return r
+	}
+	lo, ok := new(big.Int).SetString(f.Min, 10)
+	hi, valid := new(big.Int).SetString(f.Max, 10)
+	if !ok || !valid {
+		return r
+	}
+	span := new(big.Int).Add(new(big.Int).Sub(hi, lo), big.NewInt(1))
+	r.IntegerSpan = json.Number(span.String())
+	// A range of more numbers than files has one missing, whatever the
+	// evidence kept.
+	if span.Cmp(big.NewInt(s.observations)) <= 0 {
+		if s.unchecked {
+			r.Range = "unchecked"
+			return r
+		}
+		if span.Cmp(big.NewInt(s.numbers())) == 0 {
+			r.Range = "complete"
+			r.Missing = new(int64)
+			return r
+		}
+	}
+	r.Range = "incomplete"
+	r.Missing = s.missing(span)
+	return r
+}
+
+// numbers is how many different numbers the chunks hold.
+func (s fieldCounter) numbers() int64 {
+	var n int64
+	for _, c := range s.chunks {
+		for _, m := range c {
+			n += int64(bits.OnesCount64(m))
+		}
+	}
+	return n
+}
+
+// missing is how many numbers of a range of span numbers no value has,
+// or nil where that is not known exactly: from the values themselves when
+// they were all kept, two spellings such as 01 and 1 being one number,
+// or else from the chunks while they hold every number, below 2^64 apart.
+func (s fieldCounter) missing(span *big.Int) *int64 {
+	var seen *big.Int
+	if !s.capped {
+		numbers := map[string]bool{}
+		for v := range s.counts {
+			n, ok := new(big.Int).SetString(v, 10)
+			if !ok {
+				return nil
+			}
+			numbers[n.String()] = true
+		}
+		seen = big.NewInt(int64(len(numbers)))
+	} else {
+		// A lane gives up its chunks for a number that far from its
+		// first. Where no lane need have, none did: the chunks then hold
+		// every number on any split, and otherwise give no count.
+		if s.unchecked || !span.IsUint64() || span.Uint64() > s.bound+rangeChunkSize {
+			return nil
+		}
+		seen = big.NewInt(s.numbers())
+	}
+	missing := new(big.Int).Sub(span, seen)
+	if missing.Sign() <= 0 || !missing.IsInt64() {
+		return nil
+	}
+	n := missing.Int64()
+	return &n
+}
+
+func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames uint64, count int64) {
+	for _, p := range parts {
+		shape := p.shape
+		for _, v := range p.values {
+			i := strings.IndexByte(shape, 0)
+			if fixed[idx] == "" {
+				kind := shape[i+1]
+				t.stats[idx].add(v, kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D', scopeNames, count)
+			}
+			idx++
+			shape = shape[i+2:]
+		}
+	}
 }

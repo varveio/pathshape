@@ -36,15 +36,13 @@
 //
 // The engine is organized into four layers:
 //
-//  1. Lexical tokenizer (tokens.go, vocabulary.go): splits one segment into
-//     literal runs and fixed or provisional captures without inspecting siblings.
-//  2. Sibling corroboration and discovery (discover.go, token_reading.go,
-//     folders.go, learn.go): inspects all sampled siblings together and promotes
-//     only corroborated captures into frozen rules.
-//  3. Exact recount and aggregation (rules.go, recount.go, count.go, fields.go,
-//     scope_tally.go): applies frozen rules in deterministic order with exact
-//     counts, byte totals, and bounded numeric range checks.
-//  4. Presentation and wire encoding (output.go, render.go, table.go,
-//     rules_json.go): ranks rows, folds sidecar suffixes, formats adaptive
-//     terminal tables, and encodes sentinel-free versioned Rules JSON.
+//  1. Lexical tokenizer: splits one segment into literal runs and fixed or
+//     provisional captures without inspecting siblings.
+//  2. Sibling corroboration and discovery: inspects all sampled siblings
+//     together and promotes only corroborated captures into frozen rules.
+//  3. Exact recount and aggregation: applies frozen rules in deterministic
+//     order with exact counts, byte totals, and bounded numeric range checks.
+//  4. Presentation and wire encoding: ranks rows, folds sidecar suffixes,
+//     formats adaptive terminal tables, and encodes sentinel-free versioned
+//     Rules JSON.
 package pathshape

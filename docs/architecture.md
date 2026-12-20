@@ -20,10 +20,10 @@ Listing (directory walk, file, stdin, or parallel shards)
 
 | Layer | Responsibility | Key files |
 | --- | --- | --- |
-| 1. Lexical tokenizer | Splits one path segment into literal runs and fixed or provisional captures without inspecting siblings. | [tokens.go](../tokens.go), [vocabulary.go](../vocabulary.go) |
+| 1. Lexical tokenizer | Splits one path segment into literal runs and fixed or provisional captures without inspecting siblings. | [tokens.go](../tokens.go) |
 | 2. Sibling corroboration and discovery | Evaluates all sampled siblings together to decide which provisional captures genuinely vary and to find repeated folder subtrees. Uncorroborated captures stay literal. | [discover.go](../discover.go), [token_reading.go](../token_reading.go), [folders.go](../folders.go), [learn.go](../learn.go) |
-| 3. Exact recount and aggregation | Applies frozen `Rules` in `claimOrder` over single or sharded streams, maintaining exact counts, bytes, bounded field bitmaps, and folder totals. | [rules.go](../rules.go), [recount.go](../recount.go), [count.go](../count.go), [fields.go](../fields.go), [scope_tally.go](../scope_tally.go) |
-| 4. Presentation and wire encoding | Groups sidecar suffixes, formats human-readable templates, escapes untrusted terminal text, and encodes versioned JSON `Rules`. | [output.go](../output.go), [render.go](../render.go), [table.go](../table.go), [rules_json.go](../rules_json.go) |
+| 3. Exact recount and aggregation | Applies frozen `Rules` in `claimOrder` over single or sharded streams, maintaining exact counts, bytes, bounded field bitmaps, and folder totals. | [rules.go](../rules.go), [count.go](../count.go) |
+| 4. Presentation and wire encoding | Groups sidecar suffixes, formats human-readable templates, escapes untrusted terminal text, and encodes versioned JSON `Rules`. | [output.go](../output.go), [render.go](../render.go), [rules_json.go](../rules_json.go) |
 
 ### Layer 1: Lexical tokenizer
 
@@ -57,8 +57,8 @@ Once frozen, `Rules` are immutable and thread-safe:
 
 ### Layer 4: Presentation and wire encoding
 
-- **Sidecar grouping:** `TableGroups` folds sibling rows that share the same stem pattern and differ only by extension (for example `.cram` and `.cram.crai`, or `.grib2` and `.grib2.idx`) into a single `per suffix:` block with per-extension counts and sizes.
-- **Hostile-name escaping:** `table.go` escapes ANSI escapes, C0/C1 control codes, bidirectional overrides, and leading or trailing component spaces (`\u{20}`) while computing exact terminal widths via `golang.org/x/text/width`.
+- **Sidecar grouping:** Sibling rows that share the same stem pattern and differ only by extension (for example `.cram` and `.cram.crai`, or `.grib2` and `.grib2.idx`) fold into a single `per suffix:` block with per-extension counts and sizes.
+- **Hostile-name escaping:** `render.go` escapes ANSI escapes, C0/C1 control codes, bidirectional overrides, and leading or trailing component spaces (`\u{20}`) while computing exact terminal widths via `golang.org/x/text/width`.
 
 ## Memory bounds and limits
 
