@@ -16,7 +16,7 @@ import (
 // RulesFormat is the version of the encoding of Rules, and a change to
 // the encoding takes another. A change to what a count makes of the same
 // rules takes another algorithm version, which the encoding carries.
-const RulesFormat = 3
+const RulesFormat = 4
 
 // rulesJSON is the encoding of Rules: what a count needs of them, and
 // nothing of the sample they were learned from.
@@ -69,11 +69,13 @@ type segmentRuleJSON struct {
 // folderRuleJSON encodes a FolderRule with explicit own_name markers in Inner
 // and structured literal/token spans in Tails.
 type folderRuleJSON struct {
-	Parent string            `json:"parent"`
-	Key    string            `json:"key,omitempty"`
-	Names  []string          `json:"names"`
-	Inner  []folderInnerJSON `json:"inner"`
-	Tails  []tailShapeJSON   `json:"tails"`
+	Parent  string            `json:"parent"`
+	Key     string            `json:"key,omitempty"`
+	Names   []string          `json:"names,omitempty"`
+	Open    bool              `json:"open,omitempty"`
+	Exclude []string          `json:"exclude,omitempty"`
+	Inner   []folderInnerJSON `json:"inner"`
+	Tails   []tailShapeJSON   `json:"tails"`
 }
 
 type folderInnerJSON struct {
@@ -234,6 +236,11 @@ func encodeFolderRule(f *FolderRule) (*folderRuleJSON, error) {
 			return nil, errors.New("folder member name holds NUL")
 		}
 	}
+	for _, name := range f.Exclude {
+		if strings.Contains(name, mark) {
+			return nil, errors.New("folder excluded name holds NUL")
+		}
+	}
 	var inner []folderInnerJSON
 	if f.Inner != nil {
 		inner = make([]folderInnerJSON, len(f.Inner))
@@ -257,11 +264,13 @@ func encodeFolderRule(f *FolderRule) (*folderRuleJSON, error) {
 		tails[i] = enc
 	}
 	return &folderRuleJSON{
-		Parent: f.Parent,
-		Key:    f.Key,
-		Names:  f.Names,
-		Inner:  inner,
-		Tails:  tails,
+		Parent:  f.Parent,
+		Key:     f.Key,
+		Names:   f.Names,
+		Open:    f.Open,
+		Exclude: f.Exclude,
+		Inner:   inner,
+		Tails:   tails,
 	}, nil
 }
 
@@ -272,6 +281,11 @@ func decodeFolderRule(w *folderRuleJSON) (*FolderRule, error) {
 	for _, name := range w.Names {
 		if strings.Contains(name, mark) {
 			return nil, errors.New("folder member name holds NUL")
+		}
+	}
+	for _, name := range w.Exclude {
+		if strings.Contains(name, mark) {
+			return nil, errors.New("folder excluded name holds NUL")
 		}
 	}
 	var inner []string
@@ -299,11 +313,13 @@ func decodeFolderRule(w *folderRuleJSON) (*FolderRule, error) {
 		tails[i] = t
 	}
 	return &FolderRule{
-		Parent: w.Parent,
-		Key:    w.Key,
-		Names:  w.Names,
-		Inner:  inner,
-		Tails:  tails,
+		Parent:  w.Parent,
+		Key:     w.Key,
+		Names:   w.Names,
+		Open:    w.Open,
+		Exclude: w.Exclude,
+		Inner:   inner,
+		Tails:   tails,
 	}, nil
 }
 

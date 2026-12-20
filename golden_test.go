@@ -704,9 +704,12 @@ type replayRule struct {
 // whose relative shape, the member's name masked where no letter or digit
 // adjoins it, is one of the tails.
 type replayFolder struct {
-	parent string
-	names  map[string]bool
-	tails  map[string]bool
+	parent  string
+	key     string
+	open    bool
+	names   map[string]bool
+	exclude map[string]bool
+	tails   map[string]bool
 
 	// template is the row's template as a pattern, one capture for each
 	// placeholder; sameAs is each placeholder's same_as_field, and values
@@ -781,7 +784,17 @@ func (f *replayFolder) accept(key string) bool {
 		return false
 	}
 	member, inside, ok := strings.Cut(key[len(f.parent):], "/")
-	if !ok || !f.names[member] || strings.Contains(inside, "\x01") {
+	if !ok || strings.Contains(inside, "\x01") {
+		return false
+	}
+	if f.open {
+		if f.exclude[member] {
+			return false
+		}
+		if f.key != "" && (!strings.HasPrefix(member, f.key+"=") || member == f.key+"=") {
+			return false
+		}
+	} else if !f.names[member] {
 		return false
 	}
 	word := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
@@ -863,9 +876,12 @@ func independentRoutes(t *testing.T, s Summary) []replayRule {
 			t.Fatal(err)
 		}
 		if p.Folder != nil {
-			f := &replayFolder{parent: p.Folder.Parent, names: map[string]bool{}, tails: map[string]bool{}}
+			f := &replayFolder{parent: p.Folder.Parent, key: p.Folder.Key, open: p.Folder.Open, names: map[string]bool{}, exclude: map[string]bool{}, tails: map[string]bool{}}
 			for _, name := range p.Folder.Names {
 				f.names[name] = true
+			}
+			for _, name := range p.Folder.Exclude {
+				f.exclude[name] = true
 			}
 			for _, tail := range p.Folder.Tails {
 				f.tails[tail] = true

@@ -60,6 +60,7 @@ type cliConfig struct {
 	bufferSize    int64
 	selectGroup   int
 	selectOutside bool
+	explain       bool
 	showVer       bool
 	target        string
 }
@@ -200,7 +201,7 @@ Input:
 
 Modes:
   --estimate          single-pass sampled estimate without Pass 2 recount
-  --emit-rules FILE   write learned Rules JSON (format 3) to file (or - for stdout)
+  --emit-rules FILE   write learned Rules JSON (format 4) to file (or - for stdout)
   --rules FILE        load saved Rules JSON and run a single-pass exact recount
   --select N          print paths owned by 1-based pattern group N (exact ownership)
   --outside           print paths falling outside all selected patterns
@@ -208,6 +209,7 @@ Modes:
 
 Output:
   --json              write the summary as JSON
+  --explain           explain caps, abstention, rules, and field decisions
   --all               show all retained patterns and folders without folding smaller rows
   --fields            show per-field ranges, continuity, and observed values
   --folders           show immediate folders instead of patterns
@@ -240,7 +242,8 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.BoolVar(&cfg.nullDelim, "0", false, "shorthand for --null")
 	fs.StringVar(&cfg.prefix, "prefix", "", "limit summary to paths under this prefix (normalized with trailing /)")
 	fs.BoolVar(&cfg.asJSON, "json", false, "write the summary as JSON")
-	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 3) to file (or - for stdout)")
+	fs.BoolVar(&cfg.explain, "explain", false, "explain caps, abstention, rules, and field decisions")
+	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 4) to file (or - for stdout)")
 	fs.StringVar(&cfg.rulesFile, "rules", "", "load saved Rules JSON and run a single-pass exact recount")
 	fs.BoolVar(&cfg.estimate, "estimate", false, "single-pass sampled estimate without Pass 2 recount")
 	fs.IntVar(&cfg.selectGroup, "select", 0, "print paths owned by 1-based pattern group N")
@@ -294,9 +297,12 @@ func parseFlags(args []string) (cliConfig, error) {
 		if cfg.estimate {
 			return cfg, errors.New("--select/--outside requires exact ownership and cannot be combined with --estimate")
 		}
-		if cfg.asJSON || cfg.all || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
+		if cfg.asJSON || cfg.explain || cfg.all || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
 			return cfg, errors.New("--select/--outside writes matching paths to stdout and cannot be combined with summary or stdout rules flags")
 		}
+	}
+	if cfg.explain && cfg.asJSON {
+		return cfg, errors.New("cannot specify both --explain and --json")
 	}
 	if cfg.folders && cfg.patterns {
 		return cfg, errors.New("cannot specify both --folders and --patterns")
@@ -305,7 +311,7 @@ func parseFlags(args []string) (cliConfig, error) {
 		return cfg, errors.New("cannot specify both --estimate and --rules")
 	}
 	if cfg.emitRules == "-" {
-		if cfg.asJSON || cfg.all || cfg.fields || cfg.folders || cfg.patterns {
+		if cfg.asJSON || cfg.explain || cfg.all || cfg.fields || cfg.folders || cfg.patterns {
 			return cfg, errors.New("--emit-rules - writes rules JSON to stdout and cannot be combined with summary output flags")
 		}
 	}
@@ -522,6 +528,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	headerLabel := label
 	if cfg.prefix != "" {
 		headerLabel = label + ":" + cfg.prefix
+	}
+	if cfg.explain {
+		return pathshape.WriteExplain(stdout, summary, headerLabel)
 	}
 	if err := pathshape.WriteTable(stdout, summary, headerLabel, "", opts); err != nil {
 		return err

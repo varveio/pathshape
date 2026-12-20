@@ -292,9 +292,9 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		p.put(abstentionLine)
 	}
 	if options.All || s.Abstain && len(selected) > 0 {
-		p.put("  " + rangeLegend)
+		p.wrapProse("  ", rangeLegend)
 		if legend := s.EqualityLegend(); legend != "" {
-			p.put("  " + legend)
+			p.wrapProse("  ", legend)
 		}
 	}
 
@@ -1047,6 +1047,29 @@ func (p *page) wrap(head string, parts []string) {
 			continue
 		}
 		line += " · " + part
+	}
+	p.put(line)
+}
+
+// wrapProse prints prose text word-wrapped to p.width with indent on each line,
+// avoiding mid-sentence truncation on 80- or 160-column terminals.
+func (p *page) wrapProse(indent, text string) {
+	if p.width <= 0 || cells(indent+text) <= p.width {
+		p.put(indent + text)
+		return
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return
+	}
+	line := indent + words[0]
+	for _, w := range words[1:] {
+		if cells(line)+1+cells(w) > p.width {
+			p.put(line)
+			line = indent + w
+			continue
+		}
+		line += " " + w
 	}
 	p.put(line)
 }

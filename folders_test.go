@@ -268,8 +268,11 @@ func TestRepeatedFoldersDoNotChain(t *testing.T) {
 		t.Fatalf("want one repeated-folder row, got %v", templates(s.Top))
 	}
 	f := rows[0].Rule.Folder
-	if !slices.Equal(f.Names, []string{"alpha-x", "beta-y"}) || len(f.Tails) != 20 || rows[0].Measure.Count != 40 {
-		t.Fatalf("want alpha-x and beta-y with the 20 reports they share, 40 files; got %v with %d shapes, %d files", f.Names, len(f.Tails), rows[0].Measure.Count)
+	if !f.Open || len(f.Tails) != 20 || rows[0].Measure.Count != 40 || rows[0].Display() != "{alpha-x,beta-y}/{20 paths}" {
+		t.Fatalf("want open alpha-x and beta-y with 20 shapes, 40 files; got open=%v display=%q shapes=%d files=%d exclude=%v", f.Open, rows[0].Display(), len(f.Tails), rows[0].Measure.Count, f.Exclude)
+	}
+	if _, _, ok := f.match("gamma-z/mid_01.txt"); ok {
+		t.Fatalf("gamma-z should not match open folder rule")
 	}
 }
 
@@ -344,7 +347,14 @@ func checkFolderCores(t *testing.T, keys []Example, s Summary) {
 				continue
 			}
 			member, inside, ok := strings.Cut(x.Key[len(f.Parent):], "/")
-			if !ok || !slices.Contains(f.Names, member) {
+			if !ok {
+				continue
+			}
+			if f.Open {
+				if _, _, matched := f.match(x.Key); !matched {
+					continue
+				}
+			} else if !slices.Contains(f.Names, member) {
 				continue
 			}
 			held := false
@@ -366,11 +376,17 @@ func checkFolderCores(t *testing.T, keys []Example, s Summary) {
 				shapes[member][shape]++
 			}
 		}
-		for _, member := range f.Names {
+		members := f.Names
+		if f.Open {
+			for m := range files {
+				members = append(members, m)
+			}
+		}
+		for _, member := range members {
 			core := 0
 			for shape, n := range shapes[member] {
 				all := true
-				for _, other := range f.Names {
+				for _, other := range members {
 					all = all && shapes[other][shape] > 0
 				}
 				if all {
@@ -787,7 +803,7 @@ func TestFolderAdmissionIsBounded(t *testing.T) {
 	}
 
 	s, members := search()
-	if s.admit(members, "zz/") == nil {
+	if s.admit(members, "zz/", members, len("zz/")) == nil {
 		t.Fatal("the run folders make no repeated-folder row; the fixture shows nothing")
 	}
 
@@ -795,7 +811,7 @@ func TestFolderAdmissionIsBounded(t *testing.T) {
 	// than the check.
 	s, members = search()
 	s.done = folderWorkLimit - 4*600 - 1
-	if m := s.admit(members, "zz/"); m != nil || s.done != folderWorkLimit {
+	if m := s.admit(members, "zz/", members, len("zz/")); m != nil || s.done != folderWorkLimit {
 		t.Fatal("admission checked the core past the budget left to it")
 	}
 }
@@ -1286,7 +1302,7 @@ func TestFolderRowCoreIsMeasuredOverWhatTheRowMayTake(t *testing.T) {
 	checkFolderSummary(t, keys, s)
 	checkFolderCores(t, keys, s)
 	rows := folderRows(s)
-	if len(rows) != 1 || rows[0].Measure.Count != 48 || !slices.Equal(rows[0].Rule.Folder.Names, []string{"sample01", "sample02", "sample03"}) || len(rows[0].Rule.Folder.Tails) != 16 {
+	if len(rows) != 1 || rows[0].Measure.Count != 48 || !rows[0].Rule.Folder.Open || rows[0].Display() != "{sample01,sample02,sample03}/{16 paths}" || len(rows[0].Rule.Folder.Tails) != 16 {
 		t.Fatalf("want one row of the 48 reports under sample01 to sample03, got %v", templates(s.Top))
 	}
 }
@@ -1436,7 +1452,7 @@ func TestDisplacingAdmissionIsBounded(t *testing.T) {
 	}
 
 	s, members := search()
-	if m := s.admit(members, ""); m == nil || len(m.folder.Tails) != 196 || len(m.displaced) == 0 {
+	if m := s.admit(members, "", members, 0); m == nil || len(m.folder.Tails) != 196 || len(m.displaced) == 0 {
 		t.Fatal("the folders make no repeated-folder row that displaces groups")
 	}
 	// Weighing charges four units a file; each rule charges two a
@@ -1450,13 +1466,13 @@ func TestDisplacingAdmissionIsBounded(t *testing.T) {
 
 	s, members = search()
 	s.done = folderWorkLimit - first - 2*paths
-	if m := s.admit(members, ""); m == nil || len(m.folder.Tails) != 196 {
+	if m := s.admit(members, "", members, 0); m == nil || len(m.folder.Tails) != 196 {
 		t.Fatal("admission charged more than one weighing and two rules")
 	}
 
 	s, members = search()
 	s.done = folderWorkLimit - first
-	if m := s.admit(members, ""); m == nil || len(m.folder.Tails) == 196 || s.done != folderWorkLimit {
+	if m := s.admit(members, "", members, 0); m == nil || len(m.folder.Tails) == 196 || s.done != folderWorkLimit {
 		t.Fatal("admission went past the work left, or dropped the first rule")
 	}
 }
@@ -2608,14 +2624,15 @@ func TestFiveFoldersGetGuidanceInOrder(t *testing.T) {
 func TestVisibleFolderCapsAndFairWorkBudget(t *testing.T) {
 	ctx := t.Context()
 
-	// 1. Exceeding folderSiblingLimit (512) with 600 identical 20-report folders
-	// must surface folder_sibling_limit in Inference.Reasons and set Capped=true.
+	// 1a. Exceeding folderSiblingLimit (512) with 1,024 identical 20-report
+	// folders now generalizes cleanly into 1 open FolderRule with 100% coverage
+	// (no sibling drop at 513 and no shatter at 683).
 	reports := make([]string, 20)
 	for j := range reports {
 		reports[j] = fmt.Sprintf("report_%c.csv", 'a'+j)
 	}
-	rows := make([]Example, 0, 600*20)
-	for i := range 600 {
+	rows := make([]Example, 0, 1024*20)
+	for i := range 1024 {
 		for _, r := range reports {
 			rows = append(rows, Example{Key: fmt.Sprintf("runs/s%04d/%s", i, r), Size: 100})
 		}
@@ -2624,8 +2641,72 @@ func TestVisibleFolderCapsAndFairWorkBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sum.Inference.Capped || !slices.Contains(sum.Inference.Reasons, "folder_sibling_limit") {
-		t.Fatalf("expected folder_sibling_limit cap, got capped=%v reasons=%v", sum.Inference.Capped, sum.Inference.Reasons)
+	if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 1024*20 || sum.Outside.Measure.Count != 0 {
+		t.Fatalf("1024 identical folders: abstain=%v top=%d count=%d outside=%d", sum.Abstain, len(sum.Top), sum.Top[0].Measure.Count, sum.Outside.Measure.Count)
+	}
+	if sum.Top[0].Rule.Folder == nil || !sum.Top[0].Rule.Folder.Open {
+		t.Fatalf("expected open FolderRule for 1024 identical folders, got %+v", sum.Top[0].Rule.Folder)
+	}
+
+	// 1b. Saved open FolderRule replays cleanly on a growing dataset when new
+	// identical sibling folders appear while keeping excluded partial siblings outside.
+	var baseRows []Example
+	for _, name := range []string{"alice", "bob", "carol", "dave", "eve", "frank"} {
+		for _, r := range reports[:12] {
+			baseRows = append(baseRows, Example{Key: fmt.Sprintf("samples/%s/%s", name, r), Size: 100})
+		}
+	}
+	baseRows = append(baseRows, Example{Key: "samples/stray/report_a.csv", Size: 100})
+	baseSampler := NewSampler(InferenceSampleK)
+	for _, r := range baseRows {
+		if err := baseSampler.Add(r.Key, r.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	learned, err := Learn(ctx, baseSampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawRules, err := json.Marshal(learned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded Rules
+	if err := json.Unmarshal(rawRules, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	grownRows := slices.Clone(baseRows)
+	for _, r := range reports[:12] {
+		grownRows = append(grownRows, Example{Key: "samples/grace/" + r, Size: 100})
+	}
+	grownSum, err := reloaded.Recount(ctx, fromRows(grownRows), UnknownCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grownSum.Top) != 1 || grownSum.Top[0].Rule.Folder == nil || !grownSum.Top[0].Rule.Folder.Open {
+		t.Fatalf("expected 1 open FolderRule, got top=%d", len(grownSum.Top))
+	}
+	if grownSum.Top[0].Measure.Count != 7*12 || grownSum.Outside.Measure.Count != 1 {
+		t.Fatalf("growing dataset replay: covered=%d outside=%d, want 84 and 1", grownSum.Top[0].Measure.Count, grownSum.Outside.Measure.Count)
+	}
+
+	// 1c. Exceeding folderSiblingLimit (512) with 600 distinct heterogeneous
+	// 6-file folders still surfaces folder_sibling_limit in Inference.Reasons.
+	var heteroRows []Example
+	for i := range 600 {
+		for j := range 6 {
+			heteroRows = append(heteroRows, Example{
+				Key:  fmt.Sprintf("misc/%s/%s_%d.dat", word(100+i), word(2000+i*6+j), j),
+				Size: 100,
+			})
+		}
+	}
+	heteroSum, err := Compute(ctx, fromRows(heteroRows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !heteroSum.Inference.Capped || !slices.Contains(heteroSum.Inference.Reasons, "folder_sibling_limit") {
+		t.Fatalf("expected folder_sibling_limit cap on 600 heterogeneous folders, got capped=%v reasons=%v", heteroSum.Inference.Capped, heteroSum.Inference.Reasons)
 	}
 
 	// 2. A pathological heterogeneous subtree under aaa/ must not starve a

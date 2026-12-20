@@ -431,11 +431,13 @@ func clonePredicate(src *Predicate) *Predicate {
 	}
 	if src.Folder != nil {
 		p.Folder = &FolderRule{
-			Parent: src.Folder.Parent,
-			Key:    src.Folder.Key,
-			Names:  slices.Clone(src.Folder.Names),
-			Inner:  slices.Clone(src.Folder.Inner),
-			Tails:  slices.Clone(src.Folder.Tails),
+			Parent:  src.Folder.Parent,
+			Key:     src.Folder.Key,
+			Names:   slices.Clone(src.Folder.Names),
+			Open:    src.Folder.Open,
+			Exclude: slices.Clone(src.Folder.Exclude),
+			Inner:   slices.Clone(src.Folder.Inner),
+			Tails:   slices.Clone(src.Folder.Tails),
 		}
 	}
 	return &p

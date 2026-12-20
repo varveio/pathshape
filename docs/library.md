@@ -43,7 +43,7 @@ For disjoint shards with unique, consistently spelled keys, `Sampler.Merge` sele
 
 ### 2. Learn and serialize (`Learn` and `Rules`)
 
-Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. Pass `""` for the root scope, or a normalized prefix already ending in `/` (the library does not add a trailing `/` or strip `./`, and callers must supply keys matching that scope). `Rules.Prefix()` returns the scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 3):
+Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. Pass `""` for the root scope, or a normalized prefix already ending in `/` (the library does not add a trailing `/` or strip `./`, and callers must supply keys matching that scope). `Rules.Prefix()` returns the scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 4):
 
 ```go
 rules, err := pathshape.Learn(ctx, s1, "")
@@ -61,7 +61,7 @@ See [Rules JSON format](rules-format.md) for validation guarantees on `json.Unma
 ### 3. Recount (`Rules.Recount` or parallel `Rules.Count`)
 
 - **Single-lane replay:** Call `rules.Recount(ctx, scan, totalCount)`. Pass `UnknownCount` (`-1`) if total file count is not known ahead of time.
-- **Parallel replay:** Create one `Count` via `rules.Count(totalCount)`, allocate one `CountLane` (`count.Lane()`) and one `ScopeTally` per worker goroutine, feed each shard into its lane and tally (stripping `rules.Prefix()` for `ScopeTally.Add`), then fold lanes into `count` (`count.Fold(lane)`) and merge tallies (`tally.Merge(&workerTally)`). Check errors returned by `CountLane.Add`, `ScopeTally.Add`, `Count.Fold`, and `ScopeTally.Merge`. Finally call `count.Summary(ctx, tally.Figures())`.
+- **Parallel replay:** Create one `Count` via `rules.Count(totalCount)`, allocate one `CountLane` (`count.Lane()`) and one `ScopeTally` per worker goroutine, feed each shard into its lane and tally (stripping `rules.Prefix()` for `ScopeTally.Add`), then fold lanes into `count` (`count.Fold(lane)`) and merge tallies (`tally.Merge(&workerTally)`). Check errors returned by `CountLane.Add`, `ScopeTally.Add`, `Count.Fold`, and `ScopeTally.Merge`. Finally call `count.Summary(ctx, tally.Figures())` (which returns an error if entries were counted without matching scope figures).
 
 ```go
 // Pseudocode outline; see ExampleCount in example_test.go for a runnable version.
@@ -105,13 +105,15 @@ for _, entry := range entries {
 
 Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` reproduces the full ownership semantics of the summary—including claim priority, omitted rules (whose keys land in `Outside`), and repeated-folder fallback—and is safe for concurrent use.
 
-## Rendering tables
+## Rendering tables and explanations
 
 `WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):
 
-- `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders).
+- `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders and word-wrap legend prose).
 - `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
 - `TableOptions.All` disables folding of smaller rows.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
+
+`WriteExplain(w, summary, label)` renders a diagnostic breakdown of algorithm version, cap reasons, abstention thresholds, admitted rule types (leaf vs. open/closed repeated-folder), per-field profiles, omitted rules, and top uncovered branches.
 
 See [example_test.go](../example_test.go) for runnable examples verified by `go test`.

@@ -494,6 +494,16 @@ func TestCountAndRecountUnbounded(t *testing.T) {
 	if _, err := neg.Summary(ctx, ScopeFigures{}); err == nil {
 		t.Fatal("expected Count(-2).Summary to fail")
 	}
+
+	// Forgetting to feed ScopeTally when entries were recorded must fail loudly.
+	missingScope := rules.Count(UnknownCount)
+	missingLane := missingScope.Lane()
+	if err := missingLane.Add(seq[0].key, seq[0].size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := missingScope.Summary(ctx, ScopeFigures{}); err == nil {
+		t.Fatal("expected Count.Summary with 0-file ScopeFigures after recording entries to fail")
+	}
 }
 
 // Each name has one row, or none, in discovery and the same in a count,

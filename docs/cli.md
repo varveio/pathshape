@@ -29,10 +29,10 @@ pathshape supports three execution modes:
 1. **Two-pass exact summary (default).** Pass 1 samples up to 65,536 eligible names (`InferenceSampleK`) to learn frozen rules. Pass 2 replays the full input to count every file against those rules and verifies via order-independent entry fingerprints that both passes observed the same set of `(path, size)` entries.
    - Regular files are kept open and rewound directly between passes.
    - Standard input (and non-regular files such as FIFOs) is buffered in memory up to `--buffer` (default 16 MiB) and spilled to a temporary file if larger (`--buffer 0` spills on the first nonempty write). On Unix, spill files are unlinked immediately when supported, with cleanup on close otherwise.
-2. **Single-pass recount with saved rules (`--rules FILE`).** Loads a `RulesFormat` 3 JSON file and recounts the input in one streaming pass with no stdin buffering or temporary spill. Combine with `--workers N` to distribute counting across concurrent `CountLane` workers. Saved repeated-folder rules retain the sibling names discovered during learning; files under new sibling folders can still match ordinary leaf rules, and remaining files contribute to `Outside` until you learn new rules.
+2. **Single-pass recount with saved rules (`--rules FILE`).** Loads a `RulesFormat` 4 JSON file and recounts the input in one streaming pass with no stdin buffering or temporary spill. Combine with `--workers N` to distribute counting across concurrent `CountLane` workers. Saved repeated-folder rules use open sibling matching (with explicit exclusions for colliding non-members seen during learning), so new sibling folders with matching internal structure join the folder pattern automatically on later replays.
 3. **Single-pass sampled estimate (`--estimate`).** Samples the stream in one pass and summarizes from memory (`Rules.Summarize`) with no temporary spill. If the sample is complete (`<= InferenceSampleK` total entries and no ineligible key exceeding 4 KiB; see [Go library guide](library.md#single-pass-estimate-rulessummarize)), the output is exact (`sample_frozen_recount`); otherwise it produces an estimated file-share summary (`sample_estimate`).
 
-Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summary. `--emit-rules` refuses to overwrite the explicitly supplied input `PATH` (including same-file aliases detected via `os.SameFile`). Passing `--emit-rules -` writes rules JSON directly to stdout in a single pass (skipping Pass 2 recount and stdin spill) and cannot be combined with summary output flags (`--json`, `--all`, `--fields`, `--folders`, `--patterns`).
+Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summary. `--emit-rules` refuses to overwrite the explicitly supplied input `PATH` (including same-file aliases detected via `os.SameFile`). Passing `--emit-rules -` writes rules JSON directly to stdout in a single pass (skipping Pass 2 recount and stdin spill) and cannot be combined with summary output flags (`--json`, `--explain`, `--all`, `--fields`, `--folders`, `--patterns`).
 
 ## Flags
 
@@ -42,7 +42,8 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `-0`, `--null` | `false` | Read NUL-delimited paths instead of newline-delimited lines. |
 | `--prefix PREFIX` | `""` | Restrict the summary to paths under `PREFIX` (normalized with a trailing `/`). |
 | `--json` | `false` | Write the `Summary` object as indented JSON. |
-| `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 3) to `FILE` (or `-` for rules-only stdout). |
+| `--explain` | `false` | Print a diagnostic report explaining caps, abstention thresholds, admitted rules, field profiles, and uncovered branches. |
+| `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 4) to `FILE` (or `-` for rules-only stdout). |
 | `--rules FILE` | `""` | Load saved `Rules` JSON and run a single-pass exact recount. |
 | `--select N` | `0` | Print the exact paths owned by 1-based pattern group `N` (matching table/JSON group order, claim priority, omitted rules, and folder fallback; NUL-delimited with `-0`). |
 | `--outside` | `false` | Print the exact paths falling in `Outside` (unmatched or claimed by omitted rules; NUL-delimited with `-0`). |
@@ -61,10 +62,11 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 
 - `--folders` and `--patterns` are mutually exclusive.
 - `--estimate` and `--rules` are mutually exclusive.
+- `--explain` and `--json` are mutually exclusive.
 - `-0` / `--null` requires `--input=auto` (default) or `--input=paths`.
 - When combining `--prefix` with `--rules`, a nonempty `--prefix` must match the prefix stored in the rules file.
-- `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--all`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
-- `--emit-rules -` cannot be combined with `--json`, `--all`, `--fields`, `--folders`, or `--patterns`.
+- `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--all`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
+- `--emit-rules -` cannot be combined with `--json`, `--explain`, `--all`, `--fields`, `--folders`, or `--patterns`.
 
 ## Output
 

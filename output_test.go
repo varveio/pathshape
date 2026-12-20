@@ -605,7 +605,7 @@ func TestFullFieldReportIncludesLiteralField(t *testing.T) {
 	}
 	_, lines := writeReport(t, rows, TableOptions{All: true, Fields: true})
 
-	const want = "                Field 1 · VAR · 1 distinct · range 2026-11-24..2026-11-24 (unknown) · top values 2026-11-24 (6 files)"
+	const want = "                Field 1 · DATE_ISO · 1 distinct · range 2026-11-24..2026-11-24 (unknown) · top values 2026-11-24 (6 files)"
 	if !slices.Contains(lines, want) {
 		t.Fatalf("full report lacks literal field profile %q:\n%s", want, strings.Join(lines, "\n"))
 	}
@@ -2142,6 +2142,110 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 		}
 		if !strings.Contains(got, "1 pattern holds 100% of the files") {
 			t.Fatalf("unexpected forced folders heading:\n%s", got)
+		}
+	})
+}
+
+func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("iso_date_partition_shows_range", func(t *testing.T) {
+		var rows []Example
+		for d := 1; d <= 10; d++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("events/dt=2026-09-%02d/part-0001.parquet", d), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.Top) != 1 {
+			t.Fatalf("top=%d, want 1", len(sum.Top))
+		}
+		if got := sum.Top[0].Display(); got != "events/dt={2026-09-01..2026-09-10 · 10 values}/part-0001.parquet" {
+			t.Fatalf("display=%q", got)
+		}
+		if got := sum.Top[0].Fields[0].Type; got != "DATE_ISO" {
+			t.Fatalf("field type=%q, want DATE_ISO", got)
+		}
+		verifyOracle(t, rows)
+	})
+
+	t.Run("compact_date_partition_shows_range", func(t *testing.T) {
+		var rows []Example
+		for d := 1; d <= 8; d++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("events/dt=202609%02d/part-0001.parquet", d), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.Top) != 1 {
+			t.Fatalf("top=%d, want 1", len(sum.Top))
+		}
+		if got := sum.Top[0].Display(); got != "events/dt={20260901..20260908 · 8 values}/part-0001.parquet" {
+			t.Fatalf("display=%q", got)
+		}
+		if got := sum.Top[0].Fields[0].Type; got != "DATE_COMPACT" {
+			t.Fatalf("field type=%q, want DATE_COMPACT", got)
+		}
+		verifyOracle(t, rows)
+	})
+
+	t.Run("mixed_date_and_non_date_partition_widens_to_values", func(t *testing.T) {
+		var rows []Example
+		for d := 1; d <= 6; d++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("events/dt=2026-09-%02d/part-0001.parquet", d), Size: 100})
+		}
+		rows = append(rows, Example{Key: "events/dt=latest/part-0001.parquet", Size: 100})
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.Top) != 1 {
+			t.Fatalf("top=%d, want 1", len(sum.Top))
+		}
+		if got := sum.Top[0].Display(); got != "events/dt={7 values}/part-0001.parquet" {
+			t.Fatalf("display=%q", got)
+		}
+		if got := sum.Top[0].Fields[0].Type; got != "VAR" {
+			t.Fatalf("field type=%q, want VAR", got)
+		}
+		verifyOracle(t, rows)
+	})
+
+	t.Run("legend_wraps_without_truncation_at_narrow_widths", func(t *testing.T) {
+		rows := []Example{
+			{Key: "logs/part-0001.log", Size: 100},
+			{Key: "logs/part-0002.log", Size: 100},
+			{Key: "logs/part-0003.log", Size: 100},
+		}
+		for i := 1; i <= 10; i++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("misc/unique-file-%c.dat", 'a'+i), Size: 500})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sum.Abstain || len(sum.Top) == 0 {
+			t.Fatalf("precondition failed: want abstaining summary with patterns, got abstain=%v top=%d", sum.Abstain, len(sum.Top))
+		}
+		for _, w := range []int{80, 120, 160} {
+			var out strings.Builder
+			if err := WriteTable(&out, sum, "mixed", "", TableOptions{View: ViewLayouts, Width: w}); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if strings.Contains(got, "…") {
+				t.Fatalf("width %d truncated legend line:\n%s", w, got)
+			}
+			if !strings.Contains(got, "outside the rows.") {
+				t.Fatalf("width %d dropped end of legend:\n%s", w, got)
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+				if cells(line) > w {
+					t.Fatalf("width %d exceeded (%d cells): %q", w, cells(line), line)
+				}
+			}
 		}
 	})
 }

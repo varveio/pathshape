@@ -109,7 +109,7 @@ func TestLoadedRulesCountAlike(t *testing.T) {
 				folders++
 			}
 			if slices.ContainsFunc(rules.models, func(m *model) bool {
-				return m.folder != nil && strings.Contains(m.folder.Parent+m.folder.Key+strings.Join(m.folder.Names, "/"), ownName)
+				return m.folder != nil && strings.Contains(m.folder.Parent+m.folder.Key+strings.Join(m.folder.Names, "/")+strings.Join(m.folder.Exclude, "/")+strings.Join(m.row.Examples, "/"), ownName)
 			}) {
 				marked++
 			}
@@ -174,7 +174,7 @@ func TestRulesEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"format":3,"algorithm_version":"sample-frozen-16","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+	const want = `{"format":4,"algorithm_version":"sample-frozen-16","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	if string(data) != want {
 		t.Fatalf("encoding changed:\n%s", data)
 	}
@@ -182,8 +182,8 @@ func TestRulesEncoding(t *testing.T) {
 		t.Fatalf("encoding leaked control sentinel:\n%s", data)
 	}
 	for _, bad := range []string{
-		strings.Replace(want, `"format":3`, `"format":2`, 1),
-		strings.Replace(want, `"format":3`, `"format":4`, 1),
+		strings.Replace(want, `"format":4`, `"format":3`, 1),
+		strings.Replace(want, `"format":4`, `"format":5`, 1),
 		strings.Replace(want, countVersion, "sample-frozen-9", 1),
 		strings.Replace(want, `"prefix":"runs/"`, `"prefix":"runs"`, 1),
 		strings.Replace(want, `"prefix":"runs/"`, `"prefix":"runs\u0000/"`, 1),
@@ -265,7 +265,7 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		if baseline != nil {
 			b = "[" + strings.Join(baseline, ",") + "]"
 		}
-		return `{"format":3,"algorithm_version":"sample-frozen-16","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+		return `{"format":4,"algorithm_version":"sample-frozen-16","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	}
 	deep := strings.TrimSuffix(strings.Repeat(`{"literals":["a"]},`, templateDepthLimit), ",") + `,{"literals":["",""],"captures":["q"]}`
 	many := make([]string, frozenRouteLimit+1)
@@ -488,7 +488,7 @@ func TestMutatingPublishedPredicateDoesNotCorruptRules(t *testing.T) {
 
 func FuzzRulesJSON(f *testing.F) {
 	f.Add([]byte(`{}`))
-	f.Add([]byte(`{"format":3,"algorithm_version":"sample-frozen-16","models":[]}`))
+	f.Add([]byte(`{"format":4,"algorithm_version":"sample-frozen-16","models":[]}`))
 	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-16"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var r Rules

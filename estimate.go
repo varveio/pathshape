@@ -492,14 +492,30 @@ func idValueType(v string) string {
 	return "VAR"
 }
 
+// partitionValueType types a Hive key=value partition's value: an ISO date
+// (YYYY-MM-DD) or compact date (YYYYMMDD) when every observed value is a valid
+// calendar date in that format, widening back to VAR on any mixed value.
+func partitionValueType(v string) string {
+	if validDate(v) {
+		if len(v) == 10 {
+			return "DATE_ISO"
+		}
+		return "DATE_COMPACT"
+	}
+	return "VAR"
+}
+
 func observeFields(t *tally, parts []part, idx int) {
 	for _, p := range parts {
 		shape := p.shape
 		for _, v := range p.values {
 			i := strings.IndexByte(shape, 0)
 			typ := types[shape[i+1]]
-			if shape[i+1] == idKind {
+			switch shape[i+1] {
+			case idKind:
 				typ = idValueType(v)
+			case 'p':
+				typ = partitionValueType(v)
 			}
 			if idx < len(t.fields) && shape[i+1] == 'n' && (t.stats == nil || t.stats[idx].byteMin == nil) {
 				f := &t.fields[idx]

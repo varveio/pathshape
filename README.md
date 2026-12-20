@@ -88,11 +88,14 @@ pathshape --rules rules.json --outside listing.tsv
 # Single-pass sample estimate (no stdin buffering or temp spill)
 aws s3 ls s3://my-bucket/ --recursive | pathshape --estimate
 
+# Inspect why patterns were selected, capped, or abstained
+pathshape --explain /path/to/data
+
 # Machine-readable JSON output
 pathshape --json /path/to/data
 ```
 
-Saved repeated-folder rules retain the sibling names discovered during learning. Files under new sibling folders can still match ordinary leaf rules, and remaining files contribute to `Outside` until you learn new rules. See [CLI reference](docs/cli.md) for input formats, the [Summary JSON example](docs/cli.md#summary-json-example), flags, and exit codes, and [Rules JSON format](docs/rules-format.md) for saved-rules compatibility.
+Saved repeated-folder rules use open sibling matching (with explicit exclusions for colliding non-members seen during learning), so new sibling folders with the same internal structure join the pattern automatically on later `--rules` replays. See [CLI reference](docs/cli.md) for input formats, the [Summary JSON example](docs/cli.md#summary-json-example), flags, and exit codes, and [Rules JSON format](docs/rules-format.md) for saved-rules compatibility.
 
 ## Go library quickstart
 
@@ -149,10 +152,11 @@ The approach draws on log template mining, string profiling, and sequence detect
 
 - [Documentation index](docs/README.md)
 - [CLI reference](docs/cli.md) — input formats, stdin spill vs. single-pass modes, flags, exit codes
-- [Go library guide](docs/library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`
+- [Go library guide](docs/library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`, `WriteExplain`
 - [Architecture](docs/architecture.md) — the 4-layer engine, algorithmic properties, sibling corroboration gates, memory costs, and limits
 - [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
-- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 3 schema and validation rules
+- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 4 schema and validation rules
+- [Benchmarks](docs/benchmarks.md) — reproducible throughput and peak-RSS scorecard
 - [Testing and benchmarks](docs/testing.md) — unit tests, exhaustive oracle, fuzzers, cliff & RSS sweep
 
 ## Part of Varve

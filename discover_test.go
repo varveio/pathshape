@@ -1660,3 +1660,42 @@ func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
 		}
 	})
 }
+
+func TestSampleLimitBoundaryHasNoCliff(t *testing.T) {
+	ctx := context.Background()
+	dirs := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
+	build := func(extra int) []Example {
+		var out []Example
+		for _, d := range dirs {
+			for i := range 6 {
+				out = append(out, Example{Key: fmt.Sprintf("regions/%s/summary_%02d.parquet", d, i), Size: 100})
+			}
+		}
+		for i := range extra {
+			out = append(out, Example{Key: fmt.Sprintf("events/batch-%06d.json", i), Size: 100})
+		}
+		return out
+	}
+
+	const sampleK = 256
+	for _, total := range []int{sampleK - 1, sampleK, sampleK + 1, sampleK + 20} {
+		rows := build(total - len(dirs)*6)
+		s := NewSampler(sampleK)
+		for _, r := range rows {
+			if err := s.Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rules, err := Learn(ctx, s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := rules.Recount(ctx, fromRows(rows), int64(len(rows)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Abstain || len(sum.Top) != 2 || sum.Outside.Measure.Count != 0 {
+			t.Fatalf("total=%d (sampleK=%d): abstain=%v top=%d outside=%d (want 2 rows, 0 outside)", total, sampleK, sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
+		}
+	}
+}

@@ -629,11 +629,26 @@ func TestCLISelectAndOutside(t *testing.T) {
 		{"--select", "1", "--outside", listFile},
 		{"--outside", "--estimate", listFile},
 		{"--outside", "--json", listFile},
+		{"--explain", "--json", listFile},
+		{"--explain", "--outside", listFile},
+		{"--explain", "--emit-rules", "-", listFile},
 	} {
 		outBuf.Reset()
 		errBuf.Reset()
 		if code := run(context.Background(), args, nil, &outBuf, &errBuf); code != exitUsage {
 			t.Fatalf("args %v: exit=%d, want %d (stderr=%s)", args, code, exitUsage, errBuf.String())
+		}
+	}
+
+	// --explain renders diagnostic report cleanly.
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--explain", listFile}, nil, &outBuf, &errBuf); code != exitOK {
+		t.Fatalf("--explain exit=%d stderr=%s", code, errBuf.String())
+	}
+	for _, want := range []string{"Explain:", "Algorithm:", "Decision: summarized", "Selected groups"} {
+		if !strings.Contains(outBuf.String(), want) {
+			t.Fatalf("--explain output missing %q:\n%s", want, outBuf.String())
 		}
 	}
 }

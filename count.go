@@ -190,6 +190,9 @@ func (c *Count) Summary(ctx context.Context, scope ScopeFigures) (Summary, error
 	if c.files >= 0 && state.recorded > c.files {
 		return Summary{}, fmt.Errorf("a count of at most %d files read %d", c.files, state.recorded)
 	}
+	if state.recorded > 0 && scope.Total.Count == 0 {
+		return Summary{}, fmt.Errorf("count recorded %d entries, but scope figures report 0 total files (pass ScopeTally.Figures())", state.recorded)
+	}
 
 	if scope.FoldersOverlap {
 		state.reasons[folderOverlap] = true
@@ -1023,7 +1026,8 @@ func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames ui
 			i := strings.IndexByte(shape, 0)
 			if fixed[idx] == "" {
 				kind := shape[i+1]
-				t.stats[idx].add(v, kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D', scopeNames, count)
+				numeric := kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D' || (kind == 'p' && len(v) == 8 && validDate(v))
+				t.stats[idx].add(v, numeric, scopeNames, count)
 			}
 			idx++
 			shape = shape[i+2:]

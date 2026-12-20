@@ -12,8 +12,37 @@ import (
 	"unicode/utf8"
 )
 
-// Internal shapes use NUL followed by a type byte. Add rejects literal NUL.
+// Internal shapes use NUL followed by a single-byte capture kind code. Add
+// rejects literal NUL bytes in input keys.
 const mark = "\x00"
+
+// Capture kind byte codes embedded after mark in internal shape strings.
+// Wire JSON encodes these via named strings in rules_json.go.
+const (
+	kindCounter        byte = 'n' // multi-digit ASCII counter (and 14-digit timestamp candidates)
+	kindIsolatedDigit  byte = 'i' // isolated single ASCII digit (including single bracketed digit)
+	kindYear           byte = 'y' // 4-digit year in 1900..2199
+	kindDateISO        byte = 'd' // YYYY-MM-DD calendar date
+	kindDateCompact    byte = 'D' // YYYYMMDD calendar date
+	kindISOTimestamp   byte = 't' // ISO-8601 UTC/offset timestamp
+	kindLocalTimestamp byte = 'l' // compact local timestamp (YYYYMMDD-HHMMSS)
+	kindHexShard       byte = 's' // short fixed-width hex shard directory
+	kindHexID          byte = 'h' // >=8-char hex identifier with at least one digit
+	kindCommitHex      byte = 'g' // Git-style commit hash hex identifier
+	kindUUID           byte = 'u' // canonical 36-char UUID
+	kindPartition      byte = 'p' // Hive key=value partition segment
+	kindCategory       byte = 'w' // categorical sibling directory name
+	kindFolderMember   byte = 'f' // repeated-folder member directory name
+	kindRelativePath   byte = 'r' // relative path tail under a repeated folder
+	kindShortCode      byte = 'c' // fixed short code
+	kindHyphenCode     byte = 'e' // hyphen-delimited short uppercase code
+	// Provisional and secondary-reading codes:
+	//   oneDigit   = 'j' (embedded single-digit run)
+	//   prefixCode = 'a' (2-4 uppercase letters before 4+ digits)
+	//   upperCode  = 'C' (delimited 3-letter uppercase code)
+	//   idKind     = 'k' (corroborated fixed-width opaque ID, defined in token_reading.go)
+	kindNumberRoute byte = 'q' // normalized route placeholder for numeric kinds
+)
 
 // capture is one capture of a shape: the literal text before it, its
 // kind, and the shape after it.

@@ -129,12 +129,19 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 				continue
 			}
 			f := Evidence{Position: len(g.row.Fields), Type: types[kind], Complete: complete, Multiple: v[0] != v[len(v)-1], Min: v[0], Max: v[len(v)-1]}
-			for _, e := range entries {
-				other := e.parts[i].shape
-				for h := 0; h < j; h++ {
-					other = other[strings.IndexByte(other, 0)+2:]
+			if kind == 'p' {
+				f.Type = partitionValueType(v[0])
+				for _, x := range v[1:] {
+					f.Type = widen(f.Type, partitionValueType(x))
 				}
-				f.Type = widen(f.Type, types[other[strings.IndexByte(other, 0)+1]])
+			} else {
+				for _, e := range entries {
+					other := e.parts[i].shape
+					for h := 0; h < j; h++ {
+						other = other[strings.IndexByte(other, 0)+2:]
+					}
+					f.Type = widen(f.Type, types[other[strings.IndexByte(other, 0)+1]])
+				}
 			}
 			if !complete {
 				f.Min = ""
@@ -838,11 +845,7 @@ func reference(t *testing.T, in []Example, rank rankOrder) ([]Row, int, Measure,
 		}
 
 	}
-	fanout := templateFanoutK
-	if len(sample) == len(all) {
-		fanout = 2
-	}
-	routes := refLearn(sample, fanout)
+	routes := refLearn(sample, 2)
 	// Independently shortlist the best family per title in both rankings.
 	byTitle := map[string][]*refRoute{}
 	for _, g := range routes {

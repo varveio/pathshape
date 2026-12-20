@@ -330,12 +330,8 @@ func (c *componentShapes) shape(index, at int) (string, bool) {
 }
 
 func visitSample(items sampleHeap, reasons map[string]bool, refused map[string]bool, emit func(*model)) {
-	// A small category needs complete discovery and repeated observations of every name.
-	fanout := templateFanoutK
-	if !reasons["sample_limit"] {
-		fanout = 2
-	}
-	w := &sampleWalk{items: items, reasons: reasons, refused: refused, emit: emit, fanout: fanout, below: componentShapes{items: items, shapes: map[int]string{}}}
+	// A small category requires repeated observations of every sibling folder in its class.
+	w := &sampleWalk{items: items, reasons: reasons, refused: refused, emit: emit, fanout: 2, below: componentShapes{items: items, shapes: map[int]string{}}}
 	set := make([]cursor, len(items))
 	for i := range set {
 		set[i].index = i
@@ -518,9 +514,6 @@ func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, 
 	shape := routeShape(p.shape)
 	sb.leaves = append(sb.leaves, leafEntry{name: s, cursor: c, scan: p, route: shape})
 	recordEnum := func(i int, kind byte, v string) {
-		if w.reasons["sample_limit"] {
-			return
-		}
 		key := position{shape, i, kind}
 		if enums[key] == nil {
 			enums[key] = siblingCodes{}

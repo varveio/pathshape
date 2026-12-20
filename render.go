@@ -129,7 +129,7 @@ func fieldDisplay(f Evidence) string {
 			return list
 		}
 	}
-	if st != nil && (f.Name != nil || f.Type == "CATEGORICAL") {
+	if st != nil && (f.Name != nil && f.Type != "DATE_ISO" && f.Type != "DATE_COMPACT" || f.Type == "CATEGORICAL") {
 		return observedValues(f)
 	}
 	if f.Type == "SHORT_CODE" && f.Codes != "" {
