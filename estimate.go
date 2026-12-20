@@ -323,13 +323,14 @@ func (s Summary) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(struct {
 		Scope     string    `json:"scope_mode"`
+		Prefix    string    `json:"prefix,omitempty"`
 		Version   string    `json:"algorithm_version"`
 		Inference Inference `json:"inference"`
 		Total     Measure   `json:"descriptive_totals"`
 		Distinct  int       `json:"distinct"`
 		Top       []row     `json:"top"`
 		Largest   []Example `json:"largest_files"`
-	}{s.Scope, s.Version, s.Inference, s.Total, s.Distinct, rows, s.Largest})
+	}{s.Scope, s.Prefix, s.Version, s.Inference, s.Total, s.Distinct, rows, s.Largest})
 }
 
 type tally struct {

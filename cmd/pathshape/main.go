@@ -544,6 +544,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	}
 
 	if cfg.asJSON {
+		summary.Prefix = cfg.prefix
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(summary); err != nil {

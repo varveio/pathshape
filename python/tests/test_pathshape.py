@@ -45,13 +45,15 @@ class TestPathshapePythonWrapper(unittest.TestCase):
         paths = [f"runs/2026-01-01/part-{i:04d}.parquet" for i in range(1, 9)] + ["README.md"]
         summary = pathshape.summarize(paths)
         self.assertEqual(summary["descriptive_totals"]["file_count"], 9)
-        self.assertEqual(summary["without_template"]["measure"]["file_count"], 1)
+        self.assertEqual(summary["outside"]["measure"]["file_count"], 1)
+        self.assertAlmostEqual(summary["covered"]["file_share"], 8 / 9)
         self.assertEqual(len(summary["top"]), 1)
 
     def test_summarize_weighted_and_prefix(self) -> None:
         entries = [(f"data/shard-{i:03d}.bin", 100 * i) for i in range(1, 7)]
         entries.append(("other/ignore.bin", 9999))
         summary = pathshape.summarize(entries, prefix="data")
+        self.assertEqual(summary["prefix"], "data/")
         self.assertEqual(summary["descriptive_totals"]["file_count"], 6)
         self.assertEqual(summary["descriptive_totals"]["size_bytes"], 2100)
 

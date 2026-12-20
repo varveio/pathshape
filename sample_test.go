@@ -334,11 +334,16 @@ func TestSamplerAnswersOutsideTheRowsAreThePreviousRelease(t *testing.T) {
 		Nearest string      `json:"nearest"`
 		Measure prevMeasure `json:"measure"`
 	}
+	type prevExample struct {
+		Key     *string `json:"key"`
+		Size    *int64  `json:"size_bytes"`
+		Omitted bool    `json:"name_omitted,omitempty"`
+	}
 	type compute struct {
-		Totals  prevMeasure  `json:"descriptive_totals"`
-		Folders []prevFolder `json:"immediate_folders"`
-		Largest any          `json:"largest_files"`
-		Abstain bool         `json:"abstain"`
+		Totals  prevMeasure   `json:"descriptive_totals"`
+		Folders []prevFolder  `json:"immediate_folders"`
+		Largest []prevExample `json:"largest_files"`
+		Abstain bool          `json:"abstain"`
 	}
 	prev, got := previousRecord(t), goldenOf(t)
 	var prevEstimate, gotEstimate estimate

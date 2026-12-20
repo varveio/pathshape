@@ -73,7 +73,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 ## Output
 
 - **Terminal table (default):** Renders top pattern groups, per-suffix breakdowns for sidecar families, exact outside counts (or estimated file shares for incomplete `--estimate` runs), `--prefix` in the header when set, a stderr note when file sizes are partially unknown, and actionable `Next:` folder commands when abstaining on a local directory or file target. Untrusted names escape control characters and leading or trailing spaces (`\u{20}`).
-- **JSON (`--json`):** Emits the `Summary` struct (distinct from the replayable `Rules` JSON written by `--emit-rules`; see [Rules JSON format](rules-format.md)). For exact summaries, `covered` reports fractional shares of scope files and known bytes and `without_template.measure` reports outside totals; incomplete `--estimate` summaries omit `covered` and `without_template` and report estimated shares under `inference.estimate` and `top[].estimated_file_share`. `unsized_files` appears on `Measure` objects when sizes are partially or wholly unknown.
+- **JSON (`--json`):** Emits the `Summary` struct (distinct from the replayable `Rules` JSON written by `--emit-rules`; see [Rules JSON format](rules-format.md)). Rule predicates inside `top[].rule` use the same sentinel-free `literals`/`captures` encoding as `Rules` JSON (no NUL bytes), `prefix` is included when `--prefix` is set, `covered` reports `file_share` and `size_share` fractions, and `outside.measure` reports outside totals; incomplete `--estimate` summaries omit `covered` and `outside` and report estimated shares under `inference.estimate` and `top[].estimated_file_share`. `unsized_files` appears on `Measure` objects when sizes are partially or wholly unknown.
 
 ### Summary JSON example
 
@@ -97,8 +97,8 @@ Excerpt of the `Summary` JSON produced:
     "size_bytes": 650
   },
   "covered": {
-    "file_count": 0.75,
-    "size_bytes": 0.9230769230769231
+    "file_share": 0.75,
+    "size_share": 0.9230769230769231
   },
   "top": [
     {
@@ -115,7 +115,7 @@ Excerpt of the `Summary` JSON produced:
       ]
     }
   ],
-  "without_template": {
+  "outside": {
     "measure": {
       "file_count": 1,
       "size_bytes": 50

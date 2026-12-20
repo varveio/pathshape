@@ -959,4 +959,23 @@ func TestCLISnapshotDiagnosticsAndFingerprint(t *testing.T) {
 	if strings.Contains(errBuf.String(), "pathshape: pathshape:") {
 		t.Fatalf("duplicate pathshape: prefix in error: %q", errBuf.String())
 	}
+
+	// 8. Summary JSON uses sentinel-free rules (no \u0000/\u0001), outside,
+	//    file_share/size_share, no modified_at, and includes prefix when set.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, []string{"--prefix", "day1", "--json", day1File}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("json summary exit=%d stderr=%s", code, errBuf.String())
+	}
+	js := out.String()
+	for _, bad := range []string{`\u0000`, `\u0001`, `"without_template"`, `"modified_at"`} {
+		if strings.Contains(js, bad) {
+			t.Fatalf("Summary JSON unexpectedly contained %s:\n%s", bad, js)
+		}
+	}
+	for _, good := range []string{`"prefix": "day1/"`, `"outside":`, `"file_share":`, `"size_share":`, `"literals":`, `"captures":`} {
+		if !strings.Contains(js, good) {
+			t.Fatalf("Summary JSON missing %s:\n%s", good, js)
+		}
+	}
 }

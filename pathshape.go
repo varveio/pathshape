@@ -252,8 +252,8 @@ type Inference struct {
 // Shares reports the fraction of files and logical bytes covered by selected rows.
 type Shares struct {
 	unknown bool
-	Count   float64 `json:"file_count"`
-	Size    float64 `json:"size_bytes"`
+	Count   float64 `json:"file_share"`
+	Size    float64 `json:"size_share"`
 }
 
 // Summary describes one selected subtree and records whether its repeating
@@ -270,6 +270,7 @@ type Summary struct {
 	sampleBytes       int
 	Folders           []NamedMeasure `json:"immediate_folders"`
 	Scope             string         `json:"scope_mode"`
+	Prefix            string         `json:"prefix,omitempty"`
 	Version           string         `json:"algorithm_version"`
 	Inference         Inference      `json:"inference"`
 	Total             Measure        `json:"descriptive_totals"`
@@ -277,7 +278,7 @@ type Summary struct {
 	Covered           Shares         `json:"covered"`
 	Distinct          int            `json:"distinct"`
 	Top               []Row          `json:"top"`
-	Outside           OutsideSummary `json:"without_template"`
+	Outside           OutsideSummary `json:"outside"`
 	Descriptors       Measure        `json:"descriptor_totals"`
 	DescriptorFiles   []NamedMeasure `json:"descriptor_files"`
 	Largest           []Example      `json:"largest_files"`

@@ -78,10 +78,22 @@
         "rule": {
           "segments": [
             {
-              "shape": "set-\u0000q"
+              "literals": [
+                "set-",
+                ""
+              ],
+              "captures": [
+                "q"
+              ]
             },
             {
-              "shape": "part-\u0000q.csv"
+              "literals": [
+                "part-",
+                ".csv"
+              ],
+              "captures": [
+                "q"
+              ]
             }
           ],
           "fixed": [
@@ -114,23 +126,19 @@
     "largest_files": [
       {
         "key": "set-6/part-00377.csv",
-        "size_bytes": 5992,
-        "modified_at": null
+        "size_bytes": 5992
       },
       {
         "key": "set-4/part-00333.csv",
-        "size_bytes": 5962,
-        "modified_at": null
+        "size_bytes": 5962
       },
       {
         "key": "set-3/part-00311.csv",
-        "size_bytes": 5947,
-        "modified_at": null
+        "size_bytes": 5947
       },
       {
         "key": "set-2/{part}-289.csv",
-        "size_bytes": 5932,
-        "modified_at": null
+        "size_bytes": 5932
       }
     ]
   },
@@ -224,8 +232,8 @@
       "unsized_files": 67
     },
     "covered": {
-      "file_count": 0.665,
-      "size_bytes": null
+      "file_share": 0.665,
+      "size_share": null
     },
     "distinct": 1,
     "top": [
@@ -233,10 +241,22 @@
         "rule": {
           "segments": [
             {
-              "shape": "set-\u0000q"
+              "literals": [
+                "set-",
+                ""
+              ],
+              "captures": [
+                "q"
+              ]
             },
             {
-              "shape": "part-\u0000q.csv"
+              "literals": [
+                "part-",
+                ".csv"
+              ],
+              "captures": [
+                "q"
+              ]
             }
           ],
           "fixed": [
@@ -314,7 +334,7 @@
         ]
       }
     ],
-    "without_template": {
+    "outside": {
       "measure": {
         "file_count": 201,
         "size_bytes": 399567
@@ -323,43 +343,35 @@
       "sample": [
         {
           "key": "set-0/{part}-154.csv",
-          "size_bytes": 106,
-          "modified_at": null
+          "size_bytes": 106
         },
         {
           "key": "set-0/{part}-217.csv",
-          "size_bytes": 422,
-          "modified_at": null
+          "size_bytes": 422
         },
         {
           "key": "set-0/{part}-28.csv",
-          "size_bytes": 5481,
-          "modified_at": null
+          "size_bytes": 5481
         },
         {
           "key": "set-0/{part}-280.csv",
-          "size_bytes": 738,
-          "modified_at": null
+          "size_bytes": 738
         },
         {
           "key": "set-2/{part}-289.csv",
-          "size_bytes": 5932,
-          "modified_at": null
+          "size_bytes": 5932
         },
         {
           "key": "set-0/{part}-91.csv",
-          "size_bytes": 5797,
-          "modified_at": null
+          "size_bytes": 5797
         },
         {
           "key": "set-4/{part}-424.csv",
-          "size_bytes": 5751,
-          "modified_at": null
+          "size_bytes": 5751
         },
         {
           "key": "set-2/{part}-226.csv",
-          "size_bytes": 5616,
-          "modified_at": null
+          "size_bytes": 5616
         }
       ]
     },
@@ -371,23 +383,19 @@
     "largest_files": [
       {
         "key": "set-6/part-00377.csv",
-        "size_bytes": 5992,
-        "modified_at": null
+        "size_bytes": 5992
       },
       {
         "key": "set-4/part-00333.csv",
-        "size_bytes": 5962,
-        "modified_at": null
+        "size_bytes": 5962
       },
       {
         "key": "set-3/part-00311.csv",
-        "size_bytes": 5947,
-        "modified_at": null
+        "size_bytes": 5947
       },
       {
         "key": "set-2/{part}-289.csv",
-        "size_bytes": 5932,
-        "modified_at": null
+        "size_bytes": 5932
       }
     ],
     "abstain": false

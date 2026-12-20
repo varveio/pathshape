@@ -55,9 +55,16 @@ func TestPinnedTables(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer z.Close()
-			var summary Summary
-			if err := json.NewDecoder(z).Decode(&summary); err != nil {
+			var legacy struct {
+				Summary
+				LegacyOutside *OutsideSummary `json:"without_template"`
+			}
+			if err := json.NewDecoder(z).Decode(&legacy); err != nil {
 				t.Fatal(err)
+			}
+			summary := legacy.Summary
+			if legacy.LegacyOutside != nil {
+				summary.Outside = *legacy.LegacyOutside
 			}
 			summary.Matched = Measure{Count: summary.Total.Count - summary.Outside.Measure.Count, Size: summary.Total.Size - summary.Outside.Measure.Size}
 			numberGroups(summary.Top) // The prototype answer predates numbered groups.

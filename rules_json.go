@@ -150,6 +150,86 @@ func decodeSegmentRule(w segmentRuleJSON) (SegmentRule, error) {
 	}, nil
 }
 
+// MarshalJSON encodes r using alternating literal spans and capture kinds so
+// no internal NUL sentinel bytes appear in JSON output.
+func (r SegmentRule) MarshalJSON() ([]byte, error) {
+	enc, err := encodeSegmentRule(r)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(enc)
+}
+
+// UnmarshalJSON decodes a SegmentRule from its structured literals/captures JSON.
+func (r *SegmentRule) UnmarshalJSON(data []byte) error {
+	var w segmentRuleJSON
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	dec, err := decodeSegmentRule(w)
+	if err != nil {
+		return err
+	}
+	*r = dec
+	return nil
+}
+
+// MarshalJSON encodes f without internal NUL or SOH sentinel bytes.
+func (f *FolderRule) MarshalJSON() ([]byte, error) {
+	if f == nil {
+		return []byte("null"), nil
+	}
+	enc, err := encodeFolderRule(f)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(enc)
+}
+
+// UnmarshalJSON decodes a FolderRule from its sentinel-free JSON representation.
+func (f *FolderRule) UnmarshalJSON(data []byte) error {
+	var w folderRuleJSON
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	dec, err := decodeFolderRule(&w)
+	if err != nil {
+		return err
+	}
+	f.Parent = dec.Parent
+	f.Key = dec.Key
+	f.Names = dec.Names
+	f.Open = dec.Open
+	f.Exclude = dec.Exclude
+	f.Inner = dec.Inner
+	f.Tails = dec.Tails
+	return nil
+}
+
+// MarshalJSON encodes p using sentinel-free segment and folder rules so Summary
+// JSON is safe for strict JSON stores such as PostgreSQL jsonb.
+func (p Predicate) MarshalJSON() ([]byte, error) {
+	enc, err := encodePredicate(&p)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(enc)
+}
+
+// UnmarshalJSON decodes a Predicate from its sentinel-free JSON representation.
+func (p *Predicate) UnmarshalJSON(data []byte) error {
+	var w predicateJSON
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	dec, err := decodePredicate(&w)
+	if err != nil {
+		return err
+	}
+	*p = *dec
+	return nil
+}
+
 func encodeSegmentPath(path []SegmentRule) ([]segmentRuleJSON, error) {
 	out := make([]segmentRuleJSON, len(path))
 	for i, s := range path {

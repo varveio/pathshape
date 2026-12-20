@@ -517,8 +517,8 @@ func (s Shares) MarshalJSON() ([]byte, error) {
 		b = &s.Size
 	}
 	return json.Marshal(struct {
-		Count float64  `json:"file_count"`
-		Size  *float64 `json:"size_bytes"`
+		Count float64  `json:"file_share"`
+		Size  *float64 `json:"size_share"`
 	}{s.Count, b})
 }
 
@@ -533,11 +533,10 @@ func (x Example) MarshalJSON() ([]byte, error) {
 		n = &x.Size
 	}
 	return json.Marshal(struct {
-		Key      *string `json:"key"`
-		Size     *int64  `json:"size_bytes"`
-		Omitted  bool    `json:"name_omitted,omitempty"`
-		Modified *string `json:"modified_at"`
-	}{key, n, key == nil, nil})
+		Key     *string `json:"key"`
+		Size    *int64  `json:"size_bytes"`
+		Omitted bool    `json:"name_omitted,omitempty"`
+	}{key, n, key == nil})
 }
 
 // example is the Example of the file of key that m counts.
