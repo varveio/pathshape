@@ -114,8 +114,14 @@ func TestCLIEstimateAndExitCodes(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := run(context.Background(), []string{"--version"}, nil, &out, &errBuf); code != exitOK || !strings.Contains(out.String(), pathshape.AlgorithmVersion) {
+	if code := run(context.Background(), []string{"--version"}, nil, &out, &errBuf); code != exitOK || !strings.Contains(out.String(), pathshape.AlgorithmVersion) || !strings.HasSuffix(out.String(), homeURL+"\n") {
 		t.Fatalf("--version exit=%d out=%q", code, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.HasSuffix(errBuf.String(), homeURL+"\n") {
+		t.Fatalf("--help exit=%d stderr=%q", code, errBuf.String())
 	}
 
 	var in strings.Builder

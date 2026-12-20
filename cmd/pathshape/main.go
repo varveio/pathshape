@@ -38,6 +38,7 @@ const (
 	exitOK    = 0
 	exitError = 1
 	exitUsage = 2
+	homeURL   = "https://varve.io"
 )
 
 type cliConfig struct {
@@ -82,8 +83,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitUsage
 	}
 	if cfg.showVer {
-		fmt.Fprintf(stdout, "pathshape %s (commit %s, built %s, algorithm %s, rules format %d)\n",
-			version, commit, buildDate, pathshape.AlgorithmVersion, pathshape.RulesFormat)
+		fmt.Fprintf(stdout, "pathshape %s (commit %s, built %s, algorithm %s, rules format %d)\n%s\n",
+			version, commit, buildDate, pathshape.AlgorithmVersion, pathshape.RulesFormat, homeURL)
 		return exitOK
 	}
 
@@ -122,7 +123,9 @@ Examples:
   pathshape ./dataset
   pathshape --json --emit-rules rules.json listing.tsv
   pathshape --rules rules.json --workers 4 listing.tsv
-`)
+
+%s
+`, homeURL)
 	}
 
 	fs.StringVar(&cfg.input, "input", "auto", "listing format: auto, paths, size-key, key-size, or s3-ls")
