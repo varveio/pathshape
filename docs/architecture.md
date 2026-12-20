@@ -1,18 +1,18 @@
 # Architecture
 
-pathshape separates **pattern discovery** (heuristics over a bounded sample) from **accounting** (exact, deterministic recount against frozen predicates). A heuristic can influence which patterns are proposed, never how many files or bytes a pattern holds.
+pathshape separates **pattern discovery** (heuristics over a bounded sample) from **accounting** (exact, deterministic recount against frozen predicates in the default two-pass mode). A heuristic can influence which patterns are proposed, never how many files or known bytes a selected pattern owns.
 
 ## Two-pass execution model
 
 ```text
 Listing (directory walk, file, stdin, or parallel shards)
   │
-  ├─ Pass 1: Sample up to InferenceSampleK (65,536) eligible paths
-  │          + up to 32 largest files (heavySlots)
-  │          → Learn frozen Rules (at most FrozenRouteLimit = 50 routes)
+  ├─ Pass 1: Sample up to k eligible paths (default InferenceSampleK = 65,536),
+  │          reserving up to min(32, k/2) slots for the largest files
+  │          → Learn frozen Rules (at most 50 rows)
   │
-  └─ Pass 2: Replay every path against frozen Rules in deterministic claimOrder
-             → Each file matches at most one row
+  └─ Pass 2: Replay every path against frozen Rules in deterministic ownership order
+             → Each entry contributes to at most one selected row
              → Rank top TemplateMaxRows (15) groups; count everything else in Outside
 ```
 
@@ -21,62 +21,174 @@ Listing (directory walk, file, stdin, or parallel shards)
 | Layer | Responsibility | Key files |
 | --- | --- | --- |
 | 1. Lexical tokenizer | Splits one path segment into literal runs and fixed or provisional captures without inspecting siblings. | [tokens.go](../tokens.go) |
-| 2. Sibling corroboration and discovery | Evaluates all sampled siblings together to decide which provisional captures genuinely vary and to find repeated folder subtrees. Uncorroborated captures stay literal. | [discover.go](../discover.go), [token_reading.go](../token_reading.go), [folders.go](../folders.go), [learn.go](../learn.go) |
-| 3. Exact recount and aggregation | Applies frozen `Rules` in `claimOrder` over single or sharded streams, maintaining exact counts, bytes, bounded field bitmaps, and folder totals. | [rules.go](../rules.go), [count.go](../count.go) |
-| 4. Presentation and wire encoding | Groups sidecar suffixes, formats human-readable templates, escapes untrusted terminal text, and encodes versioned JSON `Rules`. | [output.go](../output.go), [render.go](../render.go), [rules_json.go](../rules_json.go) |
+| 2. Sibling corroboration and discovery | Evaluates sampled siblings together to decide which provisional captures genuinely vary and to find repeated folder subtrees. Uncorroborated captures stay literal. | [discover.go](../discover.go), [token_reading.go](../token_reading.go), [folders.go](../folders.go), [learn.go](../learn.go) |
+| 3. Exact recount and aggregation | Applies frozen `Rules` over single or sharded streams, maintaining exact counts, known bytes, bounded field evidence, and scope totals. | [rules.go](../rules.go), [count.go](../count.go), [scanner.go](../scanner.go), [estimate.go](../estimate.go) |
+| 4. Presentation and wire encoding | Groups compatible suffix rows, formats human-readable templates, escapes untrusted terminal text, and encodes versioned JSON rules. | [output.go](../output.go), [render.go](../render.go), [rules_json.go](../rules_json.go) |
 
 ### Layer 1: Lexical tokenizer
 
-Each segment (directory name or file stem) is scanned independently into fixed captures and provisional captures:
+Each segment (directory name or file stem) is scanned independently into fixed and provisional captures ([tokens.go](../tokens.go)):
 
-- **Fixed captures:** ISO dates (`YYYY-MM-DD`, compact `YYYYMMDD`), timestamps (including pre-1900 historical archives), UUIDs, multi-digit numbers, digits ending a short stem (`v1`, `chr1`), paired numbers (`1_1.bin`), `key=value` Hive-style partitions, and hexadecimal IDs containing at least one digit.
+- **Fixed captures:** ISO dates (`YYYY-MM-DD`) and compact dates (`YYYYMMDD`) with years in 1900–2199, compact timestamps (which can include pre-1900 years), UUIDs, multi-digit numbers, digits ending a short stem (`v1`, `chr1`), `key=value` Hive-style partitions, and hexadecimal IDs of at least 8 characters containing a digit (with separate rules for commit hashes and corroborated IDs).
 - **Provisional captures:**
-  - `prefixCode` — 2–4 uppercase letters directly before 4+ digits (for example `HG00096`, `ERR3239276`). Checked before `{hex}` so hex-alphabet prefixes like `CA0103040` or `AE000041196` do not split a family.
-  - `upperCode` — 3 uppercase ASCII letters (for example `CEU`, `YRI`, `CUR`, `PRO`).
-  - `oneDigit` — an isolated single digit.
+  - `prefixCode` — 2–4 uppercase ASCII letters directly before 4+ digits, up to 16 characters total (for example `HG00096`, `ERR3239276`). Checked before `{hex}` so hex-alphabet prefixes like `CA0103040` or `AE000041196` do not split a family.
+  - `upperCode` — a delimited 3-letter uppercase ASCII token within a multi-token filename (for example `CEU`, `YRI`, `CUR`, `PRO`); hyphenated short tokens can take a separate short-code path.
+  - `oneDigit` — an isolated initial filename digit or a single-digit run embedded in qualifying words.
 
 ### Layer 2: Sibling corroboration and discovery
 
-Provisional captures never open on a single file. Layer 2 inspects all sampled siblings together:
+Provisional captures never open on a single file. Layer 2 inspects sampled siblings together using representative admission gates ([discover.go](../discover.go), [token_reading.go](../token_reading.go)):
 
-- **`prefixEvidence`:** Opens a `prefixCode` slot by breadth (at least 3 distinct prefixes with at least 2 distinct counters each) or by depth (at least 2 distinct prefixes with at least 4 distinct counters each). This merges families like `{HG,NA}{00096..21144}` and `{ERR,SRR}{…}` while keeping unrelated pairs like `DOCS0001`/`TODO0001` separate.
-- **`codeEvidence`:** Opens a 3-letter `upperCode` slot across siblings when at least 6 distinct codes appear, or at least 3 distinct codes with at least 2 repeated codes; on hyphenated `'e'` tokens it also requires at least 80% uppercase dominance (`upperFiles >= 4*otherFiles`), measured across all files regardless of arrival order. Under a single parent with an anchor capture, `siblingCodes` opens a two-code pair when each code has at least 4 files (`pairEvidenceMin = 4`).
-- **`digitEvidence`:** Opens a single-digit slot when a sibling has a wider number at the same position (`1/` beside `10/`) or when at least 3 single-digit siblings share a relative shape.
-- **`idFamilies`:** Detects opaque fixed-width identifiers (such as Crockford Base32 or mixed alphanumeric IDs) across 5+ values of uniform width where at least half contain a digit, recording `id_widths` in the rule so mixed widths stay separate.
-- **`withFolders`:** Detects repeated folder subtrees with similar internal layouts and admits them ahead of leaf rules in `claimOrder`.
+- **`prefixEvidence`:** Opens a `prefixCode` slot by breadth (at least 3 distinct prefixes with at least 2 distinct counters each) or by depth (at least 2 distinct prefixes with at least 4 distinct counters each), merging families like `{HG,NA}{00096..21144}` while keeping unrelated pairs like `DOCS0001`/`TODO0001` separate.
+- **`codeEvidence`:** Opens a 3-letter `upperCode` slot across anchored siblings when at least 6 distinct codes appear, or at least 3 distinct codes with at least 2 repeated codes. The hyphenated `codeEvidence` route also requires at least 80% uppercase dominance (`upperFiles >= 4*otherFiles`), and the separate open-enum route is disabled once `sample_limit` is set. Under one parent with an anchor capture, `siblingCodes` opens a two-code pair when each code has at least 4 files (`pairEvidenceMin = 4`).
+- **`digitEvidence`:** A wider number at the same position can open a one-digit slot. Without a wider number, this test needs 3 distinct digits. For numeric directories, 3 of those directories must share a relative shape (up to `formLimit = 4,096` forms).
+- **`idFamilies`:** Detects opaque fixed-width identifiers (such as Crockford Base32 or mixed alphanumeric IDs) across at least 5 uniform-width values with sufficient digit-bearing and mixed-character evidence, recording `id_widths` in the rule so mixed widths stay separate while protecting dominant existing families.
+- **`withFolders`:** Detects repeated folder subtrees with similar internal layouts and admits up to `folderModelLimit` (`12`) folder models.
 
-Discovery counts the sample against candidate rules in `claimOrder` (`claimSample`) and backs off any ID group whose resulting rows own too few distinct IDs (bounded by `claimRounds`).
+Discovery runs up to `claimRounds` (`3`) rediscovery rounds backed by `claimSample`, followed by a settling loop that backs off any ID group owning too few distinct IDs ([learn.go](../learn.go)).
 
 ### Layer 3: Exact recount and aggregation
 
-Once frozen, `Rules` are immutable and thread-safe:
+Once frozen, `Rules` are immutable and safe for concurrent readers:
 
-- **Deterministic ownership:** Every path is matched in `claimOrder` (repeated-folder rules first, then leaf rules by specificity and canonical key). Each path increments at most one row.
-- **Parallel sharding:** `CountLane` accumulates row counts, bounded field statistics, descriptor files, and largest files locally per worker, while `ScopeTally` tracks scope totals, direct files, and immediate folder totals. `Count.Fold` and `ScopeTally.Merge` combine shards commutatively and associatively.
-- **Abstention:** If the top rows do not explain enough of the scope to summarize cleanly, `Summary.Abstain` is set to `true` and the renderer guides the caller toward immediate folders (`UncoveredBranches`).
+- **Deterministic ownership:** Repeated-folder rules are checked first (`folderOwner`/`recordFolder`), followed by leaf rules in `claimOrder` (fewer free captures, more pinned captures, fewer ID captures, then canonical encoded path, fixed-value, and predicate order in [rules.go](../rules.go)). Each entry contributes to at most one selected row.
+- **Parallel sharding:** `CountLane` accumulates per-row counts, bounded field statistics, descriptor files, and largest files locally per worker, while `ScopeTally` tracks scope totals, direct files, and immediate folder totals. `Count.Fold` and `ScopeTally.Merge` combine worker shards in any order.
+- **Abstention:** If the top rows do not meet the coverage thresholds, `Summary.Abstain` is set to `true` and `UncoveredBranches` can suggest folders for drill-down.
 
 ### Layer 4: Presentation and wire encoding
 
-- **Sidecar grouping:** Sibling rows that share the same stem pattern and differ only by extension (for example `.cram` and `.cram.crai`, or `.grib2` and `.grib2.idx`) fold into a single `per suffix:` block with per-extension counts and sizes.
-- **Hostile-name escaping:** `render.go` escapes ANSI escapes, C0/C1 control codes, bidirectional overrides, and leading or trailing component spaces (`\u{20}`) while computing exact terminal widths via `golang.org/x/text/width`.
+- **Suffix grouping:** `tableGroups` in [output.go](../output.go) folds up to 4 compatible nonsingleton rows with distinct displays that share a stem pattern and differ only by extension (for example `.cram` and `.cram.crai`, or `.grib2` and `.grib2.idx`) into a single `per suffix:` block with per-extension counts and sizes.
+- **Hostile-name escaping:** `terminalPath` in [render.go](../render.go) escapes ANSI escapes, C0/C1 control codes, bidirectional overrides, and component-edge ASCII spaces (`\u{20}`), and estimates terminal display widths per rune via `golang.org/x/text/width`.
 
-## Memory bounds and limits
+## Algorithmic properties
+
+### Deterministic, mergeable sampling
+
+Pass 1 retains up to *k* eligible paths—where *k* is configurable in `[1, 65,536]` and defaults to `InferenceSampleK` (`65,536`)—using a **bottom-*k* sketch** keyed by the first 128 bits of SHA-256 of each raw path key ([sample.go](../sample.go), tied by key, size, and length). The uniform pool is maintained as a max-heap with the worst retained priority at the root.
+
+Uniform sampling alone can miss rare, byte-heavy layouts (such as a small set of multi-gigabyte checkpoints beside millions of tiny metadata files). To reduce that risk, `Sampler` maintains a separate sorted slice of the largest `min(32, k/2)` eligible files (`heavySlots = 32`), ordered by descending size, ascending second 64 bits of the retained hash, and then uniform order.
+
+When the eligible population exceeds *k* (`len(items) < eligible.Count`), `Sampler.training` takes the retained heavy files first, removes duplicates from the uniform sample, fills the remaining slots up to *k* from the uniform sample, and sorts the training sample by key. The training sample never exceeds *k* names.
+
+For disjoint shards of an inventory with unique keys, let `B_k(S)` retain the lowest-ranked *k* elements of `S`:
+
+```text
+B_k(A ∪ B) = B_k(B_k(A) ∪ B_k(B))
+```
+
+The same selection identity holds for the heavy-file ordering. Merging samplers with `Sampler.Merge` (at the smaller of the two limits) produces the same selection as sampling their union, independent of arrival order or shard boundaries, as long as every worker spells each key identically.
+
+### Exact recount and field evidence
+
+Pass 2 counts every entry against the frozen rules and derives field evidence from the entries each row owns:
+
+- **Observed capture equality (`checkEquality` in [estimate.go](../estimate.go)):** On a rule's first owned entry, pathshape records every pair of free captures (within or across segments) holding identical spellings. Any subsequent owned entry where a pair disagrees removes that pair. Merging nonempty lanes intersects surviving pairs. A displayed `{=A}` back-reference means the two captures had identical spellings on every entry that row owned. The display adds no constraint to the frozen rule. A folder rule can independently require a member's own name in its relative path.
+- **Exact conservation ([scanner.go](../scanner.go)):** In a successful exact recount of an additive inventory, `Matched.Count + Outside.Measure.Count == Total.Count` and `Matched.Size + Outside.Measure.Size == Total.Size` for known file bytes. `Outside` counts everything outside the selected display rows, including entries matched by rows omitted past `TemplateMaxRows`. For POSIX filesystems where caller-supplied totals reflect hard-linked files sharing an inode across rows, `SharedIdentities` flags the non-additive overlap.
+- **Recount fast paths ([count.go](../count.go), [discover.go](../discover.go)):** `dirCache` reuses directory matches while consecutive entries share a directory prefix (sorted inputs maximize locality without affecting correctness). `leafRun` reuses a filename's tokenization when only a qualifying final fixed-width decimal capture (`width >= 5`, `width != 8`, preceded by a delimiter, excluding calendar-sensitive spellings) changes between entries.
+- **Parallel recount ([count.go](../count.go), [scanner.go](../scanner.go), [output.go](../output.go)):** Workers can merge disjoint tallies in any order. Each frozen rule retains exact file counts and known byte totals. `UnknownCount` can preserve numeric gap counts that a bounded count drops.
+
+  `CountLane` tracks routes for the 4,096 lexicographically smallest matched immediate folders (`countedFolders`). Single-lane `Rules.Recount` tracks all of them. Missing routes can suppress branch hints and prevent a branch exchange, changing `Top`, `Matched`, and `Outside`.
+
+#### Integer range evidence and `range_status`
+
+Each field tracks exact distinct spellings up to `distinctCap` (`256`), retaining up to 5 top values while uncapped ([count.go](../count.go)). For fields with complete evidence and type `COUNTER`, `YEAR`, or `DATE_COMPACT`, pathshape computes `integer_span = max - min + 1` in arbitrary precision and tracks observed integers in a sparse bitmap of up to `rangeChunks` (`1,024`) chunks × `rangeChunkSize` (`4,096`) bits. If the circular numeric distance from the first observed value reaches `scopeNames + 4,096` or more than 1,024 distinct chunks are needed, pathshape drops the bitmap. The span can still prove a gap, as the table shows.
+
+| Condition | `range_status` | `missing_count` |
+| --- | --- | --- |
+| Unsupported field type or unusable endpoints | Omitted | Omitted |
+| `integer_span` exceeds matched observations (pigeonhole) | `"incomplete"` | Exact when recoverable from bitmap or distinct map, else omitted |
+| `integer_span <= observations`, bitmap abandoned | `"unchecked"` | Omitted |
+| Retained bitmap covers every integer in `integer_span` | `"complete"` | `0` |
+| Retained bitmap proves at least one gap | `"incomplete"` | Exact when recoverable, else omitted |
+
+`01` and `1` count as distinct spellings but the same integer, and `DATE_COMPACT` uses plain decimal arithmetic (for example, `20260131` to `20260201` has `integer_span = 71` and `missing_count = 69` in JSON; the table renderer suppresses misleading decimal gap prose for `DATE_COMPACT` and recognized 14-digit calendar timestamps in [output.go](../output.go)).
+
+### Finding repeated folders with missing or optional files
+
+Many directories repeat entire nested subtrees under arbitrary sibling names—for example, bioinformatics QC outputs rendered as `{A=name · 11 values}/bamQC/{=A}/{52 paths}` ([folders.go](../folders.go)). pathshape discovers these without requiring identical leaf sets:
+
+1. **Candidate selection and own-name masking:** Under each parent, pathshape considers siblings with at least 2 sampled files, keeping up to `folderSiblingLimit` (`512`) ranked by sampled file count then name. Inside each sibling's relative descendant paths, occurrences of the sibling's own name with no adjacent ASCII alphanumeric characters are replaced with an internal sentinel (`ownName`) so self-referential filenames collapse across sibling names. (Relative paths that already contain `\x01` produce no tail shape.)
+2. **Signature bucketing (`sigKey`, `clusters`):** Siblings with identical sampled file counts and identical relative shape-count maps share one signature bucket, avoiding redundant pairwise comparisons across identical trees. Near-identical siblings still undergo pairwise cluster extension.
+3. **Anti-chaining core intersection:** Each cluster maintains a shared *core* of relative shapes present in every member that covers at least half (and at least 2) of each member's sampled files, with at least 2 final core shapes. Adding a sibling shrinks and rechecks the core against all existing members so bridge-chaining cannot connect disjoint folders through an intermediate folder:
+
+   | Folder | Relative shapes | Shared with B | Shared by A, B, and C |
+   | --- | --- | --- | --- |
+   | A | `a`, `b`, `c`, `d` | `a`, `b` (50%) | *(none)* |
+   | B | `a`, `b`, `e`, `f` | — | *(none)* |
+   | C | `e`, `f`, `g`, `h` | `e`, `f` (50%) | *(none)* |
+
+   Single-linkage clustering would chain A–B–C through B; the shared-core requirement rejects `{A, B, C}`.
+4. **Leaf competition and admission:** Reject a cluster if the top 4 leaf groups by files explain at least half its shared files or, with complete positive byte totals, the top 4 by bytes explain at least half its shared bytes. Large groups keep their files. A smaller group with files elsewhere can be displaced if it has more files inside the cluster than outside.
+
+   Each member's core must cover at least half its claimable files and at least 2 files. The model must retain more than 4 tail shapes. Its repeat count must exceed the sum of the largest 15 repeat counts among replaced groups (or all of them if fewer).
+
+   Folder candidates compete with leaf rows for the top 15 positions by count, then bytes. At most 12 folder models (`folderModelLimit`) with distinct titles survive.
+5. **Pre-charged work budget:** Selected comparison stages (reading, seeding, extension, weighing, and fitting) charge `folderWorkLimit` (`2²²` = 4,194,304 work units) *before* executing, making the stopping point independent of Go map iteration order. Earlier subtrees can exhaust the shared budget before later subtrees are examined.
+6. **Leaf-only baseline fallback:** Discovery retries once within the shared work budget after excluding folder rules that overlap leaf rules in the sample. When a leaf-only `baseline` exists, recount evaluates it alongside the folder-inclusive rules. A runtime collision where both a folder rule and a retained leaf rule accept the same entry (`laneState.overlap`) selects the baseline. If the folder-inclusive answer abstains, pathshape selects the baseline only when it produces a non-abstaining answer. (This collision fallback is distinct from `folder_overlap`, which marks overlapping or capped scope-level folder figures.)
+
+### Ranking by files and bytes
+
+File counts and byte totals often diverge sharply in object stores and build trees. pathshape weighs both across selection:
+
+- **Discovery shortlist ([discover.go](../discover.go)):** When the leaf shortlist reaches `frozenRouteLimit` (`50`) distinct titles, pathshape keeps the top `38` count-then-bytes titles and fills the remaining slots from the byte-ranked list, skipping duplicate titles (before folder admission and leaf trimming).
+- **Display ranking ([output.go](../output.go)):** When more than `TemplateMaxRows` (`15`) groups exist, the first `12` (`countFirst = TemplateMaxRows - 3`) rank by file count then bytes, and the remaining tail ranks by `file_share + byte_share` (`preferShare`) when the scope has positive counts, positive bytes, and no unknown sizes (otherwise falling back to count-then-bytes).
+- **Branch exchange (`selectGroups` in [output.go](../output.go), [discover.go](../discover.go)):** When scope bytes are complete and positive, if an immediate child folder holding at least `5%` of scope bytes (`branchSlots = 20`) has zero byte coverage in the top 15 groups, a lower-ranked group covering that folder can replace the cheapest redundant kept group (by repeated-file share plus byte share)—provided the incoming group holds **strictly more total bytes**, total repeated files stay at or above `50%`, and no other `>= 5%` branch loses its sole byte coverage.
+
+### Coverage-based abstention
+
+pathshape defines repeated files as `matched_files - 1` for a leaf row and `matched_files - largest_member_files` for a repeated-folder row ([folders.go](../folders.go)). `abstains` in [scanner.go](../scanner.go) sets `Summary.Abstain = true` on an empty scope, or whenever:
+
+- repeated files are below `ceil(Total.Count / 2)` (`50%`), or
+- files carry bytes (`filesHoldBytes`, with neither scope nor covered total sizeless) and covered bytes are below `ceil(Total.Size / 4)` (`25%`).
+
+`UncoveredBranches` can report up to 5 immediate folders with unexplained file bytes reaching 5% of scope bytes, ranked by unexplained bytes ([discover.go](../discover.go)). Object listings with any unknown size get no hints. On a filesystem, each reported branch must have complete sizes. When the summary abstains, only a standalone family, if present, counts as displayed for this calculation.
+
+The default table can switch to folders even when `Summary.Abstain` is false if the groups that fit its display policy cover too few files or bytes ([output.go](../output.go)).
+
+## Complexity and memory bounds
+
+Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `H` the heavy-list capacity (`<= 32`), `C` the number of distinct immediate child folders, `S` candidate siblings per parent (`<= 512`), `T` distinct relative shapes per sibling, and `R` candidate rule paths (including alternatives and optional baseline).
+
+| Operation | Cost or bound |
+| --- | --- |
+| Sampling | Worst-case `O(N(log K + H))` selection work, plus key hashing and input parsing |
+| Training sample ordering | `O(K log K)` comparisons |
+| Folder signature canonicalization | `O(S · T log T)` comparisons under bounded path lengths |
+| General folder clustering | Data-dependent comparisons, bounded for charged stages by `folderWorkLimit` |
+| Recount | Up to `O(N · R)` rule-path checks, plus path parsing and field updates |
+| Scope aggregation | `O(C)` child records and `O(C log C)` final child sorting |
 
 | Bound | Value | Purpose |
 | --- | --- | --- |
-| Sample size (`InferenceSampleK`) | `65,536` | Maximum sampled paths used for discovery (+ up to 32 largest files in `heavySlots`). |
-| Path depth limit | `32` | Maximum path components inspected during inference. |
+| Sample size (`InferenceSampleK`) | `65,536` | Default maximum training sample size (including up to `min(32, k/2)` largest files in `heavySlots`). |
+| Path depth limit (`templateDepthLimit`) | `32` | Maximum path components inspected during inference. |
 | Key length limit (`TemplateKeyBytes`) | `1,024` | Maximum byte length of an eligible path key. |
-| Fields per rule | `16` | Maximum capture fields per rule. |
-| Frozen routes | `50` | Maximum frozen rules admitted to Pass 2 recount. |
+| Fields per rule (`templateMaxFields`) | `16` | Maximum capture fields per rule. |
+| Frozen routes (`frozenRouteLimit`) | `50` | Maximum frozen rows admitted to Pass 2 recount (a row may carry alternative paths, and an optional baseline carries its own row set). |
 | Displayed pattern groups (`TemplateMaxRows`) | `15` | Maximum displayed pattern groups in `Summary.Top` (overflow moves to `Outside`). |
-| Row examples | `3` | Maximum example paths kept per row. |
-| Outside examples | `8` | Maximum example paths kept in `Outside.Sample`. |
-| Descriptor sidebar cap | `32` | Maximum descriptor filenames tracked. |
-| Numeric range bitmap | `1,024` chunks × `4,096` bits | Tracks exact integer continuity and `missing_count` up to 4,194,304 values (~560 KB per numeric field max); falls back to `unchecked` beyond the bound. |
+| Row examples (`templateExamples`) | `3` | Maximum example paths kept per row. |
+| Outside examples (`looseSampleSize`) | `8` | Maximum example paths kept in `Outside.Sample`. |
+| Descriptor sidebar cap (`descriptorCap`) | `32` | Maximum descriptor names retained during counting (at most 8 published in `DescriptorFiles`). |
+| Folder sibling cap (`folderSiblingLimit`) | `512` | Maximum candidate sibling folders examined per parent during folder discovery. |
+| Folder model cap (`folderModelLimit`) | `12` | Maximum repeated-folder rules admitted to recount. |
+| Folder work budget (`folderWorkLimit`) | `4,194,304` (`2²²`) | Deterministic pre-charged comparison budget for folder clustering. |
+| Numeric range bitmap | `1,024` chunks × `4,096` bits | Tracks exact integer continuity up to 1,024 allocated chunks (~560 KB max per numeric field per active tally; up to ~450 MB worst case for 50 rows × 16 numeric fields in one count). |
 
 ## Known limits
 
-- Discovery samples up to `InferenceSampleK` paths; a tiny minority layout present only outside the sample will be accounted for in `Outside`, not as a separate row.
-- Keys longer than `TemplateKeyBytes` (1,024 bytes) or deeper than 32 components are excluded from pattern discovery and counted in `Outside` (still included in `Total`).
-- pathshape inspects path names and sizes only; it never reads file contents or hashes files.
+- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing `{`, `}`, or NUL, keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
+- **Unseen layouts:** Discovery samples up to *k* paths. A layout absent from the sample receives no dedicated rule; its entries still participate in recount and may match a broader rule or contribute to `Outside`.
+- **Sampling-threshold discontinuity:** Exceeding *k* eligible entries sets `sample_limit`, raising the small-category threshold from more than 2 repeated names to more than `templateFanoutK` (`16`) and disabling open-enum matching ([discover.go](../discover.go)). Adding eligible entries past *k* can therefore change which small categorical families qualify.
+- **Frozen repeated-folder allowlists:** Repeated-folder rules store explicit `Names` and `Tails` allowlists from the sample ([folders.go](../folders.go)). An unseen sibling folder cannot join a frozen folder rule during recount even if its subtree is identical (its files may still match ordinary leaf rules).
+- **Scope-folder and parallel memory:** Discovery, per-row field evidence, and retained examples have fixed caps, but `ScopeTally` stores one record per distinct immediate folder (`O(C)`), single-lane recount tracks matched immediate folders uncapped, and parallel recount allocates separate row tallies per active worker (plus a leaf-only baseline when present).
+- **Metadata only:** pathshape inspects path names and optional sizes only; it leaves the contents of the listed files untouched.
+
+### What a summary can and cannot detect
+
+Field statistics are **marginal per-field summaries**, not full Cartesian expansions of multi-dimensional grids. Consider a checkpoint layout with 271 irregular steps × 64 ranks (`0..63`) × 16 shards (`0..15`), totaling 277,504 files:
+
+- **Remove `rank 37` everywhere:** The `rank` field reports `range_status: "incomplete"` and `missing_count: 1` within `0..63`.
+- **Remove one file:** The `rank` and `shard` ranges remain `"complete"`. If you expect one file per combination, the row's `measure.file_count` (`277,503`) cannot fill a whole number of `64 × 16` grids, but the summary cannot identify which combination is missing.
+- **Remove one irregular interior step:** `measure.file_count` drops by `1,024`, and the step field's `missing_count` may increase even past `distinct_more_than: 256` (while the bitmap remains active). Without an external step schedule, the summary cannot tell whether that step was expected—and removing an endpoint step shrinks the observed range without creating an internal gap.
+
+For comparisons with log parsers, string profilers, and disk-usage tools, see [Prior art and related work](prior-art.md).

@@ -3,7 +3,7 @@
 
 # pathshape
 
-**Summarize large path listings into a few layout patterns, with exact file counts and bytes.**
+**Summarize large path listings into a few layout patterns, with exact file counts and known byte totals.**
 
 Give pathshape a directory tree, a newline-delimited list of paths, or an object-store listing. It learns the repeating naming layouts from a bounded sample, freezes them as explicit rules, and recounts every path against those rules. Every file is counted in at most one row, and anything outside the selected patterns is accounted for explicitly.
 
@@ -30,14 +30,14 @@ stdin  6,659 files · 49.3 TiB · inventory of 2026-12-20 13:56 UTC
   {#} a number · {*} a name · --fields shows ranges and counts
 ```
 
-When a directory has no dominant repeating layout, pathshape abstains instead of inventing loose wildcards and shows the largest folders to explore next.
+When a directory has no dominant repeating layout, pathshape abstains instead of inventing loose wildcards and surfaces folders to explore next.
 
 ## Design guarantees
 
-- **Discovery is sampled. Recount is exact.** Pass 1 samples up to 65,536 eligible names (`InferenceSampleK`), combining deterministic priority sampling with the largest files, to learn a small set of frozen `Rules`. Pass 2 counts every file against those rules in deterministic `claimOrder` so each file belongs to at most one row.
-- **Bounded memory.** Sampling, discovery, field-range bitmaps, and example retention all have hard upper bounds independent of total input size.
-- **Deterministic and parallelizable.** `Sampler.Merge`, `CountLane` + `Count.Fold`, and `ScopeTally.Merge` produce the exact same `Summary` regardless of how input is sharded across workers.
-- **Read-only and safe on untrusted names.** The CLI never reads file contents and never follows symbolic links. Terminal output escapes control characters and edge whitespace.
+- **Discovery is sampled. Default recount is exact.** Pass 1 samples up to 65,536 eligible names (`InferenceSampleK`), reserving up to 32 slots for the largest files, to learn frozen `Rules`. Pass 2 counts every entry against those rules so each entry belongs to at most one selected row. (`--estimate` skips Pass 2, recounting complete samples exactly and estimating shares otherwise.)
+- **Bounded discovery and field state.** Sampling, rule learning, per-row field bitmaps, and example retention have hard upper bounds independent of total input size. See [Architecture](docs/architecture.md#complexity-and-memory-bounds) for scope-folder and worker scaling.
+- **Mergeable and parallelizable.** For disjoint shards of unique keys, `Sampler.Merge`, `CountLane` + `Count.Fold`, and `ScopeTally.Merge` combine in any order with exact per-rule file counts and known byte totals. See [Parallel recount](docs/architecture.md#exact-recount-and-field-evidence) for route-cap details.
+- **Read-only and safe on untrusted names.** Directory scans read regular-file names and sizes, skip symbolic links, and never read file contents. Terminal output escapes control characters and component-edge ASCII spaces.
 - **Minimal dependencies.** The CLI uses the Go standard library plus this module; the library depends only on `golang.org/x/text` for Unicode terminal display widths.
 
 ## Install
@@ -59,7 +59,7 @@ go get github.com/varveio/pathshape
 ## CLI quickstart
 
 ```bash
-# Summarize a local directory (does not follow symlinks or read file contents)
+# Summarize a local directory (skips symbolic links and never reads file contents)
 pathshape /path/to/data
 
 # Pipe from find (null-delimited for arbitrary filenames)
@@ -68,7 +68,7 @@ find /path/to/data -type f -print0 | pathshape -0
 # Pipe from AWS CLI (auto-detects aws s3 ls --recursive output)
 aws s3 ls s3://1000genomes/1000G_2504_high_coverage/ --no-sign-request --recursive | pathshape
 
-# Save learned rules once, then recount streams in a single pass across 4 workers
+# Save learned rules once, then recount streams in a single pass (workers capped at 2×GOMAXPROCS)
 pathshape --emit-rules rules.json listing.tsv
 pathshape --rules rules.json --workers 4 < listing.tsv
 
@@ -127,12 +127,19 @@ For large or sharded inventories, separate sampling, rule learning, and parallel
 
 See [Go library guide](docs/library.md) and the runnable examples in [example_test.go](example_test.go).
 
+## Related work
+
+`du` shows how much space each directory uses. pathshape finds naming patterns and repeated folder layouts, then counts the files and known bytes each pattern covers.
+
+The approach draws on log template mining, string profiling, and sequence detection. See [Prior art and related work](docs/prior-art.md) for comparisons and [Architecture](docs/architecture.md#algorithmic-properties) for the algorithm and its limits.
+
 ## Documentation
 
 - [Documentation index](docs/README.md)
 - [CLI reference](docs/cli.md) — input formats, stdin spill vs. single-pass modes, flags, exit codes
 - [Go library guide](docs/library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`
-- [Architecture](docs/architecture.md) — the 4-layer engine, sibling corroboration gates, bounded memory, and limits
+- [Architecture](docs/architecture.md) — the 4-layer engine, algorithmic properties, sibling corroboration gates, memory costs, and limits
+- [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
 - [Rules JSON format](docs/rules-format.md) — `RulesFormat` 3 schema and validation rules
 - [Testing and benchmarks](docs/testing.md) — unit tests, exhaustive oracle, fuzzers, cliff & RSS sweep
 
