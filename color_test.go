@@ -95,6 +95,9 @@ func TestStylePatternHostileEscapesAlreadySanitized(t *testing.T) {
 	if !strings.Contains(out, `\u{1B}[31m`) {
 		t.Fatalf("expected sanitized escape sequence in output:\n%q", out)
 	}
+	if strings.Contains(out, ansiCyan+`{1B}`+ansiReset) {
+		t.Fatalf("control-char escape \\u{1B} should not be styled as a variable:\n%q", out)
+	}
 }
 
 func TestStylePatternTruncatedBraceClosesReset(t *testing.T) {

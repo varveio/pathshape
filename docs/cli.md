@@ -6,11 +6,11 @@ The `pathshape` command reads a local directory or a listing of paths and prints
 pathshape [flags] [PATH]
 ```
 
-With no `PATH` (or `PATH` `-`), `pathshape` reads a listing from standard input (printing a short stderr hint when no `PATH` is given on an interactive terminal). When `PATH` is a local directory, `pathshape` refuses a direct symbolic link argument (including a trailing-slash directory symlink such as `linkdir/`), skips symlink entries encountered during the walk, never reads inventoried file contents, and skips unreadable subdirectories with a capped warning to stderr instead of aborting the walk. Supported process-substitution pipes (such as `<(cmd)`) are accepted as input paths.
+Flags may appear before or after `PATH` (use `--` to terminate flags). With no `PATH` (or `PATH` `-`), `pathshape` reads a listing from standard input (printing a short stderr hint when no `PATH` is given on an interactive terminal). When `PATH` is a local directory, `pathshape` refuses a direct symbolic link argument (including a trailing-slash directory symlink such as `linkdir/`), skips symlink entries encountered during the walk, never reads inventoried file contents, prunes unrelated subtrees when `--prefix` is set, and skips unreadable subdirectories with a capped warning to stderr instead of aborting the walk. Supported process-substitution pipes (such as `<(cmd)`) are accepted as input paths.
 
 ## Input formats
 
-When reading from a file or standard input, `--input` selects the line parser (default `auto`):
+When reading from a file or standard input, gzip-compressed listings (`.gz` files or gzipped stdin streams) are decompressed transparently, and `--input` selects the line parser (default `auto`):
 
 | Value | Line format | Example |
 | --- | --- | --- |

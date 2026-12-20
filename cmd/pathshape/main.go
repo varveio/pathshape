@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -234,6 +235,38 @@ Docs: %s
 `, homeURL)
 }
 
+// reorderFlags moves flag arguments ahead of positional arguments so users can
+// pass flags after PATH (e.g. "pathshape ./dataset --json"), while preserving
+// "--" as the end-of-flags terminator and "-" as the stdin positional target.
+func reorderFlags(args []string, fs *flag.FlagSet) []string {
+	flags := make([]string, 0, len(args))
+	pos := make([]string, 0, 2)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			flags = append(flags, arg)
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+			if f := fs.Lookup(name); f != nil {
+				bf, isBool := f.Value.(interface{ IsBoolFlag() bool })
+				if (!isBool || !bf.IsBoolFlag()) && i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+			}
+			continue
+		}
+		pos = append(pos, arg)
+	}
+	return append(flags, pos...)
+}
+
 func parseFlags(args []string) (cliConfig, error) {
 	var cfg cliConfig
 	fs := flag.NewFlagSet("pathshape", flag.ContinueOnError)
@@ -260,7 +293,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.Int64Var(&cfg.bufferSize, "buffer", 16<<20, "in-memory stdin buffer in bytes before spilling to a temp file")
 	fs.BoolVar(&cfg.showVer, "version", false, "print version and algorithm details")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(args, fs)); err != nil {
 		return cfg, err
 	}
 	selectSet := false
@@ -355,7 +388,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	selecting := cfg.selectGroup > 0 || cfg.selectOutside
 	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
 	singlePass := (loadedRules != nil || cfg.estimate || rulesOnlyStdout) && !selecting
-	src, label, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
+	src, label, isDir, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
 	if err != nil {
 		return err
 	}
@@ -525,6 +558,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		target := cfg.target
 		basePrefix := cfg.prefix
 		opts.FolderCommand = func(folder string) string {
+			if isDir {
+				nextDir := filepath.Join(target, filepath.FromSlash(basePrefix), folder)
+				return fmt.Sprintf("pathshape %s", shellQuoteArg(nextDir))
+			}
 			nextPrefix := basePrefix + folder + "/"
 			return fmt.Sprintf("pathshape --prefix %s %s", shellQuoteArg(nextPrefix), shellQuoteArg(target))
 		}
@@ -707,7 +744,7 @@ func isProcessSubstitutionPipe(target string) bool {
 	return st.Mode()&os.ModeNamedPipe != 0
 }
 
-func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool) (pathshape.Scan, string, func(), error) {
+func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool) (pathshape.Scan, string, bool, func(), error) {
 	noop := func() {}
 	if cfg.target != "" && cfg.target != "-" {
 		lstatTarget := cfg.target
@@ -716,30 +753,30 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 		}
 		info, err := os.Lstat(lstatTarget)
 		if err != nil {
-			return nil, "", noop, err
+			return nil, "", false, noop, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			if !isProcessSubstitutionPipe(lstatTarget) {
-				return nil, "", noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
+				return nil, "", false, noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
 			}
 			f, err := os.Open(cfg.target)
 			if err != nil {
-				return nil, "", noop, err
+				return nil, "", false, noop, err
 			}
 			scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
 			if err != nil {
 				_ = f.Close()
-				return nil, "", noop, err
+				return nil, "", false, noop, err
 			}
-			return scan, cfg.target, func() { spillCleanup(); _ = f.Close() }, nil
+			return scan, cfg.target, false, func() { spillCleanup(); _ = f.Close() }, nil
 		}
 		if info.IsDir() {
 			scan := walkLocalDir(ctx, lstatTarget, cfg.prefix, stderr)
-			return scan, filepath.Clean(lstatTarget), noop, nil
+			return scan, filepath.Clean(lstatTarget), true, noop, nil
 		}
 		f, err := os.Open(cfg.target)
 		if err != nil {
-			return nil, "", noop, err
+			return nil, "", false, noop, err
 		}
 		if info.Mode().IsRegular() {
 			scan := func(yield func(string, int64) error) error {
@@ -748,21 +785,22 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 				}
 				return parseListing(ctxReader{ctx: ctx, r: f}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
 			}
-			return scan, cfg.target, func() { _ = f.Close() }, nil
+			return scan, cfg.target, false, func() { _ = f.Close() }, nil
 		}
 		// Non-regular file (e.g. FIFO / process substitution): stream via spill buffer.
 		scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
 		if err != nil {
 			_ = f.Close()
-			return nil, "", noop, err
+			return nil, "", false, noop, err
 		}
-		return scan, cfg.target, func() { spillCleanup(); _ = f.Close() }, nil
+		return scan, cfg.target, false, func() { spillCleanup(); _ = f.Close() }, nil
 	}
 
 	if cfg.target == "" && isTerminal(stdin) {
 		fmt.Fprintln(stderr, "pathshape: reading paths from stdin (Ctrl-D to finish, Ctrl-C to cancel, or pass a path; see --help)")
 	}
-	return openStreamSource(ctx, cfg, stdin, singlePass)
+	scan, label, cleanup, err := openStreamSource(ctx, cfg, stdin, singlePass)
+	return scan, label, false, cleanup, err
 }
 
 func isTerminal(r io.Reader) bool {
@@ -1001,7 +1039,18 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pa
 				warnSkip(p, err)
 				return nil
 			}
-			if d.IsDir() || !d.Type().IsRegular() {
+			if d.IsDir() {
+				if prefix != "" && p != root {
+					if rel, relErr := filepath.Rel(root, p); relErr == nil {
+						dirKey := filepath.ToSlash(rel) + "/"
+						if !strings.HasPrefix(prefix, dirKey) && !strings.HasPrefix(dirKey, prefix) {
+							return fs.SkipDir
+						}
+					}
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
 				return nil
 			}
 			rel, err := filepath.Rel(root, p)
@@ -1027,6 +1076,17 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pa
 }
 
 func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yield func(string, int64) error) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	if hdr, err := br.Peek(2); err == nil && hdr[0] == 0x1f && hdr[1] == 0x8b {
+		gz, err := gzip.NewReader(br)
+		if err != nil {
+			return fmt.Errorf("open gzip stream: %w", err)
+		}
+		defer gz.Close()
+		r = gz
+	} else {
+		r = br
+	}
 	if nullDelim {
 		return parseNullDelimited(r, prefix, yield)
 	}

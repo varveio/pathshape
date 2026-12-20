@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -704,5 +705,114 @@ func TestCLIColorSuppression(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	if stdoutColor(os.Stdout, false) {
 		t.Fatal("stdoutColor returned true when TERM=dumb")
+	}
+}
+
+func TestCLIErgonomicsFlagsGzipAndDirDrillDown(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Flags after PATH (both boolean and value flags, plus "-" stdin).
+	var plain strings.Builder
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&plain, "%d\tsub/part-%04d.parquet\n", 100*i, i)
+	}
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "listing.tsv")
+	if err := os.WriteFile(listFile, []byte(plain.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var beforeOut, afterOut, stdinAfterOut, errBuf bytes.Buffer
+	if code := run(ctx, []string{"--prefix", "sub", "--json", listFile}, nil, &beforeOut, &errBuf); code != exitOK {
+		t.Fatalf("flags before PATH exit=%d stderr=%s", code, errBuf.String())
+	}
+	if code := run(ctx, []string{listFile, "--prefix", "sub", "--json"}, nil, &afterOut, &errBuf); code != exitOK {
+		t.Fatalf("flags after PATH exit=%d stderr=%s", code, errBuf.String())
+	}
+	if beforeOut.String() != afterOut.String() {
+		t.Fatalf("flags-after-PATH mismatch:\nbefore:\n%s\nafter:\n%s", beforeOut.String(), afterOut.String())
+	}
+	if code := run(ctx, []string{"-", "--prefix", "sub", "--json"}, strings.NewReader(plain.String()), &stdinAfterOut, &errBuf); code != exitOK {
+		t.Fatalf("stdin - before flags exit=%d stderr=%s", code, errBuf.String())
+	}
+	if beforeOut.String() != stdinAfterOut.String() {
+		t.Fatalf("stdin '-' before flags mismatch")
+	}
+
+	// 2. Transparent gzip decompression for both regular .gz files and gzipped stdin.
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	if _, err := gzw.Write([]byte(plain.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzFile := filepath.Join(dir, "listing.tsv.gz")
+	if err := os.WriteFile(gzFile, gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gzFileOut, gzStdinOut bytes.Buffer
+	if code := run(ctx, []string{gzFile, "--prefix", "sub", "--json"}, nil, &gzFileOut, &errBuf); code != exitOK {
+		t.Fatalf("gzip file exit=%d stderr=%s", code, errBuf.String())
+	}
+	if gzFileOut.String() != beforeOut.String() {
+		t.Fatalf("gzip file JSON differs from plain file:\ngot:\n%s\nwant:\n%s", gzFileOut.String(), beforeOut.String())
+	}
+	if code := run(ctx, []string{"--prefix", "sub", "--json"}, bytes.NewReader(gzBuf.Bytes()), &gzStdinOut, &errBuf); code != exitOK {
+		t.Fatalf("gzip stdin exit=%d stderr=%s", code, errBuf.String())
+	}
+	if gzStdinOut.String() != beforeOut.String() {
+		t.Fatalf("gzip stdin JSON differs from plain file:\ngot:\n%s\nwant:\n%s", gzStdinOut.String(), beforeOut.String())
+	}
+
+	// 3. Local directory Next: drill-down suggests the direct subfolder path,
+	//    and --prefix prunes unrelated sibling directories via fs.SkipDir.
+	tree := filepath.Join(dir, "tree")
+	for _, rel := range []string{
+		"scans/run-01.dat", "scans/run-02.dat", "scans/run-03.dat", "scans/run-04.dat",
+		"misc/readme.md", "misc/notes.txt", "misc/todo.txt", "misc/changelog.md",
+		"misc/alpha.cfg", "misc/bravo.ini", "misc/charlie.toml", "misc/delta.yaml",
+		"misc/echo.json", "misc/foxtrot.xml",
+	} {
+		full := filepath.Join(tree, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var treeOut bytes.Buffer
+	errBuf.Reset()
+	if code := run(ctx, []string{tree}, nil, &treeOut, &errBuf); code != exitOK {
+		t.Fatalf("tree exit=%d stderr=%s", code, errBuf.String())
+	}
+	wantNext := "Next: pathshape " + shellQuoteArg(filepath.Join(tree, "scans"))
+	if !strings.Contains(treeOut.String(), wantNext) {
+		t.Fatalf("expected direct directory Next: %q, got:\n%s", wantNext, treeOut.String())
+	}
+
+	// Unreadable sibling directory must be pruned (not warned) when --prefix targets scans/.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		locked := filepath.Join(tree, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "secret.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(locked, 0o755)
+
+		var prefixOut, prefixErr bytes.Buffer
+		if code := run(ctx, []string{tree, "--prefix", "scans", "--json"}, nil, &prefixOut, &prefixErr); code != exitOK {
+			t.Fatalf("pruned --prefix exit=%d stderr=%s", code, prefixErr.String())
+		}
+		if prefixErr.Len() != 0 {
+			t.Fatalf("expected no warning for pruned sibling dir, got stderr:\n%s", prefixErr.String())
+		}
 	}
 }

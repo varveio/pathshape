@@ -64,6 +64,16 @@ func stylePattern(title string) string {
 			b.WriteString(rest)
 			break
 		}
+		if open >= 2 && rest[open-2:open] == `\u` {
+			closeIdx := strings.IndexByte(rest[open:], '}')
+			if closeIdx < 0 {
+				b.WriteString(rest)
+				break
+			}
+			b.WriteString(rest[:open+closeIdx+1])
+			rest = rest[open+closeIdx+1:]
+			continue
+		}
 		b.WriteString(rest[:open])
 		rest = rest[open:]
 
