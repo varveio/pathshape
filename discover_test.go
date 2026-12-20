@@ -1698,6 +1698,31 @@ func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
 			t.Fatalf("compound single-digit dirs: abstain=%v rows=%v", compSum.Abstain, rowTitles(compSum))
 		}
 		verifyOracle(t, compound)
+
+		// Mid-word (prmax1day..prmax30day) and leading (4ppm, 16ppm) single-digit
+		// folder counters also merge when corroborated by multi-digit siblings.
+		var midLead []Example
+		for _, d := range []int{1, 5, 10, 20, 30} {
+			for i := 1; i <= 3; i++ {
+				midLead = append(midLead, Example{Key: fmt.Sprintf("prmax%dday/tile_%02d.nc", d, i), Size: 100})
+			}
+		}
+		for _, ppm := range []int{4, 16} {
+			for i := 1; i <= 3; i++ {
+				midLead = append(midLead, Example{Key: fmt.Sprintf("%dppm/sample_%02d.dat", ppm, i), Size: 100})
+			}
+		}
+		mlSum, err := Compute(ctx, fromRows(midLead))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotML := rowTitles(mlSum)
+		for _, want := range []string{"15 prmax{1,5,10,20,30}day/tile_{01,02,03}.nc", "6 {4,16}ppm/sample_{01,02,03}.dat"} {
+			if !slices.Contains(gotML, want) {
+				t.Fatalf("mid-word/leading single-digit dirs missing %q: %v", want, gotML)
+			}
+		}
+		verifyOracle(t, midLead)
 	})
 }
 

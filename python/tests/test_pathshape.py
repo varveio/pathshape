@@ -122,6 +122,21 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             self.assertEqual(summary["descriptive_totals"]["file_count"], 5)
             self.assertEqual(summary["descriptive_totals"]["size_bytes"], 25)
 
+    def test_summarize_dir_leading_dash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            weird = Path(tmp) / "-weird"
+            weird.mkdir()
+            for i in range(1, 5):
+                (weird / f"part-{i:02d}.csv").write_bytes(b"abc")
+            prev = os.getcwd()
+            try:
+                os.chdir(tmp)
+                summary = pathshape.summarize_dir("-weird")
+            finally:
+                os.chdir(prev)
+            self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
+            self.assertEqual(summary["descriptive_totals"]["size_bytes"], 12)
+
     def test_build_wheel_and_run_bundled_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "packages" / "linux_amd64"

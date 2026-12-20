@@ -734,7 +734,7 @@ func embeddedCounters(s string, i, j int, dir, asciiOnly, dirOneDigit bool, emit
 			h = k
 			continue
 		}
-		if dir && (!dirOneDigit || k != j || h == i) {
+		if dir && !dirOneDigit {
 			h = k
 			continue
 		}
@@ -744,8 +744,8 @@ func embeddedCounters(s string, i, j int, dir, asciiOnly, dirOneDigit bool, emit
 		}
 		if single {
 			// One digit in a word (M1, R8, IW2, res1km, or with dirOneDigit
-			// day1, chr1): a counter that discovery pins until siblings vary
-			// it (files) or show wider multi-digit siblings (day10..day30).
+			// day1, chr1, 4ppm, prmax1day): a counter that discovery pins until
+			// siblings vary it (files) or show wider multi-digit siblings.
 			emit(h, k, oneDigit)
 		}
 		h = k

@@ -736,7 +736,7 @@ func (p *page) folderTable(s Summary, options TableOptions) []folder {
 		heading := "FOLDER"
 		switch {
 		case s.FoldersCapped && options.All:
-			heading = fmt.Sprintf("FOLDER (%d of more than %d)", folderCap, folderCap)
+			heading = fmt.Sprintf("FOLDER (%d of more than %d)", len(shown), folderCap)
 		case s.FoldersCapped:
 			heading = "FOLDER (each holds 5% of the bytes or more)"
 		}
@@ -785,8 +785,18 @@ func (s Summary) folderList(full bool) []folder {
 			list = append(list, folder{name: b.Name, measure: b.Total, layout: s.FolderLayouts[b.Name]})
 		}
 	} else {
+		seen := make(map[string]bool, len(s.Folders))
 		for _, f := range s.Folders {
+			seen[f.Name] = true
 			list = append(list, folder{name: f.Name, measure: f.Measure, layout: s.FolderLayouts[f.Name]})
+		}
+		if s.FoldersCapped {
+			for _, b := range s.UncoveredBranches {
+				if !seen[b.Name] {
+					seen[b.Name] = true
+					list = append(list, folder{name: b.Name, measure: b.Total, layout: s.FolderLayouts[b.Name]})
+				}
+			}
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {

@@ -2249,3 +2249,22 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 		}
 	})
 }
+
+func TestFullFoldersViewIncludesNotableBranchBeyondCap(t *testing.T) {
+	var keys []Example
+	for i := range 42 {
+		keys = append(keys, Example{Key: fmt.Sprintf("a%02d/readme.txt", i), Size: 100})
+	}
+	keys = append(keys, Example{Key: "zzzz/huge.bin", Size: 100 * 1024 * 1024})
+	s, lines := writeReport(t, keys, TableOptions{All: true, View: ViewFolders})
+	if !s.FoldersCapped {
+		t.Fatalf("expected FoldersCapped=true")
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "zzzz/") {
+		t.Fatalf("--folders --all omitted notable branch zzzz/:\n%s", joined)
+	}
+	if !strings.Contains(joined, "FOLDER (33 of more than 32)") {
+		t.Fatalf("expected heading with 33 folders, got:\n%s", joined)
+	}
+}

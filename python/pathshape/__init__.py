@@ -146,7 +146,7 @@ def summarize_dir(
 ) -> dict[str, Any]:
     """Summarize regular files under a local directory (without following symlinks)."""
     args = _common_args(prefix=prefix, estimate=False, workers=workers, rules=rules)
-    args.append(os.fspath(path))
+    args.extend(["--", os.fspath(path)])
     return _run_json(args, None)
 
 

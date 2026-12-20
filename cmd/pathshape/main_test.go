@@ -816,3 +816,147 @@ func TestCLIErgonomicsFlagsGzipAndDirDrillDown(t *testing.T) {
 		}
 	}
 }
+
+func TestCLISnapshotDiagnosticsAndFingerprint(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. passFingerprint.add is order-independent and zero-allocation.
+	var fp1, fp2 passFingerprint
+	entries := []struct {
+		k string
+		n int64
+	}{
+		{"a/part-0001.parquet", 1024},
+		{"b/part-0002.parquet", 2048},
+		{"c/part-0003.parquet", -1},
+	}
+	for _, e := range entries {
+		fp1.add(e.k, e.n)
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		fp2.add(entries[i].k, entries[i].n)
+	}
+	if fp1 != fp2 {
+		t.Fatalf("passFingerprint not order-independent: %+v vs %+v", fp1, fp2)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		var f passFingerprint
+		f.add("warehouse/day=2026-01-01/part-00001.parquet", 123456)
+	}); allocs != 0 {
+		t.Fatalf("passFingerprint.add allocated %.1f times, want 0", allocs)
+	}
+
+	// 2. Single-walk buffered directory snapshot replays cleanly even when spilled (--buffer 0)
+	//    and even if a file is modified concurrently right after Pass 1.
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "live")
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(tree, "runs", fmt.Sprintf("part-%02d.dat", i))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notes scanNotes
+	scan, cleanup := openDirSource(ctx, tree, "", 0, false, io.Discard, &notes)
+	defer cleanup()
+	pass1Count := 0
+	if err := scan(func(key string, size int64) error {
+		pass1Count++
+		return nil
+	}); err != nil {
+		t.Fatalf("dir snapshot pass 1: %v", err)
+	}
+	// Mutate the live directory before Pass 2; Pass 2 must still see Pass 1's snapshot.
+	if err := os.WriteFile(filepath.Join(tree, "runs", "part-01.dat"), []byte("modified-and-longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "runs", "part-99.dat"), []byte("brand-new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pass2Count := 0
+	if err := scan(func(key string, size int64) error {
+		pass2Count++
+		if size != 5 {
+			t.Fatalf("pass 2 saw mutated size %d for %s, want 5", size, key)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("dir snapshot pass 2: %v", err)
+	}
+	if pass1Count != 10 || pass2Count != 10 {
+		t.Fatalf("snapshot counts pass1=%d pass2=%d, want 10/10", pass1Count, pass2Count)
+	}
+
+	// 3. aws s3 ls --human-readable is rejected explicitly instead of misparsed as paths.
+	humanS3 := "2026-03-01 12:00:00   12.3 KiB logs/app-0001.log\n2026-03-01 12:00:01    0 Bytes logs/app-0002.log\n"
+	var out, errBuf bytes.Buffer
+	if code := run(ctx, nil, strings.NewReader(humanS3), &out, &errBuf); code != exitError {
+		t.Fatalf("s3 --human-readable exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "--human-readable") {
+		t.Fatalf("expected --human-readable error, got: %s", errBuf.String())
+	}
+
+	// 4. Stale --rules replay (>50% Outside) emits a stderr note without affecting stdout JSON.
+	rulesFile := filepath.Join(dir, "rules.json")
+	var day1, day2 strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&day1, "100\tday1/part-%04d.parquet\n", i)
+		fmt.Fprintf(&day2, "100\tday2/part-%04d.parquet\n", i)
+	}
+	day1File := filepath.Join(dir, "day1.tsv")
+	day2File := filepath.Join(dir, "day2.tsv")
+	if err := os.WriteFile(day1File, []byte(day1.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(day2File, []byte(day2.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, []string{"--emit-rules", rulesFile, day1File}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("emit-rules exit=%d stderr=%s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, []string{"--rules", rulesFile, "--json", day2File}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("stale --rules exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "saved rules left 100% of files outside patterns") {
+		t.Fatalf("expected stale-rules stderr note, got: %q", errBuf.String())
+	}
+
+	// 5. --prefix matching 0 of N entries emits a stderr note.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, []string{"--prefix", "missing", day1File}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("missing prefix exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), `note: --prefix "missing/" matched no entries`) {
+		t.Fatalf("expected empty-prefix stderr note, got: %q", errBuf.String())
+	}
+
+	// 6. -0 on a newline-delimited stream emits a stderr note.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, []string{"-0"}, strings.NewReader("a/1.txt\na/2.txt\na/3.txt\n"), &out, &errBuf); code != exitOK {
+		t.Fatalf("-0 newline exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "--null read 1 entry containing newlines") {
+		t.Fatalf("expected -0 newline stderr note, got: %q", errBuf.String())
+	}
+
+	// 7. No duplicated "pathshape: pathshape:" error prefix on library errors.
+	overflow := fmt.Sprintf("%d\ta/1.bin\n%d\ta/2.bin\n", int64(1)<<62, int64(1)<<62)
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, nil, strings.NewReader(overflow), &out, &errBuf); code != exitError {
+		t.Fatalf("size overflow exit=%d, want %d", code, exitError)
+	}
+	if strings.Contains(errBuf.String(), "pathshape: pathshape:") {
+		t.Fatalf("duplicate pathshape: prefix in error: %q", errBuf.String())
+	}
+}

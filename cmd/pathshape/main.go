@@ -15,9 +15,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"io/fs"
+	"math/bits"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -105,7 +105,7 @@ func resolvedVersion() (ver, rev, built string) {
 		}
 	}
 	if ver == "" {
-		ver = "0.1.0-dev"
+		ver = "0.1.2-dev"
 	}
 	if rev == "" {
 		rev = "unknown"
@@ -157,6 +157,10 @@ func shellQuoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func formatCLIError(err error) string {
+	return strings.TrimPrefix(err.Error(), "pathshape: ")
+}
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cfg, err := parseFlags(args)
 	if err != nil {
@@ -164,7 +168,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			writeUsage(stdout)
 			return exitOK
 		}
-		fmt.Fprintf(stderr, "pathshape: %v\nTry 'pathshape --help' for more information.\n", err)
+		fmt.Fprintf(stderr, "pathshape: %s\nTry 'pathshape --help' for more information.\n", formatCLIError(err))
 		return exitUsage
 	}
 	if cfg.showVer {
@@ -177,10 +181,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := execute(ctx, cfg, stdin, stdout, stderr); err != nil {
 		var ue usageError
 		if errors.As(err, &ue) {
-			fmt.Fprintf(stderr, "pathshape: %v\n", ue.err)
+			fmt.Fprintf(stderr, "pathshape: %s\n", formatCLIError(ue.err))
 			return exitUsage
 		}
-		fmt.Fprintf(stderr, "pathshape: %v\n", err)
+		fmt.Fprintf(stderr, "pathshape: %s\n", formatCLIError(err))
 		return exitError
 	}
 	return exitOK
@@ -388,7 +392,8 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	selecting := cfg.selectGroup > 0 || cfg.selectOutside
 	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
 	singlePass := (loadedRules != nil || cfg.estimate || rulesOnlyStdout) && !selecting
-	src, label, isDir, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
+	var notes scanNotes
+	src, label, isDir, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass, &notes)
 	if err != nil {
 		return err
 	}
@@ -534,13 +539,18 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if hasFP && selectFP != baseFP {
 			return errors.New("input changed while selecting paths")
 		}
+		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
 		return nil
 	}
 
 	if cfg.asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(summary)
+		if err := enc.Encode(summary); err != nil {
+			return err
+		}
+		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
+		return nil
 	}
 
 	opts := pathshape.TableOptions{
@@ -571,7 +581,11 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		headerLabel = label + ":" + cfg.prefix
 	}
 	if cfg.explain {
-		return pathshape.WriteExplain(stdout, summary, headerLabel)
+		if err := pathshape.WriteExplain(stdout, summary, headerLabel); err != nil {
+			return err
+		}
+		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
+		return nil
 	}
 	if err := pathshape.WriteTable(stdout, summary, headerLabel, "", opts); err != nil {
 		return err
@@ -583,7 +597,29 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		}
 		fmt.Fprintf(stderr, "note: %d %s had unknown size and are excluded from byte totals\n", summary.Total.Unsized, unit)
 	}
+	emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
 	return nil
+}
+
+type scanNotes struct {
+	seenEntries int64
+	nullNewline bool
+}
+
+func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, usedSavedRules bool, notes *scanNotes) {
+	if stderr == nil {
+		return
+	}
+	if notes != nil && notes.nullNewline {
+		fmt.Fprintln(stderr, "note: --null read 1 entry containing newlines; omit -0 for newline-delimited listings")
+	}
+	if cfg.prefix != "" && summary.Total.Count == 0 && notes != nil && notes.seenEntries > 0 {
+		fmt.Fprintf(stderr, "note: --prefix %q matched no entries\n", cfg.prefix)
+	}
+	if usedSavedRules && summary.Total.Count > 0 && summary.Outside.Measure.Count*2 > summary.Total.Count {
+		pct := (summary.Outside.Measure.Count*100 + summary.Total.Count/2) / summary.Total.Count
+		fmt.Fprintf(stderr, "note: saved rules left %d%% of files outside patterns; consider re-learning rules on the current listing\n", pct)
+	}
 }
 
 // stdoutColor reports whether terminal ANSI color should be enabled for w.
@@ -608,17 +644,33 @@ type passFingerprint struct {
 	lo, hi  uint64
 }
 
+func fnv1a128Step(hi, lo uint64, c byte) (uint64, uint64) {
+	lo ^= uint64(c)
+	s0, s1 := bits.Mul64(0x13b, lo)
+	s0 += lo<<24 + 0x13b*hi
+	return s0, s1
+}
+
+// add folds (key, size) into an order-independent 128-bit FNV-1a XOR
+// fingerprint with zero heap allocations.
 func (f *passFingerprint) add(key string, size int64) {
-	h := fnv.New128a()
-	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], uint64(size))
-	_, _ = h.Write(buf[:])
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(key))
-	sum := h.Sum(nil)
+	const (
+		offset128Higher = 0x6c62272e07bb0142
+		offset128Lower  = 0x62b821756295c58d
+	)
+	hi, lo := uint64(offset128Higher), uint64(offset128Lower)
+	u := uint64(size)
+	for range 8 {
+		hi, lo = fnv1a128Step(hi, lo, byte(u))
+		u >>= 8
+	}
+	hi, lo = fnv1a128Step(hi, lo, 0)
+	for i := range len(key) {
+		hi, lo = fnv1a128Step(hi, lo, key[i])
+	}
 	f.entries++
-	f.lo ^= binary.LittleEndian.Uint64(sum[:8])
-	f.hi ^= binary.LittleEndian.Uint64(sum[8:16])
+	f.lo ^= lo
+	f.hi ^= hi
 }
 
 func writeRules(w io.Writer, rules *pathshape.Rules) error {
@@ -744,7 +796,7 @@ func isProcessSubstitutionPipe(target string) bool {
 	return st.Mode()&os.ModeNamedPipe != 0
 }
 
-func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool) (pathshape.Scan, string, bool, func(), error) {
+func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool, notes *scanNotes) (pathshape.Scan, string, bool, func(), error) {
 	noop := func() {}
 	if cfg.target != "" && cfg.target != "-" {
 		lstatTarget := cfg.target
@@ -763,7 +815,7 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 			if err != nil {
 				return nil, "", false, noop, err
 			}
-			scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
+			scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass, notes)
 			if err != nil {
 				_ = f.Close()
 				return nil, "", false, noop, err
@@ -771,24 +823,30 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 			return scan, cfg.target, false, func() { spillCleanup(); _ = f.Close() }, nil
 		}
 		if info.IsDir() {
-			scan := walkLocalDir(ctx, lstatTarget, cfg.prefix, stderr)
-			return scan, filepath.Clean(lstatTarget), true, noop, nil
+			scan, cleanup := openDirSource(ctx, lstatTarget, cfg.prefix, cfg.bufferSize, singlePass, stderr, notes)
+			return scan, filepath.Clean(lstatTarget), true, cleanup, nil
 		}
 		f, err := os.Open(cfg.target)
 		if err != nil {
 			return nil, "", false, noop, err
 		}
 		if info.Mode().IsRegular() {
+			pass := 0
 			scan := func(yield func(string, int64) error) error {
+				pass++
 				if _, err := f.Seek(0, io.SeekStart); err != nil {
 					return fmt.Errorf("rewind %s: %w", cfg.target, err)
 				}
-				return parseListing(ctxReader{ctx: ctx, r: f}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+				var passNotes *scanNotes
+				if pass == 1 {
+					passNotes = notes
+				}
+				return parseListing(ctxReader{ctx: ctx, r: f}, cfg.input, cfg.nullDelim, cfg.prefix, passNotes, yield)
 			}
 			return scan, cfg.target, false, func() { _ = f.Close() }, nil
 		}
 		// Non-regular file (e.g. FIFO / process substitution): stream via spill buffer.
-		scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
+		scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass, notes)
 		if err != nil {
 			_ = f.Close()
 			return nil, "", false, noop, err
@@ -799,7 +857,7 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 	if cfg.target == "" && isTerminal(stdin) {
 		fmt.Fprintln(stderr, "pathshape: reading paths from stdin (Ctrl-D to finish, Ctrl-C to cancel, or pass a path; see --help)")
 	}
-	scan, label, cleanup, err := openStreamSource(ctx, cfg, stdin, singlePass)
+	scan, label, cleanup, err := openStreamSource(ctx, cfg, stdin, singlePass, notes)
 	return scan, label, false, cleanup, err
 }
 
@@ -815,7 +873,7 @@ func isTerminal(r io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, singlePass bool) (pathshape.Scan, string, func(), error) {
+func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, singlePass bool, notes *scanNotes) (pathshape.Scan, string, func(), error) {
 	noop := func() {}
 	if singlePass {
 		used := false
@@ -824,7 +882,7 @@ func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, sing
 				return errors.New("stdin cannot be replayed in single-pass mode")
 			}
 			used = true
-			return parseListing(newCancelReader(ctx, stream), cfg.input, cfg.nullDelim, cfg.prefix, yield)
+			return parseListing(newCancelReader(ctx, stream), cfg.input, cfg.nullDelim, cfg.prefix, notes, yield)
 		}
 		return scan, "stdin", noop, nil
 	}
@@ -838,7 +896,7 @@ func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, sing
 		pass++
 		if pass == 1 {
 			r := io.TeeReader(newCancelReader(ctx, stream), spill)
-			if err := parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield); err != nil {
+			if err := parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, notes, yield); err != nil {
 				return err
 			}
 			return spill.finish()
@@ -848,9 +906,77 @@ func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, sing
 			return err
 		}
 		defer r.Close()
-		return parseListing(ctxReader{ctx: ctx, r: r}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+		return parseListing(ctxReader{ctx: ctx, r: r}, cfg.input, cfg.nullDelim, cfg.prefix, nil, yield)
 	}
 	return scan, "stdin", spill.cleanup, nil
+}
+
+// openDirSource walks a local directory once. In single-pass mode it streams
+// entries directly; in multi-pass mode it buffers Pass 1 entries into a spill
+// snapshot so Pass 2 (and --select/--outside) replay the exact same snapshot
+// without re-walking the filesystem or failing on live concurrent writes.
+func openDirSource(ctx context.Context, root, prefix string, bufferSize int64, singlePass bool, stderr io.Writer, notes *scanNotes) (pathshape.Scan, func()) {
+	walk := walkLocalDir(ctx, root, prefix, stderr, notes)
+	if singlePass {
+		return walk, func() {}
+	}
+	spill := &stdinSpill{limit: bufferSize}
+	pass := 0
+	scan := func(yield func(string, int64) error) error {
+		pass++
+		if pass == 1 {
+			bw := bufio.NewWriterSize(spill, 64*1024)
+			var hdr [12]byte
+			err := walk(func(key string, size int64) error {
+				binary.LittleEndian.PutUint64(hdr[:8], uint64(size))
+				binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(key)))
+				if _, werr := bw.Write(hdr[:]); werr != nil {
+					return werr
+				}
+				if _, werr := bw.WriteString(key); werr != nil {
+					return werr
+				}
+				return yield(key, size)
+			})
+			if err != nil {
+				return err
+			}
+			if err := bw.Flush(); err != nil {
+				return err
+			}
+			return spill.finish()
+		}
+		rc, err := spill.open()
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		br := bufio.NewReaderSize(ctxReader{ctx: ctx, r: rc}, 64*1024)
+		var hdr [12]byte
+		var keyBuf []byte
+		for {
+			if _, err := io.ReadFull(br, hdr[:]); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return fmt.Errorf("replay directory snapshot: %w", err)
+			}
+			size := int64(binary.LittleEndian.Uint64(hdr[:8]))
+			keyLen := int(binary.LittleEndian.Uint32(hdr[8:12]))
+			if cap(keyBuf) < keyLen {
+				keyBuf = make([]byte, keyLen)
+			} else {
+				keyBuf = keyBuf[:keyLen]
+			}
+			if _, err := io.ReadFull(br, keyBuf); err != nil {
+				return fmt.Errorf("replay directory snapshot: %w", err)
+			}
+			if err := yield(string(keyBuf), size); err != nil {
+				return err
+			}
+		}
+	}
+	return scan, spill.cleanup
 }
 
 type ctxReader struct {
@@ -1014,7 +1140,9 @@ func (s *stdinSpill) cleanup() {
 
 const maxWalkWarnings = 5
 
-func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pathshape.Scan {
+const maxListingLineBytes = 4 * 1024 * 1024
+
+func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, notes *scanNotes) pathshape.Scan {
 	warned := make(map[string]struct{})
 	pass := 0
 	warnSkip := func(p string, err error) {
@@ -1044,6 +1172,9 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pa
 					if rel, relErr := filepath.Rel(root, p); relErr == nil {
 						dirKey := filepath.ToSlash(rel) + "/"
 						if !strings.HasPrefix(prefix, dirKey) && !strings.HasPrefix(dirKey, prefix) {
+							if pass == 1 && notes != nil {
+								notes.seenEntries++
+							}
 							return fs.SkipDir
 						}
 					}
@@ -1058,6 +1189,9 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pa
 				return err
 			}
 			key := filepath.ToSlash(rel)
+			if pass == 1 && notes != nil {
+				notes.seenEntries++
+			}
 			if prefix != "" && !strings.HasPrefix(key, prefix) {
 				return nil
 			}
@@ -1075,7 +1209,7 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pa
 	}
 }
 
-func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yield func(string, int64) error) error {
+func parseListing(r io.Reader, format string, nullDelim bool, prefix string, notes *scanNotes, yield func(string, int64) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	if hdr, err := br.Peek(2); err == nil && hdr[0] == 0x1f && hdr[1] == 0x8b {
 		gz, err := gzip.NewReader(br)
@@ -1088,10 +1222,10 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 		r = br
 	}
 	if nullDelim {
-		return parseNullDelimited(r, prefix, yield)
+		return parseNullDelimited(r, prefix, notes, yield)
 	}
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), maxListingLineBytes)
 	mode := format
 	lineNo := 0
 	var pendingLine string
@@ -1105,6 +1239,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 		}
 		if m == "paths" {
 			key = normalizeKey(key)
+		}
+		if notes != nil {
+			notes.seenEntries++
 		}
 		if prefix != "" && !strings.HasPrefix(key, prefix) {
 			return nil
@@ -1121,6 +1258,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 			continue
 		}
 		if mode == "auto" {
+			if isS3HumanReadableLine(line) {
+				return fmt.Errorf("line %d: aws s3 ls --human-readable output is not supported (re-run without --human-readable)", lineNo)
+			}
 			if pendingLine != "" {
 				nextMode := detectLineFormat(line)
 				if nextMode == "size-key" || nextMode == "key-size" {
@@ -1147,6 +1287,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("listing line %d exceeds maximum length (%d bytes)", lineNo+1, maxListingLineBytes)
+		}
 		return err
 	}
 	if pendingLine != "" {
@@ -1155,9 +1298,11 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 	return nil
 }
 
-func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) error) error {
+func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func(string, int64) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	first := true
+	var records int64
+	singleHasNewline := false
 	for {
 		rec, err := br.ReadString(0)
 		if len(rec) > 0 {
@@ -1167,7 +1312,14 @@ func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) er
 				first = false
 			}
 			if key != "" {
+				records++
+				if records == 1 && strings.ContainsRune(key, '\n') {
+					singleHasNewline = true
+				}
 				key = normalizeKey(key)
+				if notes != nil {
+					notes.seenEntries++
+				}
 				if prefix == "" || strings.HasPrefix(key, prefix) {
 					if err := yield(key, pathshape.UnknownLength); err != nil {
 						return err
@@ -1176,11 +1328,48 @@ func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) er
 			}
 		}
 		if errors.Is(err, io.EOF) {
+			if notes != nil && records == 1 && singleHasNewline {
+				notes.nullNewline = true
+			}
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+	}
+}
+
+// isS3HumanReadableLine detects lines emitted by "aws s3 ls --human-readable",
+// such as "2026-01-02 03:04:05   12.3 KiB path/to/file".
+func isS3HumanReadableLine(line string) bool {
+	if len(line) < 28 || line[4] != '-' || line[7] != '-' || line[10] != ' ' || line[13] != ':' || line[16] != ':' || line[19] != ' ' {
+		return false
+	}
+	if !isASCIIDigits(line[0:4]) || !isASCIIDigits(line[5:7]) || !isASCIIDigits(line[8:10]) ||
+		!isASCIIDigits(line[11:13]) || !isASCIIDigits(line[14:16]) || !isASCIIDigits(line[17:19]) {
+		return false
+	}
+	rest := strings.TrimLeft(line[20:], " ")
+	numStr, afterNum, ok := strings.Cut(rest, " ")
+	if !ok || numStr == "" {
+		return false
+	}
+	if whole, frac, hasDot := strings.Cut(numStr, "."); hasDot {
+		if !isASCIIDigits(whole) || !isASCIIDigits(frac) {
+			return false
+		}
+	} else if !isASCIIDigits(numStr) {
+		return false
+	}
+	unit, key, ok := strings.Cut(strings.TrimLeft(afterNum, " "), " ")
+	if !ok || key == "" {
+		return false
+	}
+	switch unit {
+	case "Bytes", "KiB", "MiB", "GiB", "TiB", "PiB":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1234,6 +1423,9 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 		trimmed := strings.TrimLeft(line, " ")
 		if strings.HasPrefix(trimmed, "PRE ") || strings.HasPrefix(trimmed, "Total Objects:") || strings.HasPrefix(trimmed, "Total Size:") {
 			return "", 0, true, nil
+		}
+		if isS3HumanReadableLine(line) {
+			return "", 0, false, errors.New("aws s3 ls --human-readable output is not supported (re-run without --human-readable)")
 		}
 		k, n, ok := parseS3LSLine(line)
 		if !ok {
