@@ -473,6 +473,8 @@ func (w *sampleWalk) siblings(set []cursor) *siblings {
 	// that joins several parents, a folder name may come back.
 	sb.folderOf = make([]int, len(set))
 	folders := map[string]int{}
+	var dirCounts []int
+	var dirLiteral []bool
 	var lastDir string
 	d, numeric := -1, false
 	for ci, c := range set {
@@ -490,16 +492,38 @@ func (w *sampleWalk) siblings(set []cursor) *siblings {
 				p := folderSegment(s).scan
 				route := routeShape(p.shape)
 				sb.dirs = append(sb.dirs, leafEntry{name: s, cursor: c, scan: p, route: route})
-				for i, cp := range captures(p.shape) {
-					if cp.kind == prefixCode && i+1 < len(p.values) {
-						sb.prefixes.see(position{route, i, 'd'}, p.values[i], p.values[i+1])
+				dirCounts = append(dirCounts, 0)
+				dirLiteral = append(dirLiteral, shortHex(s) || len(p.values) == 0)
+				if len(p.values) > 0 {
+					for i, cp := range captures(p.shape) {
+						switch cp.kind {
+						case prefixCode:
+							if i+1 < len(p.values) {
+								sb.prefixes.see(position{route, i, 'd'}, p.values[i], p.values[i+1])
+							}
+						case 'n':
+							if len(p.values[i]) > 1 {
+								sb.wide[place{route, i}] = true
+							}
+						}
 					}
 				}
 			}
 			lastDir, numeric = s, numericDirectory(s)
 		}
 		sb.folderOf[ci] = d
-		w.observeFolder(sb, d, numeric, c, next)
+		dirCounts[d]++
+		if numeric {
+			w.observeNumericFolder(sb, d, c, next)
+		}
+	}
+	if len(sb.wide) > 0 {
+		sb.corroborateOneDigitDirs(dirLiteral)
+	}
+	for i, n := range dirCounts {
+		if dirLiteral[i] {
+			sb.literal[sb.dirs[i].name] = n
+		}
 	}
 	sb.finish(enums)
 	return sb
@@ -507,12 +531,14 @@ func (w *sampleWalk) siblings(set []cursor) *siblings {
 
 // observeFile reads file name s, at cursor c: the places where it shows a
 // wide number, its one-digit numbers, prefixed counters, uppercase codes, and
-// the values of its short fields in its parent, in enums, where the sample is
-// complete.
+// the values of its short fields in its parent, in enums.
 func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, c cursor, s string) {
 	p := scanSegment(s, false)
 	shape := routeShape(p.shape)
 	sb.leaves = append(sb.leaves, leafEntry{name: s, cursor: c, scan: p, route: shape})
+	if len(p.values) == 0 {
+		return
+	}
 	recordEnum := func(i int, kind byte, v string) {
 		key := position{shape, i, kind}
 		if enums[key] == nil {
@@ -552,37 +578,25 @@ func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, 
 	}
 }
 
-// observeFolder reads a name under folder d of the siblings, at cursor c,
-// whose relative path begins at next: with numeric the folder's wide and
-// one-digit numbers and the relative shape under them, and where the
-// folder is literal one more name of it.
-func (w *sampleWalk) observeFolder(sb *siblings, d int, numeric bool, c cursor, next int) {
+// observeNumericFolder reads a name under numeric folder d of the siblings, at
+// cursor c, whose relative path begins at next: recording its wide and
+// one-digit numbers and the relative shape under them.
+func (w *sampleWalk) observeNumericFolder(sb *siblings, d int, c cursor, next int) {
 	dir := &sb.dirs[d]
-	if numeric {
-		var tail string
-		formed := false
-		for i, v := range dir.scan.values {
-			if len(v) > 1 {
-				sb.wide[place{dir.route, i}] = true
-				continue
-			}
-			sb.oneDigits.see(position{dir.route, i, 'd'}, v)
-			if tail == "" {
-				tail, formed = w.below.shape(c.index, next)
-			}
-			if formed {
-				sb.oneDigits.seeForm(position{dir.route, i, 'd'}, v, tail)
-			}
+	var tail string
+	formed := false
+	for i, v := range dir.scan.values {
+		if len(v) > 1 {
+			sb.wide[place{dir.route, i}] = true
+			continue
 		}
-	} else if len(dir.scan.values) > 0 {
-		for i, cp := range captures(dir.scan.shape) {
-			if cp.kind == 'n' && len(dir.scan.values[i]) > 1 {
-				sb.wide[place{dir.route, i}] = true
-			}
+		sb.oneDigits.see(position{dir.route, i, 'd'}, v)
+		if tail == "" {
+			tail, formed = w.below.shape(c.index, next)
 		}
-	}
-	if shortHex(dir.name) || allProvisional(dir.scan.shape) {
-		sb.literal[dir.name]++
+		if formed {
+			sb.oneDigits.seeForm(position{dir.route, i, 'd'}, v, tail)
+		}
 	}
 }
 
@@ -649,34 +663,76 @@ func (sb *siblings) dirRule(s, route string, fanout int) rule {
 	return r
 }
 
-// corroboratedOneDigitDir reports whether folder l has a provisional one-digit
-// counter backed by multi-digit siblings at the same route (e.g. day1..day9
-// beside day10..day30, or chr1..chr9 beside chr10..chr22).
-func (sb *siblings) corroboratedOneDigitDir(l *leafEntry) bool {
-	if !hasProvisional(l.scan.shape) {
-		return false
-	}
-	for i, c := range captures(l.scan.shape) {
-		if c.kind == oneDigit && sb.wide[place{l.route, i}] {
+func hasASCIIDigit(s string) bool {
+	for i := range len(s) {
+		if digit(s[i]) {
 			return true
 		}
 	}
 	return false
 }
 
+// corroborateOneDigitDirs upgrades sibling folders with trailing single-digit
+// counters (such as day1..day9, chr1..chr9, RUN0..RUN9) when multi-digit
+// siblings establish a matching route in sb.wide (day10..day30, chr10..chr22).
+// Called only when sb.wide is non-empty, keeping ordinary folders zero-alloc.
+func (sb *siblings) corroborateOneDigitDirs(dirLiteral []bool) {
+	var wideRoutes []string
+	seen := map[string]bool{}
+	for pl := range sb.wide {
+		if hasNumberRoute(pl.shape) && !seen[pl.shape] {
+			seen[pl.shape] = true
+			wideRoutes = append(wideRoutes, pl.shape)
+		}
+	}
+	if len(wideRoutes) == 0 {
+		return
+	}
+	slices.Sort(wideRoutes)
+	var buf tokenBuffer
+	var reader tokenReader
+	for i := range sb.dirs {
+		s := sb.dirs[i].name
+		if numericDirectory(s) || !hasASCIIDigit(s) {
+			continue
+		}
+		p1 := buf.scanDirOneDigit(s)
+		if !hasOneDigit(p1.shape) {
+			continue
+		}
+		for _, wr := range wideRoutes {
+			if !strings.HasPrefix(s, literalPrefix(wr)) || !strings.HasSuffix(s, literalSuffix(wr)) {
+				continue
+			}
+			proj, ok := reader.project(p1, wr)
+			if !ok || !hasOneDigit(proj.shape) {
+				continue
+			}
+			allWide := true
+			for k, cp := range captures(proj.shape) {
+				if cp.kind == oneDigit && !sb.wide[place{wr, k}] {
+					allWide = false
+					break
+				}
+			}
+			if allWide {
+				proj.values = slices.Clone(proj.values)
+				sb.dirs[i].scan = proj
+				sb.dirs[i].route = wr
+				dirLiteral[i] = false
+				break
+			}
+		}
+	}
+}
+
 // dirKey is the key that groups folder l: its rule, with uncorroborated
-// prefixed-counter prefixes and one-digit counters spelled literally and
-// unvaried numeric-directory one-digit numbers pinned.
+// prefixed-counter prefixes spelled literally and unvaried numeric-directory
+// one-digit numbers pinned.
 func (sb *siblings) dirKey(l *leafEntry, fanout int) branchKey {
 	r := sb.dirRule(l.name, l.route, fanout)
-	if r.Width != 0 || (r.Category != "" && !sb.corroboratedOneDigitDir(l)) {
+	if r.Width != 0 || r.Category != "" {
 		return branchKey{rule: r}
-	}
-	if r.Category != "" {
-		r = rule{Shape: l.route}
-		if shortHexRoute(r.Shape) {
-			r.HexMask = sb.mask
-		}
 	}
 	p, route := l.scan, l.route
 	numeric := numericDirectory(l.name)

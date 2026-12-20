@@ -62,7 +62,7 @@ func (r refRule) apply(s string, leaf bool) (part, bool) {
 	case "hex":
 		return part{mark + "s", []string{s}}, len(s) == r.Width && shortHex(s)
 	case "Category":
-		return part{mark + "w", []string{s}}, classify(s) == r.text && !isDesc(s) && (allProvisional(p.shape) || shortHex(s)) && !(shortHex(s) && (r.excluded&(1<<len(s)) != 0 || refScannedShortHex(s)))
+		return part{mark + "w", []string{s}}, classify(s) == r.text && !isDesc(s) && (len(p.values) == 0 || shortHex(s)) && !(shortHex(s) && (r.excluded&(1<<len(s)) != 0 || refScannedShortHex(s)))
 	default:
 		if strings.Contains(r.text, mark+string(rune(idKind))) {
 			// A folder of a group of ids.
@@ -79,7 +79,15 @@ func (r refRule) apply(s string, leaf bool) (part, bool) {
 			return p, true
 		}
 		if hasProvisional(p.shape) {
-			return refProject(p, r.text)
+			if proj, ok := refProject(p, r.text); ok {
+				return proj, true
+			}
+		}
+		if hasNumberRoute(r.text) {
+			var buf tokenBuffer
+			if p1 := buf.scanDirOneDigit(s); hasProvisional(p1.shape) {
+				return refProject(p1, r.text)
+			}
 		}
 		return p, false
 	}
@@ -196,7 +204,7 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 			if depth == len(e.parts)-1 {
 				key := routeShape(p.shape)
 				leaves[key] = append(leaves[key], e)
-			} else if allProvisional(p.shape) {
+			} else if len(p.values) == 0 {
 				names[e.raw[depth]]++
 			}
 		}
@@ -384,34 +392,6 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 		buckets := map[string]int{}
 		singles := map[string]bool{}
 		var widths, alpha, counters [5]int
-		for s := range names {
-			if shortHex(s) {
-				widths[len(s)]++
-				if !digits(s) {
-					alpha[len(s)]++
-					if refLetterThenDigits(s) {
-						counters[len(s)]++
-					}
-				}
-			}
-		}
-		mask := 0
-		for w, n := range widths {
-			if alpha[w] > counters[w] && (n >= 4 || w >= 2 && n > alpha[w]) {
-				mask |= 1 << w
-			}
-		}
-		for s, count := range names {
-			if isDesc(s) ||
-				shortHex(s) && (mask&(1<<len(s)) != 0 || refScannedShortHex(s)) {
-				continue
-			}
-			buckets[classify(s)]++
-			if count == 1 {
-				singles[classify(s)] = true
-			}
-		}
-
 		type branch struct {
 			rule      refRule
 			constants string
@@ -488,6 +468,72 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 				forms[shape][i][tail][v] = true
 			}
 		}
+		var wideRoutes []string
+		for wr := range wide {
+			if hasNumberRoute(wr) {
+				wideRoutes = append(wideRoutes, wr)
+			}
+		}
+		slices.Sort(wideRoutes)
+		corroboratedDir := map[string]part{}
+		if len(wideRoutes) > 0 {
+			var buf tokenBuffer
+			for name := range seenDirs {
+				if numericDirectory(name) || !hasASCIIDigit(name) {
+					continue
+				}
+				p1 := buf.scanDirOneDigit(name)
+				if !hasOneDigit(p1.shape) {
+					continue
+				}
+				for _, wr := range wideRoutes {
+					proj, ok := refProject(p1, wr)
+					if !ok || !hasOneDigit(proj.shape) {
+						continue
+					}
+					allWide := true
+					for k, c := range captures(proj.shape) {
+						if c.kind == oneDigit && !wide[wr][k] {
+							allWide = false
+							break
+						}
+					}
+					if allWide {
+						corroboratedDir[name] = proj
+						delete(names, name)
+						break
+					}
+				}
+			}
+		}
+		for s := range names {
+			if shortHex(s) {
+				widths[len(s)]++
+				if !digits(s) {
+					alpha[len(s)]++
+					if refLetterThenDigits(s) {
+						counters[len(s)]++
+					}
+				}
+			}
+		}
+		mask := 0
+		for w, n := range widths {
+			if alpha[w] > counters[w] && (n >= 4 || w >= 2 && n > alpha[w]) {
+				mask |= 1 << w
+			}
+		}
+		for s, count := range names {
+			if isDesc(s) ||
+				shortHex(s) && (mask&(1<<len(s)) != 0 || refScannedShortHex(s)) {
+				continue
+			}
+			buckets[classify(s)]++
+			if count == 1 {
+				singles[classify(s)] = true
+			}
+		}
+
 		openDirPrefix := map[string]map[int]bool{}
 		for droute, places := range dirPrefixes {
 			for i, byPref := range places {
@@ -529,18 +575,12 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 			}
 			s := e.raw[depth]
 			p := e.parts[depth]
+			if cp, ok := corroboratedDir[s]; ok {
+				p = cp
+			}
 			rawRoute := routeShape(p.shape)
 			r := refRule{text: rawRoute, excluded: mask}
-			corroboratedOne := false
-			if hasProvisional(p.shape) {
-				for i, c := range captures(p.shape) {
-					if c.kind == oneDigit && wide[rawRoute][i] {
-						corroboratedOne = true
-						break
-					}
-				}
-			}
-			if allProvisional(p.shape) && !corroboratedOne {
+			if len(p.values) == 0 {
 				switch {
 				case shortHex(s) && mask&(1<<len(s)) != 0:
 					r = refRule{kind: "hex", Width: len(s)}
@@ -559,8 +599,6 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 					sb.WriteString(c.literal)
 					rest = c.rest
 					if c.kind == prefixCode && !openDirPrefix[rawRoute][i] {
-						sb.WriteString(p.values[i])
-					} else if c.kind == oneDigit && !wide[rawRoute][i] {
 						sb.WriteString(p.values[i])
 					} else {
 						sb.WriteByte(0)

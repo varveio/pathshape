@@ -380,6 +380,36 @@ func (r *tokenReader) fitFolder(seg *segment, rl rule) (part, bool) {
 	return seg.fit, seg.fitOK
 }
 
+// hasNumberRoute reports whether a folder rule shape holds a numeric route
+// beside literal text (such as "day\x00q" or "chr\x00q"). A bare numeric
+// folder rule ("\x00q") already matches every pure-digit folder via wholeDirectory.
+func hasNumberRoute(shape string) bool {
+	return shape != mark+"q" && strings.Contains(shape, mark+"q")
+}
+
+// fitDirOneDigit scans seg with trailing single-digit directory counters
+// enabled and projects the result onto rl, caching on seg.
+func (r *tokenReader) fitDirOneDigit(seg *segment, rl rule) (part, bool) {
+	if !strings.HasPrefix(seg.name, literalPrefix(rl.Shape)) || !strings.HasSuffix(seg.name, literalSuffix(rl.Shape)) {
+		return part{}, false
+	}
+	if !seg.fitted || seg.fitRule != rl {
+		p := r.dirBuf.scanDirOneDigit(seg.name)
+		var f part
+		var ok bool
+		if hasProvisional(p.shape) {
+			f, ok = r.project(p, rl.Shape)
+		}
+		if ok {
+			seg.fit = part{f.shape, slices.Clone(f.values)}
+		} else {
+			seg.fit = part{}
+		}
+		seg.fitRule, seg.fitted, seg.fitOK = rl, true, ok
+	}
+	return seg.fit, seg.fitOK
+}
+
 // folderPart reads folder segment seg, made by folderSegment, against rl,
 // the rule of its place in a path, as discovery and a count both do. It
 // returns the part rl takes, which owns its values, or false.
@@ -392,7 +422,7 @@ func (r *tokenReader) folderPart(seg *segment, rl rule) (part, bool) {
 		}
 		return part{rl.Shape, []string{s}}, true
 	case rl.Category != "":
-		if !allProvisional(p.shape) || classify(s) != rl.Category || !categoryName(s, rl.HexMask) {
+		if len(p.values) != 0 || classify(s) != rl.Category || !categoryName(s, rl.HexMask) {
 			return part{}, false
 		}
 		return part{rl.Shape, []string{s}}, true
@@ -406,7 +436,17 @@ func (r *tokenReader) folderPart(seg *segment, rl rule) (part, bool) {
 		return p, true
 	}
 	if hasProvisional(p.shape) {
-		return r.fitFolder(seg, rl)
+		if f, ok := r.fitFolder(seg, rl); ok {
+			return f, true
+		}
+		if hasNumberRoute(rl.Shape) {
+			seg.fitted = false
+			return r.fitDirOneDigit(seg, rl)
+		}
+		return part{}, false
+	}
+	if hasNumberRoute(rl.Shape) {
+		return r.fitDirOneDigit(seg, rl)
 	}
 	return part{}, false
 }

@@ -598,11 +598,22 @@ func (s *folderSearch) walk(found []*model, lo, hi, at int) []*model {
 				k.read(items, cur.at)
 			}
 			for _, members := range s.clusters(candidates) {
-				if len(overflow) > 0 {
-					members = s.extendOverflow(members, overflow, overflowTaken, cur.at)
+				if !hasEnoughSharedTails(members) {
+					continue
 				}
 				parent := items[members[0].lo].x.Key[:cur.at]
-				if m := s.admit(members, parent, kids, cur.at); m != nil {
+				var c *clusterWeight
+				if len(overflow) > 0 {
+					c = s.weigh(members, parent)
+					if c == nil {
+						continue
+					}
+					if extended := s.extendOverflow(members, overflow, overflowTaken, cur.at); len(extended) > len(members) {
+						members = extended
+						c = nil
+					}
+				}
+				if m := s.admitWeighted(c, members, parent, kids, cur.at); m != nil {
 					found = append(found, m)
 					for _, k := range m.members {
 						admitted[k] = true
@@ -631,6 +642,27 @@ func (s *folderSearch) walk(found []*model, lo, hi, at int) []*model {
 		}
 	}
 	return found
+}
+
+// hasEnoughSharedTails reports whether members share more than folderLeafGroups
+// relative shapes across two or more members. Clusters with folderLeafGroups or
+// fewer shared tails can never survive folderModel, so rejecting them early
+// avoids both weighing and overflow scans.
+func hasEnoughSharedTails(members []*sibling) bool {
+	seen := make(map[string]int, len(members[0].tails))
+	shared := 0
+	for _, m := range members {
+		for t := range m.tails {
+			seen[t]++
+			if seen[t] == 2 {
+				shared++
+				if shared > folderLeafGroups {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // extendOverflow linearly checks overflow siblings beyond folderSiblingLimit
@@ -985,14 +1017,22 @@ func (s *folderSearch) clusters(candidates []*sibling) [][]*sibling {
 	return out
 }
 
-// admit turns a cluster into a repeated-folder model, or nil. Where groups
-// of rows of file names could be displaced, it also admits the rule that
-// displaces them, and keeps that one where it holds more of the sample than
-// the first rule and the groups it displaces would in an answer.
+// admit turns a cluster into a repeated-folder model, or nil.
 func (s *folderSearch) admit(members []*sibling, parent string, kids []*sibling, at int) *model {
-	c := s.weigh(members, parent)
+	return s.admitWeighted(nil, members, parent, kids, at)
+}
+
+// admitWeighted turns a cluster into a repeated-folder model, or nil, reusing
+// c when the caller already weighed members. Where groups of rows of file names
+// could be displaced, it also admits the rule that displaces them, and keeps
+// that one where it holds more of the sample than the first rule and the groups
+// it displaces would in an answer.
+func (s *folderSearch) admitWeighted(c *clusterWeight, members []*sibling, parent string, kids []*sibling, at int) *model {
 	if c == nil {
-		return nil
+		c = s.weigh(members, parent)
+		if c == nil {
+			return nil
+		}
 	}
 	kept, displaceable := s.admitAs(c, false, kids, at)
 	if !displaceable {

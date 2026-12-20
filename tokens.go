@@ -270,22 +270,25 @@ func trailingDirectoryCounter(s string, start, end int, dir bool) bool {
 
 func delimiter(c byte) bool { return c == ' ' || c == '_' || c == '-' || c == '.' }
 
+func asciiLetters(s string) bool {
+	for i := range len(s) {
+		if !letter(s[i]) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 // bracketCounter recognizes a space-preceded parenthesized or bracketed
 // decimal counter in a filename, such as "Report (1).pdf" or "doc [12].txt",
 // while leaving attached brackets like "run(001)" or "a[1]-00.dat" and
 // directory titles like "Glass Orchard (2022)" literal.
-func bracketCounter(s string, i, end int, dir bool) (numStart, numEnd, next int, kind byte) {
-	if dir || i == 0 || s[i-1] != ' ' {
-		return 0, 0, i, 0
-	}
+func bracketCounter(s string, i, end int) (numStart, numEnd, next int, kind byte) {
 	var closeByte byte
-	switch s[i] {
-	case '(':
+	if s[i] == '(' {
 		closeByte = ')'
-	case '[':
+	} else {
 		closeByte = ']'
-	default:
-		return 0, 0, i, 0
 	}
 	j := i + 1
 	for j < end && digit(s[j]) {
@@ -385,11 +388,25 @@ func (buf *tokenBuffer) scan(s string, dir bool) part {
 			return p
 		}
 	}
-	p, hasCommit := buf.scanTokens(s, dir, false)
+	p, hasCommit := buf.scanTokens(s, dir, false, false)
 	// A commit is read only in a folder name that already has a field, so
 	// whether a name may join a category of literal names stays as it was.
 	if hasCommit && len(p.values) != 0 {
-		p, _ = buf.scanTokens(s, dir, true)
+		p, _ = buf.scanTokens(s, dir, true, false)
+	}
+	return p
+}
+
+// scanDirOneDigit scans a directory name with provisional trailing single-digit
+// counters enabled (e.g. day1, chr1, RUN0). It is called only when sibling
+// evidence or a rule shape contains a numeric route beside literal text.
+func (buf *tokenBuffer) scanDirOneDigit(s string) part {
+	if p, ok := wholeDirectory(s); ok {
+		return p
+	}
+	p, hasCommit := buf.scanTokens(s, true, false, true)
+	if hasCommit && len(p.values) != 0 {
+		p, _ = buf.scanTokens(s, true, true, true)
 	}
 	return p
 }
@@ -402,8 +419,9 @@ func commitToken(tok string) bool {
 
 // scanTokens scans s after the whole-name forms. hasCommit reports whether
 // a folder name s holds a commit (commitToken). With commits the commit is
-// a capture; without, its digits are read as in any other word.
-func (buf *tokenBuffer) scanTokens(s string, dir, commits bool) (p part, hasCommit bool) {
+// a capture; without, its digits are read as in any other word. With
+// dirOneDigit, trailing single digits after a directory word emit oneDigit.
+func (buf *tokenBuffer) scanTokens(s string, dir, commits, dirOneDigit bool) (p part, hasCommit bool) {
 	end := len(s)
 	if !dir {
 		end -= len(suffix(s))
@@ -440,10 +458,12 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits bool) (p part, hasComm
 			i = j
 			continue
 		}
-		if a, b, next, kind := bracketCounter(s, i, end, dir); kind != 0 {
-			emit(a, b, kind)
-			i = next
-			continue
+		if !dir && i > 0 && s[i-1] == ' ' && (s[i] == '(' || s[i] == '[') {
+			if a, b, next, kind := bracketCounter(s, i, end); kind != 0 {
+				emit(a, b, kind)
+				i = next
+				continue
+			}
 		}
 		j := i
 		valid := true
@@ -471,7 +491,7 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits bool) (p part, hasComm
 			emit(i, j, 'h')
 		case commit && commits:
 			emit(i, j, 'g')
-		case !dir && asciiOnly && i > 0 && s[i-1] == '-' && (j == end || s[j] == '-') && len(tok) <= 3 && strings.IndexFunc(tok, func(r rune) bool { return r > 127 || !letter(byte(r)) }) < 0:
+		case !dir && asciiOnly && i > 0 && s[i-1] == '-' && (j == end || s[j] == '-') && len(tok) <= 3 && asciiLetters(tok):
 			emit(i, j, 'e')
 		case !dir && asciiOnly && (i > 0 || j < end) && len(tok) == 3 && uppercase(tok):
 			emit(i, j, upperCode)
@@ -483,7 +503,7 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits bool) (p part, hasComm
 					break
 				}
 			}
-			embeddedCounters(s, i, j, dir, emit)
+			embeddedCounters(s, i, j, dir, asciiOnly, dirOneDigit, emit)
 		}
 		i = j
 	}
@@ -625,18 +645,16 @@ func hasProvisional(shape string) bool {
 	return false
 }
 
-// allProvisional reports whether shape contains no non-provisional captures
-// (including when it has no captures at all).
-func allProvisional(shape string) bool {
+func hasOneDigit(shape string) bool {
 	for i := 0; i+1 < len(shape); i++ {
 		if shape[i] == 0 {
-			if !provisionalKind(shape[i+1]) {
-				return false
+			if shape[i+1] == oneDigit {
+				return true
 			}
 			i++
 		}
 	}
-	return true
+	return false
 }
 
 func countProvisional(shape string) int {
@@ -667,11 +685,35 @@ func oneDigitRun(tok string) bool {
 	return runs == 1
 }
 
+// shortLowerStem reports whether s is 1..5 lowercase letters (ASCII fast path
+// when asciiOnly is true, Unicode non-uppercase letters otherwise).
+func shortLowerStem(s string, asciiOnly bool) bool {
+	if asciiOnly {
+		if len(s) == 0 || len(s) > 5 {
+			return false
+		}
+		for i := range len(s) {
+			if s[i] < 'a' || s[i] > 'z' {
+				return false
+			}
+		}
+		return true
+	}
+	n := 0
+	for _, r := range s {
+		n++
+		if n > 5 || !unicode.IsLetter(r) || unicode.IsUpper(r) {
+			return false
+		}
+	}
+	return n > 0
+}
+
 // Checkpoints and chromosome filenames attach counters to short stems.
-func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
-	// Whether the word holds one run of digits, read once. In directories,
-	// skip short hex words (e.g. f9) so hex shard detection stays unchanged.
-	single := oneDigitRun(s[i:j]) && (!dir || !shortHex(s[i:j]))
+func embeddedCounters(s string, i, j int, dir, asciiOnly, dirOneDigit bool, emit func(int, int, byte)) {
+	// Lazy single-digit-run check: only computed if a 1-digit run is actually seen.
+	singleChecked := false
+	single := false
 	for h := i; h < j; {
 		if !digit(s[h]) {
 			h++
@@ -681,14 +723,29 @@ func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
 		for k < j && digit(s[k]) {
 			k++
 		}
-		// Pool a trailing one-digit token after a numbered stem.
-		shortCounter := !dir && k == j && h > i && utf8.RuneCountInString(s[i:h]) <= 5 && strings.IndexFunc(s[i:h], func(r rune) bool { return !unicode.IsLetter(r) || unicode.IsUpper(r) }) < 0
-		if k-h >= 2 || shortCounter {
+		if k-h >= 2 {
 			emit(h, k, 'n')
-		} else if single {
-			// One digit in a word (M1, R8, IW2, res1km, day1, chr1): a counter
-			// that discovery pins until siblings vary it (files) or show wider
-			// multi-digit siblings (day10..day30, chr10..chr22).
+			h = k
+			continue
+		}
+		// Pool a trailing one-digit token after a short lowercase stem in filenames.
+		if !dir && k == j && h > i && shortLowerStem(s[i:h], asciiOnly) {
+			emit(h, k, 'n')
+			h = k
+			continue
+		}
+		if dir && (!dirOneDigit || k != j || h == i) {
+			h = k
+			continue
+		}
+		if !singleChecked {
+			singleChecked = true
+			single = oneDigitRun(s[i:j]) && (!dir || !shortHex(s[i:j]))
+		}
+		if single {
+			// One digit in a word (M1, R8, IW2, res1km, or with dirOneDigit
+			// day1, chr1): a counter that discovery pins until siblings vary
+			// it (files) or show wider multi-digit siblings (day10..day30).
 			emit(h, k, oneDigit)
 		}
 		h = k

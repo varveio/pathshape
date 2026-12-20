@@ -82,6 +82,10 @@ type tokenReader struct {
 	projected []string
 	// projectedShape is the shape project last made of kinds.
 	projectedShape string
+
+	// dirBuf is reused when matching a folder segment against a rule that
+	// has a corroborated numeric route beside literal text (day\x00q).
+	dirBuf tokenBuffer
 }
 
 // read is the id reading of s, a file name or with dir a folder name,

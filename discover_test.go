@@ -298,10 +298,14 @@ func TestLiteralOverflowQuality(t *testing.T) {
 }
 
 func TestLiteralSnapshotsAndWidths(t *testing.T) {
-	for s, expected := range map[string]string{"a=b=c": "a=@p", "key=": "key=", "year-key=2024": "year-key=@p", "9bad=x": "9bad=x", "sub-v2": "sub-v@j", "prefix-2024": "prefix-@n", "AaB1cDeF": "@h"} {
+	for s, expected := range map[string]string{"a=b=c": "a=@p", "key=": "key=", "year-key=2024": "year-key=@p", "9bad=x": "9bad=x", "sub-v2": "sub-v2", "prefix-2024": "prefix-@n", "AaB1cDeF": "@h"} {
 		if got := strings.ReplaceAll(scanSegment(s, true).shape, mark, "@"); got != expected {
 			t.Fatal(s, got)
 		}
+	}
+	var dirBuf tokenBuffer
+	if got := strings.ReplaceAll(dirBuf.scanDirOneDigit("sub-v2").shape, mark, "@"); got != "sub-v@j" {
+		t.Fatalf("scanDirOneDigit(sub-v2) = %q, want sub-v@j", got)
 	}
 	for _, p := range []string{"2025-03-07T23:59:59.123Z.log", "2025-03-07T23:59:59+09:30.log", "2025-03-07T23:59:59-02:30.log"} {
 		if a := scanSegment(p, false); a.shape != mark+"t.log" {
@@ -1658,6 +1662,42 @@ func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
 		if len(single.Top) != 1 || single.Top[0].Display() != "sub-v2/part-{01,02,03}.csv" {
 			t.Fatalf("lone sub-v2 did not stay literal: %+v", single.Top)
 		}
+
+		// Corroborated day1..day9 beside day10..day30 must not inflate literal
+		// sibling counts into a category for unrelated folders (docs, notes).
+		mixed := slices.Clone(rows)
+		for _, dir := range []string{"docs", "notes"} {
+			for i := 1; i <= 5; i++ {
+				mixed = append(mixed, Example{Key: fmt.Sprintf("%s/item_%02d.txt", dir, i), Size: 100})
+			}
+		}
+		mixedSum, err := Compute(ctx, fromRows(mixed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotMixed := rowTitles(mixedSum)
+		for _, want := range []string{"30 day{1..30}/data.csv", "5 docs/item_{01..05}.txt", "5 notes/item_{01..05}.txt"} {
+			if !slices.Contains(gotMixed, want) {
+				t.Fatalf("mixed day1..30 + docs/notes missing %q: %v", want, gotMixed)
+			}
+		}
+		verifyOracle(t, mixed)
+
+		// Compound multi-token single-digit folders corroborated by wide siblings.
+		var compound []Example
+		for _, run := range []int{1, 10} {
+			for _, day := range []int{1, 2, 10, 11, 12} {
+				compound = append(compound, Example{Key: fmt.Sprintf("run%d_day%d/out.parquet", run, day), Size: 100})
+			}
+		}
+		compSum, err := Compute(ctx, fromRows(compound))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if compSum.Abstain || len(compSum.Top) != 1 || compSum.Top[0].Display() != "run{1,10}_day{1,2,10,11,12}/out.parquet" {
+			t.Fatalf("compound single-digit dirs: abstain=%v rows=%v", compSum.Abstain, rowTitles(compSum))
+		}
+		verifyOracle(t, compound)
 	})
 }
 

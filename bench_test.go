@@ -79,9 +79,13 @@ func mixedListing() []Example {
 			add("forms/%d/%c%s.dat", d+1, c, w)
 		}
 	}
+	reports := []string{
+		"align", "bases", "cover", "depth", "flags", "gains", "inset", "reads", "trims", "yield",
+		"audit", "bins", "check", "drift", "edges", "frame", "graph", "index", "merge", "score",
+	}
 	for _, sample := range []string{"amber", "basil", "cedar", "delta", "ember", "fjord", "grove", "heath"} {
-		for _, report := range []string{"align", "bases", "cover", "depth", "flags", "gains", "inset", "reads", "trims", "yield"} {
-			for n := range 25 {
+		for _, report := range reports {
+			for n := range 20 {
 				add("samples/%s/qc/%s_%02d.txt", sample, report, n)
 			}
 		}
@@ -132,9 +136,13 @@ func ordinaryListing() []Example {
 	for range 3000 {
 		add("objects/%s.bin", randomID(r, hex, 40))
 	}
+	reports := []string{
+		"align", "bases", "cover", "depth", "flags", "gains", "inset", "reads", "trims", "yield",
+		"audit", "bins", "check", "drift", "edges", "frame", "graph", "index", "merge", "score",
+	}
 	for _, sample := range []string{"amber", "basil", "cedar", "delta", "ember", "fjord", "grove", "heath"} {
-		for _, report := range []string{"align", "bases", "cover", "depth", "flags", "gains", "inset", "reads", "trims", "yield"} {
-			for n := 10; n < 35; n++ {
+		for _, report := range reports {
+			for n := 10; n < 30; n++ {
 				add("samples/%s/qc/%s_%02d.txt", sample, report, n)
 			}
 		}
@@ -237,7 +245,7 @@ func BenchmarkLearnAndRecount(b *testing.B) {
 			"1600 tiles/{name · >256 values}/part-{01,02,03,04}.parquet",
 			"200 bands/res{1,2,3,4}km_{001..050}.tif",
 			"600 levels/{0..5}/tile_{000..099}.png",
-			"2000 samples/{name · 8 values}/qc/{250 paths}",
+			"3200 samples/{name · 8 values}/qc/{>256 paths}",
 		})
 	})
 	b.Run("idfolders", func(b *testing.B) {
@@ -278,7 +286,7 @@ func BenchmarkLearnAndRecount(b *testing.B) {
 			"3360 logs/{2024-01-01..2024-01-28 · 28 values}/report_{001..120}.csv",
 			"4000 shards/{hex}/{hex}.json",
 			"3000 photos/IMG_{1000..3999}.jpg",
-			"2000 samples/{name · 8 values}/qc/{250 paths}",
+			"3200 samples/{name · 8 values}/qc/{>256 paths}",
 		})
 	})
 	b.Run("identical_512x20", func(b *testing.B) {
