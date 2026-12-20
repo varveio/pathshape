@@ -54,6 +54,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--folders` | `false` | Show immediate folders instead of patterns. |
 | `--patterns` | `false` | Show learned patterns even when the summary abstains. |
 | `--width N` | `0` | Table width in terminal columns (`0` for unlimited). |
+| `--no-color` | `false` | Disable ANSI color in terminal output (also disabled when stdout is not a terminal, `NO_COLOR` is set, or `TERM=dumb`). |
 | `--buffer BYTES` | `16777216` | In-memory stdin buffer before spilling to a temp file. |
 | `-h`, `--help` | `false` | Print usage, grouped flags, examples, and documentation URL to stdout. |
 | `--version` | `false` | Print binary version (falling back to Go build metadata when unstamped), commit, build date, algorithm version, rules format, and documentation URL. |
