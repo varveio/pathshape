@@ -456,88 +456,109 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 		return scan, "stdin", noop, nil
 	}
 
-	// Two-pass mode on stdin: buffer up to cfg.bufferSize in memory, spilling
-	// to a temporary file if input exceeds the buffer.
-	replay, cleanup, err := bufferOrSpill(ctx, stdin, cfg.bufferSize)
-	if err != nil {
-		return nil, "", noop, err
-	}
+	// Two-pass mode on stdin: stream Pass 1 through io.TeeReader while
+	// buffering up to cfg.bufferSize in memory (spilling to a temporary file
+	// if larger), so Pass 2 is the only replay read.
+	spill := &stdinSpill{limit: cfg.bufferSize}
+	pass := 0
 	scan := func(yield func(string, int64) error) error {
-		r, err := replay()
+		pass++
+		if pass == 1 {
+			r := io.TeeReader(ctxReader{ctx: ctx, r: stdin}, spill)
+			if err := parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield); err != nil {
+				return err
+			}
+			return spill.finish()
+		}
+		r, err := spill.open()
 		if err != nil {
 			return err
 		}
 		defer r.Close()
 		return parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield)
 	}
-	return scan, "stdin", cleanup, nil
+	return scan, "stdin", spill.cleanup, nil
 }
 
-func bufferOrSpill(ctx context.Context, r io.Reader, limit int64) (func() (io.ReadCloser, error), func(), error) {
-	var mem bytes.Buffer
-	var tmp *os.File
-	cleanupTemp := func() {
-		if tmp != nil {
-			name := tmp.Name()
-			_ = tmp.Close()
-			_ = os.Remove(name)
-			tmp = nil
-		}
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
 	}
-	buf := make([]byte, 32*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			cleanupTemp()
-			return nil, func() {}, err
-		}
-		n, err := r.Read(buf)
-		if n > 0 {
-			if tmp == nil && int64(mem.Len()+n) <= limit {
-				mem.Write(buf[:n])
-			} else {
-				if tmp == nil {
-					f, createErr := os.CreateTemp("", "pathshape-stdin-*")
-					if createErr != nil {
-						return nil, func() {}, fmt.Errorf("create temp spill file: %w", createErr)
-					}
-					tmp = f
-					if _, writeErr := tmp.Write(mem.Bytes()); writeErr != nil {
-						cleanupTemp()
-						return nil, func() {}, fmt.Errorf("spill stdin: %w", writeErr)
-					}
-					mem.Reset()
-				}
-				if _, writeErr := tmp.Write(buf[:n]); writeErr != nil {
-					cleanupTemp()
-					return nil, func() {}, fmt.Errorf("spill stdin: %w", writeErr)
-				}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	return c.r.Read(p)
+}
+
+type stdinSpill struct {
+	limit    int64
+	mem      bytes.Buffer
+	tmp      *os.File
+	tmpName  string
+	recorded bool
+}
+
+func (s *stdinSpill) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.tmp == nil && int64(s.mem.Len()+len(p)) <= s.limit {
+		return s.mem.Write(p)
+	}
+	if s.tmp == nil {
+		f, err := os.CreateTemp("", "pathshape-stdin-*")
 		if err != nil {
-			cleanupTemp()
-			return nil, func() {}, err
+			return 0, fmt.Errorf("create temp spill file: %w", err)
+		}
+		s.tmp = f
+		s.tmpName = f.Name()
+		if s.mem.Len() > 0 {
+			if _, err := s.tmp.Write(s.mem.Bytes()); err != nil {
+				return 0, fmt.Errorf("spill stdin: %w", err)
+			}
+			s.mem.Reset()
 		}
 	}
-
-	if tmp == nil {
-		data := mem.Bytes()
-		return func() (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(data)), nil
-		}, func() {}, nil
+	n, err := s.tmp.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("spill stdin: %w", err)
 	}
+	return n, nil
+}
 
-	name := tmp.Name()
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return nil, func() {}, err
+func (s *stdinSpill) finish() error {
+	if s.tmp != nil {
+		if err := s.tmp.Close(); err != nil {
+			s.tmp = nil
+			return err
+		}
+		s.tmp = nil
 	}
-	cleanup := func() { _ = os.Remove(name) }
-	return func() (io.ReadCloser, error) {
-		return os.Open(name)
-	}, cleanup, nil
+	s.recorded = true
+	return nil
+}
+
+func (s *stdinSpill) open() (io.ReadCloser, error) {
+	if !s.recorded {
+		return nil, errors.New("stdin replay requested before Pass 1 completed")
+	}
+	if s.tmpName != "" {
+		return os.Open(s.tmpName)
+	}
+	return io.NopCloser(bytes.NewReader(s.mem.Bytes())), nil
+}
+
+func (s *stdinSpill) cleanup() {
+	if s.tmp != nil {
+		_ = s.tmp.Close()
+		s.tmp = nil
+	}
+	if s.tmpName != "" {
+		_ = os.Remove(s.tmpName)
+		s.tmpName = ""
+	}
 }
 
 func walkLocalDir(root, prefix string) pathshape.Scan {

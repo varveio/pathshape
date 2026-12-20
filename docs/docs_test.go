@@ -54,6 +54,11 @@ func TestAmericanSpelling(t *testing.T) {
 	}
 }
 
+// britishAllowed are spellings required by external systems (not ours to choose).
+var britishAllowed = []string{
+	"cancelled()", // GitHub Actions built-in expression function
+}
+
 func checkSpellingFile(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.Open(path)
@@ -65,7 +70,11 @@ func checkSpellingFile(t *testing.T, path string) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(nil, 1<<20)
 	for lineNum := 1; sc.Scan(); lineNum++ {
-		if word := british.FindString(sc.Text()); word != "" {
+		line := sc.Text()
+		for _, allowed := range britishAllowed {
+			line = strings.ReplaceAll(line, allowed, "")
+		}
+		if word := british.FindString(line); word != "" {
 			t.Errorf("%s:%d: %q is British spelling; use American English", path, lineNum, word)
 		}
 	}

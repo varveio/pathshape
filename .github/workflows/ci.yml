@@ -40,6 +40,10 @@ jobs:
         run: |
           make build
           make build-bench
+      - name: Check release scripts and Python wrapper
+        run: |
+          bash -n scripts/release/*.sh
+          PATHSHAPE_BIN="$PWD/bin/pathshape" python3 -m unittest discover -v -s python/tests
 
   test:
     strategy:

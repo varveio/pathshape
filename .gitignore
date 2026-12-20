@@ -6,4 +6,6 @@
 *.test
 *.out
 *.prof
+__pycache__/
+*.pyc
 .DS_Store

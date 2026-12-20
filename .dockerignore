@@ -1,0 +1,6 @@
+.git
+bin
+dist
+python/__pycache__
+python/pathshape/__pycache__
+python/tests/__pycache__
