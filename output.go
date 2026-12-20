@@ -805,6 +805,9 @@ func (s Summary) folderList(full bool) []folder {
 		}
 		return list[i].name < list[j].name
 	})
+	if s.FoldersCapped && full && len(list) > folderCap {
+		list = list[:folderCap]
+	}
 	return list
 }
 
