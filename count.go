@@ -497,9 +497,10 @@ func ptr(n int64) *int64 { return &n }
 // MarshalJSON encodes unavailable measurements or omitted names as null where applicable.
 func (m Measure) MarshalJSON() ([]byte, error) {
 	x := struct {
-		Count int64  `json:"file_count"`
-		Size  *int64 `json:"size_bytes"`
-	}{m.Count, nil}
+		Count   int64  `json:"file_count"`
+		Size    *int64 `json:"size_bytes"`
+		Unsized int64  `json:"unsized_files,omitempty"`
+	}{m.Count, nil, m.Unsized}
 	if !m.Sizeless() {
 		x.Size = ptr(m.Size)
 	}

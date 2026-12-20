@@ -9,10 +9,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
@@ -85,7 +87,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitOK
 	}
 
-	if err := execute(ctx, cfg, stdin, stdout); err != nil {
+	if err := execute(ctx, cfg, stdin, stdout, stderr); err != nil {
 		var ue usageError
 		if errors.As(err, &ue) {
 			fmt.Fprintf(stderr, "pathshape: %v\n", ue.err)
@@ -186,7 +188,7 @@ Examples:
 	return cfg, nil
 }
 
-func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writer) error {
+func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr io.Writer) error {
 	var loadedRules *pathshape.Rules
 	if cfg.rulesFile != "" {
 		raw, err := os.ReadFile(cfg.rulesFile)
@@ -258,12 +260,15 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writ
 			return err
 		}
 	default:
-		// Two-pass exact pipeline: sample + learn, then recount (optionally parallel).
+		// Two-pass exact pipeline: sample + learn, then recount (optionally parallel),
+		// verifying that both passes observed the same set of (key, size) entries.
 		sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
+		var pass1 passFingerprint
 		if err := src(func(key string, size int64) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			pass1.add(key, size)
 			return sampler.Add(key, size)
 		}); err != nil {
 			return err
@@ -272,9 +277,19 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return err
 		}
-		summary, err = recountStream(ctx, rules, src, cfg.workers)
+		var pass2 passFingerprint
+		checkedSrc := func(yield func(string, int64) error) error {
+			return src(func(key string, size int64) error {
+				pass2.add(key, size)
+				return yield(key, size)
+			})
+		}
+		summary, err = recountStream(ctx, rules, checkedSrc, cfg.workers)
 		if err != nil {
 			return err
+		}
+		if pass1 != pass2 {
+			return errors.New("input changed between discovery and recount passes")
 		}
 	}
 
@@ -307,7 +322,35 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writ
 	} else if cfg.patterns {
 		opts.View = pathshape.ViewLayouts
 	}
-	return pathshape.WriteTable(stdout, summary, label, "", opts)
+	if err := pathshape.WriteTable(stdout, summary, label, "", opts); err != nil {
+		return err
+	}
+	if summary.Total.Unsized > 0 && !summary.Total.Sizeless() && stderr != nil {
+		unit := "files"
+		if summary.Total.Unsized == 1 {
+			unit = "file"
+		}
+		fmt.Fprintf(stderr, "note: %d %s had unknown size and are excluded from byte totals\n", summary.Total.Unsized, unit)
+	}
+	return nil
+}
+
+type passFingerprint struct {
+	entries int64
+	lo, hi  uint64
+}
+
+func (f *passFingerprint) add(key string, size int64) {
+	h := fnv.New128a()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(size))
+	_, _ = h.Write(buf[:])
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key))
+	sum := h.Sum(nil)
+	f.entries++
+	f.lo ^= binary.LittleEndian.Uint64(sum[:8])
+	f.hi ^= binary.LittleEndian.Uint64(sum[8:16])
 }
 
 func writeRules(w io.Writer, rules *pathshape.Rules) error {
@@ -436,10 +479,33 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 			scan := walkLocalDir(cfg.target, cfg.prefix)
 			return scan, filepath.Clean(cfg.target), noop, nil
 		}
-		scan := fileListingScan(cfg.target, cfg.input, cfg.nullDelim, cfg.prefix)
-		return scan, cfg.target, noop, nil
+		f, err := os.Open(cfg.target)
+		if err != nil {
+			return nil, "", noop, err
+		}
+		if info.Mode().IsRegular() {
+			scan := func(yield func(string, int64) error) error {
+				if _, err := f.Seek(0, io.SeekStart); err != nil {
+					return fmt.Errorf("rewind %s: %w", cfg.target, err)
+				}
+				return parseListing(ctxReader{ctx: ctx, r: f}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+			}
+			return scan, cfg.target, func() { _ = f.Close() }, nil
+		}
+		// Non-regular file (e.g. FIFO / process substitution): stream via spill buffer.
+		scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
+		if err != nil {
+			_ = f.Close()
+			return nil, "", noop, err
+		}
+		return scan, cfg.target, func() { spillCleanup(); _ = f.Close() }, nil
 	}
 
+	return openStreamSource(ctx, cfg, stdin, singlePass)
+}
+
+func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, singlePass bool) (pathshape.Scan, string, func(), error) {
+	noop := func() {}
 	if singlePass {
 		used := false
 		scan := func(yield func(string, int64) error) error {
@@ -447,12 +513,12 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 				return errors.New("stdin cannot be replayed in single-pass mode")
 			}
 			used = true
-			return parseListing(stdin, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+			return parseListing(ctxReader{ctx: ctx, r: stream}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
 		}
 		return scan, "stdin", noop, nil
 	}
 
-	// Two-pass mode on stdin: stream Pass 1 through io.TeeReader while
+	// Two-pass mode on a stream: read Pass 1 through io.TeeReader while
 	// buffering up to cfg.bufferSize in memory (spilling to a temporary file
 	// if larger), so Pass 2 is the only replay read.
 	spill := &stdinSpill{limit: cfg.bufferSize}
@@ -460,7 +526,7 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 	scan := func(yield func(string, int64) error) error {
 		pass++
 		if pass == 1 {
-			r := io.TeeReader(ctxReader{ctx: ctx, r: stdin}, spill)
+			r := io.TeeReader(ctxReader{ctx: ctx, r: stream}, spill)
 			if err := parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield); err != nil {
 				return err
 			}
@@ -471,7 +537,7 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 			return err
 		}
 		defer r.Close()
-		return parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+		return parseListing(ctxReader{ctx: ctx, r: r}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
 	}
 	return scan, "stdin", spill.cleanup, nil
 }
@@ -580,17 +646,6 @@ func walkLocalDir(root, prefix string) pathshape.Scan {
 			}
 			return yield(key, info.Size())
 		})
-	}
-}
-
-func fileListingScan(path, format string, nullDelim bool, prefix string) pathshape.Scan {
-	return func(yield func(string, int64) error) error {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return parseListing(f, format, nullDelim, prefix, yield)
 	}
 }
 
@@ -703,7 +758,7 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 		return left, n, false, nil
 	case "s3-ls":
 		trimmed := strings.TrimLeft(line, " ")
-		if strings.HasPrefix(trimmed, "PRE ") {
+		if strings.HasPrefix(trimmed, "PRE ") || strings.HasPrefix(trimmed, "Total Objects:") || strings.HasPrefix(trimmed, "Total Size:") {
 			return "", 0, true, nil
 		}
 		k, n, ok := parseS3LSLine(line)

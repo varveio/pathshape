@@ -8,11 +8,13 @@ COPY . .
 ARG VERSION=0.1.0-dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+RUN mkdir -m 1777 /out/tmp && \
+    CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
     -o /out/pathshape ./cmd/pathshape
 
 FROM scratch
+COPY --from=build /out/tmp /tmp
 COPY --from=build /out/pathshape /pathshape
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES /
 ENTRYPOINT ["/pathshape"]

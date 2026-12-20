@@ -2045,3 +2045,94 @@ func TestLargestFilesOmittedNamePathOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("incomplete_estimate_renders_shares_not_empty_folder", func(t *testing.T) {
+		s := NewSampler(16)
+		for i := range 50 {
+			if err := s.Add(fmt.Sprintf("runs/part-%06d.csv", i), 1024); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rules, err := Learn(ctx, s, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		est, err := rules.Summarize(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if est.Inference.Estimate == nil {
+			t.Fatal("expected incomplete sample estimate")
+		}
+		for _, all := range []bool{false, true} {
+			var out strings.Builder
+			if err := WriteTable(&out, est, "parts.tsv", "", TableOptions{All: all}); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if strings.Contains(got, "No pattern repeats here") || strings.Contains(got, "directly in this folder") {
+				t.Fatalf("all=%v: misleading estimate table:\n%s", all, got)
+			}
+			if !strings.Contains(got, "sample_estimate") || !strings.Contains(got, "~100%") || !strings.Contains(got, "runs/part-") {
+				t.Fatalf("all=%v: estimate table missing shares/pattern:\n%s", all, got)
+			}
+		}
+	})
+
+	t.Run("partial_bytes_outside_never_claim_100_percent", func(t *testing.T) {
+		entries := []Entry{
+			{Path: "data/part-0001.csv", Size: 100},
+			{Path: "data/part-0002.csv", Size: 100},
+			{Path: "data/part-0003.csv", Size: 100},
+			{Path: "data/part-0004.csv", Size: 100},
+			{Path: "README.md", Size: UnknownLength},
+		}
+		sum, err := Compute(ctx, FromSlice(entries))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := WriteTable(&out, sum, "mixed", "", TableOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if strings.Contains(got, "400 B (100%)") {
+			t.Fatalf("table falsely claimed 100%% of bytes when an outside file is unsized:\n%s", got)
+		}
+		if !strings.Contains(got, "1 unsized file") {
+			t.Fatalf("expected unsized file count in table:\n%s", got)
+		}
+		raw, err := json.Marshal(sum.Total)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"unsized_files":1`) {
+			t.Fatalf("expected unsized_files in Measure JSON, got %s", raw)
+		}
+	})
+
+	t.Run("forced_folders_view_uses_neutral_heading", func(t *testing.T) {
+		var entries []Entry
+		for i := 1; i <= 10; i++ {
+			entries = append(entries, Entry{Path: fmt.Sprintf("runs/part-%04d.csv", i), Size: 100})
+		}
+		sum, err := Compute(ctx, FromSlice(entries))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := WriteTable(&out, sum, "runs", "", TableOptions{View: ViewFolders}); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if strings.Contains(got, "No pattern sums this up") {
+			t.Fatalf("forced ViewFolders falsely said no pattern sums this up:\n%s", got)
+		}
+		if !strings.Contains(got, "1 pattern holds 100% of the files") {
+			t.Fatalf("unexpected forced folders heading:\n%s", got)
+		}
+	})
+}

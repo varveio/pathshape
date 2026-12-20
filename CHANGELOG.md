@@ -4,6 +4,18 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
+### Fixed
+
+- **Estimated table rendering (`WriteTable`):** Incomplete-sample estimates (`--estimate` above `InferenceSampleK` or with ineligible >4 KiB keys) now render estimated file shares, sample size, and `sample_estimate` method instead of treating zeroed exact measures as an empty folder.
+- **CLI cross-pass consistency (`cmd/pathshape`):** Regular listing files are now kept open and rewound via `Seek` instead of reopening by path, non-regular files (such as FIFOs) spill safely, and Pass 1 vs. Pass 2 entry fingerprints are verified across both single-worker and parallel `--workers` runs so changing inputs fail explicitly.
+- **Partial-size reporting (`output.go`, `count.go`, `cmd/pathshape`):** Omit misleading `(100%)` byte percentages when unsized files sit outside patterns, expose `unsized_files` (`omitempty`) in `Measure` JSON, and emit a stderr note in CLI table mode when sizes are partially unknown.
+- **Forced `--folders` view (`output.go`):** Use a neutral pattern-coverage heading when `--folders` is explicitly requested on a well-covered dataset instead of reporting `"No pattern sums this up"`.
+- **Immutable published rules (`learn.go`):** Deep-clone `Predicate` (`Segments`, `Alternatives`, `Folder`, `Fixed`) so mutating returned `Summary.Top[].Rule` cannot affect frozen `Rules`.
+- **Python wrapper (`python/pathshape`):** Consume caller iterables on the calling thread (fixing `sqlite3.Cursor` and other thread-affine iterators), drain stdout and stderr concurrently to avoid pipe deadlocks, isolate `BrokenPipeError` handling to `stdin.write()` so upstream generator errors propagate, and normalize leading `./` identically for string and `(path, size)` entries.
+- **CLI & packaging hygiene:** Skip `aws s3 ls --recursive --summarize` footer lines (`Total Objects:` / `Total Size:`), add a writable `/tmp` directory to the `scratch` `Dockerfile` for stdin spill, check every release script individually with `bash -n` in CI, pin `pack` checkout to `inputs.commit` in manual release dry runs, add `FuzzRulesJSON`, and reconcile `testdata/README.md` OpenNeuro ID (`ds000001`), `docs/cli.md`, `docs/testing.md`, and `AGENTS.md`.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

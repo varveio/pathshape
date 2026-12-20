@@ -38,13 +38,13 @@ PATHSHAPE_GENERATE_LAYOUTS=1 go test -count=1 -run TestGenerateLayoutFixtures .
 
 ## Fuzzing
 
-Fuzz targets cover key scanning, JSON rule decoding, field range bitmaps, and differential parity. Run any target with Go's native fuzzer:
+Fuzz targets cover key scanning, JSON rule decoding (`FuzzRulesJSON`), field range bitmaps, folder clustering, and differential parity. Run one target at a time with Go's native fuzzer:
 
 ```bash
-go test -fuzz=Fuzz -fuzztime=30s .
+go test -fuzz='^FuzzRulesJSON$' -fuzztime=30s .
 ```
 
-To target a specific fuzzer, list them with `go test -list '^Fuzz' .`.
+List all available fuzz targets with `go test -list '^Fuzz' .`.
 
 ## Benchmarks and cliff sweep
 

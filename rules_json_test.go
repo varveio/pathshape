@@ -441,3 +441,64 @@ func TestLargestOmittedNames(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestMutatingPublishedPredicateDoesNotCorruptRules(t *testing.T) {
+	ctx := context.Background()
+	var entries []Entry
+	for i := 1; i <= 8; i++ {
+		entries = append(entries, Entry{Path: fmt.Sprintf("runs/part-%04d.csv", i), Size: 100})
+	}
+	sampler := NewSampler(InferenceSampleK)
+	for _, e := range entries {
+		if err := sampler.Add(e.Path, e.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := Learn(ctx, sampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeJSON, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := rules.Recount(ctx, FromSlice(entries), UnknownCount)
+	if err != nil || len(first.Top) != 1 || first.Top[0].Rule == nil {
+		t.Fatalf("unexpected first recount: err=%v top=%+v", err, first.Top)
+	}
+	// Mutate returned public Rule slices in place.
+	first.Top[0].Rule.Segments[0].Shape = "corrupted"
+	if len(first.Top[0].Rule.Fixed) > 0 {
+		first.Top[0].Rule.Fixed[0] = "corrupted"
+	}
+
+	afterJSON, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(beforeJSON, afterJSON) {
+		t.Fatalf("mutating published Rule mutated frozen Rules:\nbefore: %s\nafter:  %s", beforeJSON, afterJSON)
+	}
+	second, err := rules.Recount(ctx, FromSlice(entries), UnknownCount)
+	if err != nil || second.Matched.Count != 8 {
+		t.Fatalf("second recount affected by mutation: err=%v matched=%+v", err, second.Matched)
+	}
+}
+
+func FuzzRulesJSON(f *testing.F) {
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"format":3,"algorithm_version":"sample-frozen-15","models":[]}`))
+	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-15"}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var r Rules
+		if err := json.Unmarshal(data, &r); err != nil {
+			return
+		}
+		_, _ = r.Recount(context.Background(), FromPaths([]string{
+			"a/part-0001.csv",
+			"a/part-0002.csv",
+			"README.md",
+		}), UnknownCount)
+	})
+}

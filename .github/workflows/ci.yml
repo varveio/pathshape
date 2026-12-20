@@ -42,8 +42,10 @@ jobs:
           make build-bench
       - name: Check release scripts and Python wrapper
         run: |
-          bash -n scripts/release/*.sh
-          PATHSHAPE_BIN="$PWD/bin/pathshape" python3 -m unittest discover -v -s python/tests
+          for f in scripts/release/*.sh; do
+            bash -n "$f"
+          done
+          PATHSHAPE_BIN="$PWD/bin/pathshape" python3 -W error -m unittest discover -v -s python/tests
 
   test:
     strategy:

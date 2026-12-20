@@ -324,11 +324,21 @@ func TestSamplerAnswersOutsideTheRowsAreThePreviousRelease(t *testing.T) {
 			} `json:"estimate"`
 		} `json:"inference"`
 	}
+	type prevMeasure struct {
+		Files int64  `json:"file_count"`
+		Bytes *int64 `json:"size_bytes"`
+	}
+	type prevFolder struct {
+		Kind    string      `json:"kind"`
+		Name    string      `json:"name"`
+		Nearest string      `json:"nearest"`
+		Measure prevMeasure `json:"measure"`
+	}
 	type compute struct {
-		Totals  any  `json:"descriptive_totals"`
-		Folders any  `json:"immediate_folders"`
-		Largest any  `json:"largest_files"`
-		Abstain bool `json:"abstain"`
+		Totals  prevMeasure  `json:"descriptive_totals"`
+		Folders []prevFolder `json:"immediate_folders"`
+		Largest any          `json:"largest_files"`
+		Abstain bool         `json:"abstain"`
 	}
 	prev, got := previousRecord(t), goldenOf(t)
 	var prevEstimate, gotEstimate estimate
@@ -398,9 +408,13 @@ func previousRecord(t *testing.T) goldenRecord {
 
 // sampleJSON encodes r without its rules and answers. Encodings are
 // compared, as an Example keeps a digest that JSON leaves out.
+// Unsized counts are cleared here because the historical main.json snapshot
+// predates Measure's unsized_files JSON field (TestSamplerRulesAndAnswers
+// verifies unsized_files on the current golden output).
 func sampleJSON(t *testing.T, r goldenRecord) []byte {
 	t.Helper()
 	r.Rules, r.Estimate, r.Compute = nil, nil, nil
+	r.Files.Unsized, r.Eligible.Unsized = 0, 0
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		t.Fatal(err)

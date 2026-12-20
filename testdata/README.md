@@ -2,7 +2,7 @@
 
 This directory contains regression fixtures for pathshape's discovery, recount, and table renderer:
 
-- `inputs/` — compressed path listings (`*.tsv.gz`) and reference summaries (`*.json.gz`) derived from public scientific datasets (1000 Genomes Project, OpenNeuro BIDS ds000224, and CMIP6). See [NOTICE](../NOTICE) for dataset licenses and attributions.
+- `inputs/` — compressed path listings (`*.tsv.gz`) and reference summaries (`*.json.gz`) derived from public scientific datasets (1000 Genomes Project, OpenNeuro BIDS ds000001, and CMIP6). See [NOTICE](../NOTICE) for dataset licenses and attributions.
 - `tables/` — golden terminal tables replayed by `TestPinnedTables` in [golden_test.go](../golden_test.go).
 - `layouts/` — deterministic synthetic listings (`*.tsv`) and golden tables (`*.txt`) covering specific structural layouts, replayed by `TestLayoutFixtures` in [golden_test.go](../golden_test.go).
 

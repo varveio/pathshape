@@ -233,3 +233,68 @@ func TestCLIEmitRulesStdoutAndS3PREAndSymlink(t *testing.T) {
 		t.Fatalf("symlink target exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
 	}
 }
+
+func TestCLIEstimateIncompleteAndS3SummarizeAndPartialNote(t *testing.T) {
+	// Trigger incomplete-sample estimate quickly with a >4 KiB ineligible key.
+	var estIn strings.Builder
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&estIn, "1024\truns/part-%04d.csv\n", i)
+	}
+	fmt.Fprintf(&estIn, "1024\t%s.bin\n", strings.Repeat("x", 5000))
+
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--estimate"}, strings.NewReader(estIn.String()), &out, &errBuf); code != exitOK {
+		t.Fatalf("--estimate exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "No pattern repeats here") || !strings.Contains(out.String(), "sample_estimate") {
+		t.Fatalf("unexpected --estimate table:\n%s", out.String())
+	}
+
+	// aws s3 ls --recursive --summarize footer lines should be skipped cleanly.
+	s3 := strings.Join([]string{
+		"2026-03-01 12:00:00       1024 runs/part-0001.parquet",
+		"2026-03-01 12:00:00       1024 runs/part-0002.parquet",
+		"2026-03-01 12:00:00       1024 runs/part-0003.parquet",
+		"",
+		"Total Objects: 3",
+		"   Total Size: 3072",
+	}, "\n") + "\n"
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader(s3), &out, &errBuf); code != exitOK {
+		t.Fatalf("s3 --summarize exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total.Count != 3 || sum.Total.Size != 3072 {
+		t.Fatalf("unexpected s3 --summarize totals: %+v", sum.Total)
+	}
+
+	// Partial sizes emit a stderr note and omit misleading 100% byte share.
+	partial := "100\tdata/part-0001.csv\n100\tdata/part-0002.csv\n100\tdata/part-0003.csv\n100\tdata/part-0004.csv\n-1\tREADME.md\n"
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), nil, strings.NewReader(partial), &out, &errBuf); code != exitOK {
+		t.Fatalf("partial exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "400 B (100%)") || !strings.Contains(errBuf.String(), "unknown size") {
+		t.Fatalf("unexpected partial output:\nstdout=%s\nstderr=%s", out.String(), errBuf.String())
+	}
+}
+
+func TestCLIPassFingerprintDetectsChangedInput(t *testing.T) {
+	var fp1, fp2 passFingerprint
+	fp1.add("runs/part-0001.csv", 100)
+	fp1.add("runs/part-0002.csv", 200)
+	fp2.add("runs/part-0002.csv", 200)
+	fp2.add("runs/part-0001.csv", 100)
+	if fp1 != fp2 {
+		t.Fatalf("passFingerprint must be order-independent: %+v != %+v", fp1, fp2)
+	}
+	fp2.add("runs/part-0003.csv", 300)
+	if fp1 == fp2 {
+		t.Fatal("passFingerprint failed to detect added entry")
+	}
+}

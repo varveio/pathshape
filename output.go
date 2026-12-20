@@ -132,8 +132,15 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 	p.wrap(terminal(label)+"  "+p.bound+files(s.Total.Count), total)
 
 	groups := tableGroups(s.Top)
+	if s.Inference.Estimate != nil {
+		p.estimate(s, groups, options)
+		_, err := io.WriteString(w, strings.Join(p.lines, "\n")+"\n")
+		return err
+	}
+
 	selected, rest := budgetGroups(groups, s.Total)
-	layouts := !s.Abstain && sumsUp(selected, s.Total, s.Others)
+	summarized := !s.Abstain && sumsUp(selected, s.Total, s.Others)
+	layouts := summarized
 	switch {
 	case options.View == ViewFolders:
 		layouts = false
@@ -170,7 +177,7 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 		}
 		p.layouts(s, groups, selected, rest, options)
 	default:
-		p.folders(s, groups, options)
+		p.folders(s, groups, options, options.View == ViewFolders && summarized)
 	}
 
 	_, err := io.WriteString(w, strings.Join(p.lines, "\n")+"\n")
@@ -414,17 +421,23 @@ func (p *page) coverage(s Summary, layouts int, full bool) {
 	}
 	head := fmt.Sprintf("  %s %s %s (%s)", plural(layouts, "pattern"), verb, p.bound+files(s.Matched.Count), share(s.Matched.Count, s.Total.Count))
 	bytes := p.size(s.Matched, p.bound)
+	unit := "logical bytes"
+	if s.OnDisk {
+		unit = "space on disk"
+	}
 	switch {
 	case full && (s.Matched.Sizeless() || s.Total.Sizeless()):
-		unit := "logical bytes"
-		if s.OnDisk {
-			unit = "space on disk"
-		}
 		bytes += " (an unknown share of " + unit + ")"
+	case full && s.Total.Unsized > s.Matched.Unsized:
+		bytes += " of known " + unit + " (" + plural(int(s.Total.Unsized), "unsized file") + ")"
 	case full && s.Total.Size == 0:
 		bytes = p.bound + "0 B of " + p.bound + "0 B"
 	case !s.Matched.Sizeless():
-		bytes += " (" + byteShare(s.Matched, s.Total) + ")"
+		if s.Total.Unsized > s.Matched.Unsized {
+			bytes += " of known " + unit + " (" + plural(int(s.Total.Unsized), "unsized file") + ")"
+		} else {
+			bytes += " (" + byteShare(s.Matched, s.Total) + ")"
+		}
 	}
 	parts := []string{bytes}
 	if s.Inference.SampleSize != nil {
@@ -530,18 +543,140 @@ func (p *page) largestFiles(largest []Example) {
 	p.put(line)
 }
 
+// estimate prints the table of an incomplete-sample estimate: estimated file
+// shares learned from the sample without exact recount counts, byte totals,
+// outside totals, or folder rollups.
+func (p *page) estimate(s Summary, groups []group, options TableOptions) {
+	est := s.Inference.Estimate
+	sampled := est.Uniform + est.Heavy
+	if s.Inference.SampleSize != nil {
+		sampled = *s.Inference.SampleSize
+	}
+	if len(groups) == 0 {
+		p.put(fmt.Sprintf("  Estimated from %s sampled names (%s): no repeating patterns found.", count(sampled), terminal(s.Inference.Method)))
+		p.largestFiles(s.Largest)
+		return
+	}
+
+	verb := "hold"
+	if len(groups) == 1 {
+		verb = "holds"
+	}
+	p.wrap(
+		fmt.Sprintf("  Estimated from %s sampled names (%s): %s %s %s of files",
+			count(sampled), terminal(s.Inference.Method), plural(len(groups), "pattern"), verb, formatEstimateShare(est.Covered)),
+		[]string{"exact counts and bytes require two-pass recount"},
+	)
+
+	shown := groups
+	var folded []group
+	if !options.All && len(groups) > 10 {
+		shown, folded = groups[:10], groups[10:]
+	}
+
+	p.put("      SHARE  PATTERN")
+	for gi, g := range shown {
+		var groupShare float64
+		for _, row := range g.rows {
+			if row.Share != nil {
+				groupShare += *row.Share
+			}
+		}
+		if groupShare > 1 {
+			groupShare = 1
+		}
+		title := g.title
+		if len(g.rows) > 1 && len(g.suffixes) > 0 {
+			title = "per suffix: " + title
+		}
+		rowLine := fmt.Sprintf("  %9s  %s", formatEstimateShare(groupShare), terminal(title))
+		if p.width > 0 && cells(rowLine) > p.width {
+			rowLine = truncateLine(rowLine, p.width)
+		}
+		p.put(rowLine)
+		if gi == 0 && len(g.rows) > 0 && len(g.rows[0].Examples) > 0 {
+			ex := fmt.Sprintf("%13se.g. %s", "", terminalPath(g.rows[0].Examples[0]))
+			if p.width > 0 && cells(ex) > p.width {
+				ex = truncateLine(ex, p.width)
+			}
+			p.put(ex)
+		}
+	}
+	if len(folded) > 0 {
+		var foldedShare float64
+		for _, g := range folded {
+			for _, row := range g.rows {
+				if row.Share != nil {
+					foldedShare += *row.Share
+				}
+			}
+		}
+		if foldedShare > 1 {
+			foldedShare = 1
+		}
+		p.put(fmt.Sprintf("  + %s · %s of files · --all shows them", plural(len(folded), "smaller pattern"), formatEstimateShare(foldedShare)))
+	}
+	p.largestFiles(s.Largest)
+}
+
+func formatEstimateShare(f float64) string {
+	switch {
+	case f <= 0:
+		return "0%"
+	case f < 0.005:
+		return "<1%"
+	case f >= 0.995 && f < 1:
+		return ">99%"
+	default:
+		return fmt.Sprintf("~%.0f%%", f*100)
+	}
+}
+
+func truncateLine(line string, width int) string {
+	if width <= 1 || cells(line) <= width {
+		return line
+	}
+	var b strings.Builder
+	used := 0
+	for _, r := range line {
+		w := cells(string(r))
+		if used+w >= width {
+			break
+		}
+		b.WriteRune(r)
+		used += w
+	}
+	b.WriteRune('…')
+	return b.String()
+}
+
 // folders prints the folders under TARGET by size, where no layout sums
-// it up.
-func (p *page) folders(s Summary, groups []group, options TableOptions) {
+// it up or when ViewFolders was explicitly requested.
+func (p *page) folders(s Summary, groups []group, options TableOptions, forced bool) {
 	found := len(groups)
 	if s.Abstain {
 		p.put(abstentionLine)
 		found = len(s.Top)
 	}
-	if s.Matched.Count == 0 {
+	switch {
+	case forced:
+		verb := "hold"
+		if found == 1 {
+			verb = "holds"
+		}
+		if s.Total.Unsized > s.Matched.Unsized {
+			p.put(fmt.Sprintf("  %s %s %s of the files (%s of known bytes; %s)", plural(found, "pattern"), verb, share(s.Matched.Count, s.Total.Count), p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file")))
+		} else {
+			p.put(fmt.Sprintf("  %s %s %s of the files · %s of the bytes", plural(found, "pattern"), verb, share(s.Matched.Count, s.Total.Count), byteShare(s.Matched, s.Total)))
+		}
+	case s.Matched.Count == 0:
 		p.put("  No pattern repeats here.")
-	} else {
-		p.put(fmt.Sprintf("  No pattern sums this up: %d found · %s of the files · %s of the bytes", found, share(s.Matched.Count, s.Total.Count), byteShare(s.Matched, s.Total)))
+	default:
+		if s.Total.Unsized > s.Matched.Unsized {
+			p.put(fmt.Sprintf("  No pattern sums this up: %d found · %s of the files · %s of known bytes (%s)", found, share(s.Matched.Count, s.Total.Count), p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file")))
+		} else {
+			p.put(fmt.Sprintf("  No pattern sums this up: %d found · %s of the files · %s of the bytes", found, share(s.Matched.Count, s.Total.Count), byteShare(s.Matched, s.Total)))
+		}
 	}
 
 	shown := p.folderTable(s, options)

@@ -416,6 +416,31 @@ func (r *Rules) leaves() ([]*model, map[string]bool, int) {
 	return cloneModels(r.models), maps.Clone(r.reasons), r.distinct
 }
 
+func clonePredicate(src *Predicate) *Predicate {
+	if src == nil {
+		return nil
+	}
+	p := *src
+	p.Segments = slices.Clone(src.Segments)
+	p.Fixed = slices.Clone(src.Fixed)
+	if src.Alternatives != nil {
+		p.Alternatives = make([][]SegmentRule, len(src.Alternatives))
+		for i, alt := range src.Alternatives {
+			p.Alternatives[i] = slices.Clone(alt)
+		}
+	}
+	if src.Folder != nil {
+		p.Folder = &FolderRule{
+			Parent: src.Folder.Parent,
+			Key:    src.Folder.Key,
+			Names:  slices.Clone(src.Folder.Names),
+			Inner:  slices.Clone(src.Folder.Inner),
+			Tails:  slices.Clone(src.Folder.Tails),
+		}
+	}
+	return &p
+}
+
 func cloneModels(models []*model) []*model {
 	if models == nil {
 		return nil
@@ -423,10 +448,10 @@ func cloneModels(models []*model) []*model {
 	out := make([]*model, len(models))
 	for i, m := range models {
 		c := *m
-		p := *m.row.Rule
-		p.Fixed = slices.Clone(p.Fixed)
-		p.Alternatives = slices.Clone(p.Alternatives)
-		c.row.Rule = &p
+		c.row.Rule = clonePredicate(m.row.Rule)
+		if m.folder != nil && c.row.Rule != nil && c.row.Rule.Folder != nil {
+			c.folder = c.row.Rule.Folder
+		}
 		c.alternatives = slices.Clone(m.alternatives)
 		out[i] = &c
 	}

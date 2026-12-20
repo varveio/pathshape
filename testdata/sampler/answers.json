@@ -69,7 +69,8 @@
     },
     "descriptive_totals": {
       "file_count": 600,
-      "size_bytes": 1387312
+      "size_bytes": 1387312,
+      "unsized_files": 67
     },
     "distinct": 1,
     "top": [
@@ -142,7 +143,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 86,
-          "size_bytes": 218648
+          "size_bytes": 218648,
+          "unsized_files": 10
         }
       },
       {
@@ -151,7 +153,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 86,
-          "size_bytes": 214823
+          "size_bytes": 214823,
+          "unsized_files": 10
         }
       },
       {
@@ -160,7 +163,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 86,
-          "size_bytes": 194483
+          "size_bytes": 194483,
+          "unsized_files": 10
         }
       },
       {
@@ -169,7 +173,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 86,
-          "size_bytes": 180965
+          "size_bytes": 180965,
+          "unsized_files": 9
         }
       },
       {
@@ -178,7 +183,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 86,
-          "size_bytes": 176870
+          "size_bytes": 176870,
+          "unsized_files": 9
         }
       },
       {
@@ -187,7 +193,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 85,
-          "size_bytes": 206633
+          "size_bytes": 206633,
+          "unsized_files": 10
         }
       },
       {
@@ -196,7 +203,8 @@
         "kind": "folder",
         "measure": {
           "file_count": 85,
-          "size_bytes": 194890
+          "size_bytes": 194890,
+          "unsized_files": 9
         }
       }
     ],
@@ -212,7 +220,8 @@
     },
     "descriptive_totals": {
       "file_count": 600,
-      "size_bytes": 1387312
+      "size_bytes": 1387312,
+      "unsized_files": 67
     },
     "covered": {
       "file_count": 0.665,
@@ -238,7 +247,8 @@
         "template": "set-{1}/part-{2}.csv",
         "measure": {
           "file_count": 399,
-          "size_bytes": 987745
+          "size_bytes": 987745,
+          "unsized_files": 67
         },
         "group": 1,
         "fields": [

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -53,6 +55,37 @@ class TestPathshapePythonWrapper(unittest.TestCase):
         self.assertEqual(summary["descriptive_totals"]["file_count"], 6)
         self.assertEqual(summary["descriptive_totals"]["size_bytes"], 2100)
 
+    def test_summarize_leading_dot_slash_parity(self) -> None:
+        paths = ["./a/item-01.csv", "./a/item-02.csv", "./a/item-03.csv"]
+        weighted = [(p, 100) for p in paths]
+        s_paths = pathshape.summarize(paths, prefix="a")
+        s_weighted = pathshape.summarize(weighted, prefix="a")
+        self.assertEqual(s_paths["descriptive_totals"]["file_count"], 3)
+        self.assertEqual(s_weighted["descriptive_totals"]["file_count"], 3)
+
+    def test_upstream_broken_pipe_propagates(self) -> None:
+        def failing_records():
+            yield "runs/part-0001.csv"
+            raise BrokenPipeError("upstream stopped")
+
+        with self.assertRaisesRegex(BrokenPipeError, "upstream stopped"):
+            pathshape.summarize(failing_records())
+
+    def test_sqlite_cursor_same_thread(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE files (path TEXT, size INTEGER)")
+            conn.executemany(
+                "INSERT INTO files VALUES (?, ?)",
+                [(f"batch/part-{i:03d}.parquet", 1024) for i in range(1, 9)],
+            )
+            cursor = conn.execute("SELECT path, size FROM files")
+            summary = pathshape.summarize(cursor)
+            self.assertEqual(summary["descriptive_totals"]["file_count"], 8)
+            self.assertEqual(summary["descriptive_totals"]["size_bytes"], 8192)
+        finally:
+            conn.close()
+
     def test_summarize_empty(self) -> None:
         summary = pathshape.summarize([])
         self.assertEqual(summary["descriptive_totals"]["file_count"], 0)
@@ -67,7 +100,7 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             self.assertEqual(summary["descriptive_totals"]["file_count"], 5)
             self.assertEqual(summary["descriptive_totals"]["size_bytes"], 25)
 
-    def test_build_wheel_smoke(self) -> None:
+    def test_build_wheel_and_run_bundled_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "packages" / "linux_amd64"
             pkg.mkdir(parents=True)
@@ -91,12 +124,34 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             wheels = list(out.glob("*.whl"))
             self.assertEqual(len(wheels), 1)
             self.assertIn("0.1.0rc1-py3-none-manylinux_2_17_x86_64", wheels[0].name)
+            extract = Path(tmp) / "site"
             with zipfile.ZipFile(wheels[0]) as zf:
                 names = set(zf.namelist())
                 self.assertIn("pathshape/__init__.py", names)
                 self.assertIn("pathshape/_bin/pathshape", names)
                 self.assertIn("pathshape-0.1.0rc1.dist-info/RECORD", names)
                 self.assertIn("pathshape-0.1.0rc1.dist-info/entry_points.txt", names)
+                zf.extractall(extract)
+            bundled = extract / "pathshape" / "_bin" / "pathshape"
+            bundled.chmod(bundled.stat().st_mode | stat.S_IXUSR)
+
+            # Verify the extracted wheel resolves and executes its bundled binary with PATHSHAPE_BIN unset.
+            if sys.platform.startswith("linux"):
+                env = {k: v for k, v in os.environ.items() if k != "PATHSHAPE_BIN"}
+                env["PYTHONPATH"] = str(extract)
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import pathshape; s = pathshape.summarize(['a/1.txt','a/2.txt','a/3.txt']); "
+                        "assert s['descriptive_totals']['file_count'] == 3, s",
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
 
 if __name__ == "__main__":

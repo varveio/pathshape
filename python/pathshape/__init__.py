@@ -58,6 +58,10 @@ def summarize(
 ) -> dict[str, Any]:
     """Summarize an iterable of path strings or (path, size) tuples.
 
+    Iterates ``entries`` on the calling thread so thread-affine iterators
+    (such as ``sqlite3.Cursor``) work safely, drains subprocess stdout and
+    stderr concurrently, and propagates any exception raised by ``entries``.
+
     Returns the parsed JSON Summary dictionary produced by the pathshape CLI.
     """
     it = iter(entries)
@@ -73,6 +77,8 @@ def summarize(
     else:
         args.append("-0")
 
+    first_payload = _encode_entry(first, weighted)
+
     with subprocess.Popen(
         [str(binary_path()), *args],
         stdin=subprocess.PIPE,
@@ -81,32 +87,50 @@ def summarize(
     ) as proc:
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
-        write_err: list[BaseException] = []
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
 
-        def _writer() -> None:
+        def _drain(stream: Any, dest: list[bytes]) -> None:
             try:
-                _write_entry(proc.stdin, first, weighted)
-                for item in it:
-                    _write_entry(proc.stdin, item, weighted)
-            except BrokenPipeError:
-                pass
-            except BaseException as exc:  # noqa: BLE001
-                write_err.append(exc)
+                dest.append(stream.read())
             finally:
                 try:
-                    proc.stdin.close()
+                    stream.close()
                 except OSError:
                     pass
 
-        thread = threading.Thread(target=_writer, daemon=True)
-        thread.start()
-        stdout_bytes = proc.stdout.read()
-        stderr_bytes = proc.stderr.read()
-        code = proc.wait()
-        thread.join()
+        out_thread = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks), daemon=True)
+        err_thread = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
+        out_thread.start()
+        err_thread.start()
 
-    if write_err:
-        raise write_err[0]
+        caller_exc: BaseException | None = None
+        try:
+            if _write_bytes(proc.stdin, first_payload):
+                for item in it:
+                    payload = _encode_entry(item, weighted)
+                    if not _write_bytes(proc.stdin, payload):
+                        break
+        except BaseException as exc:  # noqa: BLE001
+            caller_exc = exc
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            code = proc.wait()
+            out_thread.join()
+            err_thread.join()
+
+    if caller_exc is not None:
+        raise caller_exc
+
+    stdout_bytes = b"".join(stdout_chunks)
+    stderr_bytes = b"".join(stderr_chunks)
     if code != 0:
         msg = stderr_bytes.decode("utf-8", errors="replace").strip() or f"pathshape exited with status {code}"
         raise PathshapeError(msg, exit_code=code)
@@ -153,20 +177,32 @@ def _common_args(
     return args
 
 
-def _write_entry(stream: Any, item: Entry, weighted: bool) -> None:
+def _encode_entry(item: Entry, weighted: bool) -> bytes:
     if weighted:
         if not isinstance(item, tuple) or len(item) != 2:
             raise TypeError(f"expected (path, size) tuple, got {type(item).__name__}")
         path, size = item
+        if not isinstance(path, str):
+            raise TypeError(f"expected str path in (path, size) tuple, got {type(path).__name__}")
         if "\n" in path or "\r" in path or "\x00" in path:
             raise ValueError("weighted pathshape entries cannot contain newline or NUL bytes")
-        stream.write(f"{int(size)}\t{path}\n".encode("utf-8"))
-    else:
-        if not isinstance(item, str):
-            raise TypeError(f"expected str path, got {type(item).__name__}")
-        if "\x00" in item:
-            raise ValueError("pathshape entries cannot contain NUL bytes")
-        stream.write(item.encode("utf-8") + b"\x00")
+        if path.startswith("./"):
+            path = path[2:]
+        return f"{int(size)}\t{path}\n".encode("utf-8")
+    if not isinstance(item, str):
+        raise TypeError(f"expected str path, got {type(item).__name__}")
+    if "\x00" in item:
+        raise ValueError("pathshape entries cannot contain NUL bytes")
+    return item.encode("utf-8") + b"\x00"
+
+
+def _write_bytes(stream: Any, payload: bytes) -> bool:
+    """Write payload to subprocess stdin; return False only if the child pipe closed."""
+    try:
+        stream.write(payload)
+        return True
+    except BrokenPipeError:
+        return False
 
 
 def _run_json(args: list[str], stdin_data: bytes | None) -> dict[str, Any]:

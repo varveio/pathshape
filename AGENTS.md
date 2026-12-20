@@ -18,9 +18,9 @@ Read [docs/architecture.md](docs/architecture.md) for the full invariants and me
 Never break these invariants:
 
 - **One owner per file:** Every path matches at most one row (by `claimOrder`). `Matched + Outside == Total` in file count and known bytes for additive inventories.
-- **Exact parity across execution paths:** `Compute`, `Learn` -> `Recount`, JSON-serialized `Rules` -> `Recount`, and sharded `CountLane` + `ScopeTally.Merge` must produce identical summaries. `TestDifferentialMatrix` enforces this.
+- **Exact parity across execution paths:** `Compute`, `Learn` -> `Recount`, JSON-serialized `Rules` -> `Recount`, and sharded `CountLane` + `ScopeTally.Merge` must produce identical per-rule counts and known byte totals (subject to the documented 4,096-folder parallel route cap and `UnknownCount` gap-count bound in [docs/architecture.md](docs/architecture.md#exact-recount-and-field-evidence)). `TestDifferentialMatrix` enforces this.
 - **Order independence:** `Sampler.Merge`, `Count.Fold`, `ScopeTally.Merge`, and corroboration rules must not depend on input or shard arrival order.
-- **Bounded memory:** Never add an unbounded map or slice over raw keys, unique field values, or folder names.
+- **Bounded discovery and field state:** Never add an unbounded map or slice over raw keys or unique field values. (`ScopeTally` scales `O(C)` with distinct immediate folders; see [docs/architecture.md](docs/architecture.md#complexity-and-memory-bounds).)
 - **Safe untrusted input:** Treat all paths and JSON `Rules` as untrusted. Reject malformed or unsupported rules during `json.Unmarshal`. Never follow symlinks or read file contents in `cmd/pathshape`.
 - **Versioning:** Bump `countVersion` (`AlgorithmVersion`) and `estimateVersion` (`EstimateVersion`) when a change alters learned rules or recount output on the same input. Bump `RulesFormat` only when the JSON wire schema changes incompatibly.
 
