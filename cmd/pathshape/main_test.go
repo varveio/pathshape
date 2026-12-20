@@ -8,10 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/varveio/pathshape"
 )
@@ -120,7 +123,7 @@ func TestCLIEstimateAndExitCodes(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.HasSuffix(errBuf.String(), homeURL+"\n") {
+	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.HasSuffix(errBuf.String(), "Docs: "+homeURL+"\n") {
 		t.Fatalf("--help exit=%d stderr=%q", code, errBuf.String())
 	}
 
@@ -302,5 +305,74 @@ func TestCLIPassFingerprintDetectsChangedInput(t *testing.T) {
 	fp2.add("runs/part-0003.csv", 300)
 	if fp1 == fp2 {
 		t.Fatal("passFingerprint failed to detect added entry")
+	}
+}
+
+func TestCLIInterruptUnblocksStdin(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var out, errBuf bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, nil, pr, &out, &errBuf)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+
+	select {
+	case code := <-done:
+		if code != exitError {
+			t.Fatalf("canceled stdin exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("run blocked on stdin after context cancellation")
+	}
+}
+
+func TestCLIWalkSkipsUnreadableSubdir(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 0000 permission test requires non-root Unix")
+	}
+	dir := t.TempDir()
+	goodDir := filepath.Join(dir, "logs")
+	badDir := filepath.Join(dir, "restricted")
+	if err := os.MkdirAll(goodDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		if err := os.WriteFile(filepath.Join(goodDir, fmt.Sprintf("app-%04d.log", i)), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "hidden.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(badDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(badDir, 0o755) })
+
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--json", dir}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("walk with unreadable subdir exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if sum.Total.Count != 4 {
+		t.Fatalf("file_count=%d, want 4", sum.Total.Count)
+	}
+	if !strings.Contains(errBuf.String(), "warning: skipping") {
+		t.Fatalf("expected warning about skipped unreadable directory, got stderr=%q", errBuf.String())
 	}
 }

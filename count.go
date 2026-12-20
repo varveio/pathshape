@@ -37,7 +37,7 @@ type ScopeFigures struct {
 	FoldersOverlap bool
 }
 
-// Count is the exact count of a Bucket listing against Rules on any
+// Count is the exact count of a path listing against Rules on any
 // number of lanes (Rules.Count): each lane counts the files it is given,
 // and Summary merges them into what Recount gives when one lane reads
 // them all in key order, given the scope's figures. The rows are shared

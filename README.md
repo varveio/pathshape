@@ -88,7 +88,7 @@ aws s3 ls s3://my-bucket/ --recursive | pathshape --estimate
 pathshape --json /path/to/data
 ```
 
-See [CLI reference](docs/cli.md) for input formats, stdin buffering, flags, and exit codes.
+Note: saved rules pin the sibling folder names seen for repeated-folder patterns during learning, so newly added sibling folders appear in `Outside` on later `--rules` replays until rules are re-learned. See [CLI reference](docs/cli.md) for input formats, stdin buffering, flags, and exit codes.
 
 ## Go library quickstart
 

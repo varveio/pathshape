@@ -601,7 +601,7 @@ func setOf(list []string) map[string]bool {
 	return set
 }
 
-// Recount counts every file of a Bucket's listing that scan replays, in
+// Recount counts every file of a path listing that scan replays, in
 // key order, against the rules: the exact count, as Compute's second pass
 // makes it. Scan gives whole keys, each in the rules' scope, and sizes
 // nonnegative or UnknownLength: at most files of them, a bound such as the

@@ -2067,17 +2067,26 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 		if est.Inference.Estimate == nil {
 			t.Fatal("expected incomplete sample estimate")
 		}
-		for _, all := range []bool{false, true} {
+		for _, tc := range []struct {
+			name string
+			opts TableOptions
+		}{
+			{name: "default", opts: TableOptions{}},
+			{name: "all", opts: TableOptions{All: true}},
+			{name: "fields", opts: TableOptions{Fields: true}},
+			{name: "folders", opts: TableOptions{View: ViewFolders}},
+			{name: "patterns", opts: TableOptions{View: ViewLayouts}},
+		} {
 			var out strings.Builder
-			if err := WriteTable(&out, est, "parts.tsv", "", TableOptions{All: all}); err != nil {
-				t.Fatal(err)
+			if err := WriteTable(&out, est, "parts.tsv", "", tc.opts); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
 			}
 			got := out.String()
 			if strings.Contains(got, "No pattern repeats here") || strings.Contains(got, "directly in this folder") {
-				t.Fatalf("all=%v: misleading estimate table:\n%s", all, got)
+				t.Fatalf("%s: misleading estimate table:\n%s", tc.name, got)
 			}
 			if !strings.Contains(got, "sample_estimate") || !strings.Contains(got, "~100%") || !strings.Contains(got, "runs/part-") {
-				t.Fatalf("all=%v: estimate table missing shares/pattern:\n%s", all, got)
+				t.Fatalf("%s: estimate table missing shares/pattern:\n%s", tc.name, got)
 			}
 		}
 	})

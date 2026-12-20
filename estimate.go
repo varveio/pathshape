@@ -88,7 +88,7 @@ func (r *Rules) relative(items []sampleItem) ([]sampleItem, error) {
 	return out, nil
 }
 
-// replay is a scan of a Bucket's files in memory; tallied, it counts them
+// replay is an in-memory scan of sampled files; tallied, it counts them
 // in a ScopeTally on recount passes.
 func replay(items []sampleItem, tallied bool) FilesystemScan {
 	return func(recount bool, emit func(string, int64, int64) error) (ScopeFigures, error) {

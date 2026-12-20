@@ -197,7 +197,7 @@ func singleRowGroup(row Row) group {
 }
 
 // tableGroups folds the rows into the groups the report prints, each
-// with the sum of its rows, which is exact since no two rows of a Bucket
+// with the sum of its rows, which is exact since no two rows of a listing
 // hold the same key.
 func tableGroups(rows []Row) []group {
 	var groups []group
@@ -765,9 +765,9 @@ func (s Summary) folderList(full bool) []folder {
 }
 
 // folderRest prints the folders too small to list and the files directly
-// in TARGET: on a Filesystem those of direct, and on a Bucket those in no
-// folder listed, a folder marker in its folder and a name too long to show
-// directly in TARGET. Every file is direct only where no folder holds one.
+// in TARGET: on an on-disk scan those of direct, and on a plain listing
+// those in no folder listed, a folder marker in its folder and a name too
+// long to show directly in TARGET. Every file is direct only where no folder holds one.
 func (p *page) folderRest(s Summary, all, rest []folder, incomplete bool) {
 	if len(rest) > 0 {
 		line := fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "folder"))
@@ -1058,8 +1058,8 @@ func (p *page) put(line string) {
 	p.lines = append(p.lines, line)
 }
 
-// sizeHead is the head of the size column: ON DISK on a Filesystem, whose
-// sizes are space on disk, and SIZE on a Bucket.
+// sizeHead is the head of the size column: ON DISK on an on-disk scan, whose
+// sizes are allocated space on disk, and SIZE on a plain listing.
 func sizeHead(s Summary) string {
 	if s.OnDisk {
 		return "ON DISK"

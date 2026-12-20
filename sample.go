@@ -45,8 +45,8 @@ var samplers atomic.Uint64
 // limit lowest priorities of a union are among the limit lowest of each
 // part, and so are the heaviest files. Disjointness is the caller's to
 // keep; a Sampler cannot check it in bounded memory. Every Sampler that
-// may be merged with another must be fed the same spelling of a key: a
-// Bucket's whole key. A scope's prefix is stripped when it is learned
+// may be merged with another must be fed the same spelling of a key: the
+// listing's whole key. A scope's prefix is stripped when it is learned
 // (Learn).
 //
 // Eligibility for the uniform sample and the heavy files is judged on the
@@ -100,7 +100,7 @@ func NewSampler(limit int) *Sampler {
 	return &Sampler{limit: limit, heavyLimit: min(heavySlots, limit/2), id: samplers.Add(1)}
 }
 
-// Add feeds the Sampler one file of a Bucket: its whole key and its size,
+// Add feeds the Sampler one file from a listing: its whole key and its size,
 // or UnknownLength. An error is a negative size or, as ErrSizeOverflow,
 // a sum of sizes past the largest int64.
 func (s *Sampler) Add(key string, size int64) error {

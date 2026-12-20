@@ -1137,9 +1137,9 @@ func (b *branchTally) notable(scopeBytes int64) bool {
 }
 
 // branchHints names the branches whose files outside the shown rows hold a
-// twentieth or more of total's size. On a Bucket a total with a file of
-// unknown size gives none. On a Filesystem the share is of the space on disk
-// that is recorded, and a branch is named only when all of its files have it.
+// twentieth or more of total's size. For logical-size listings a total with
+// an unsized file gives none. For on-disk scans the share is of the recorded
+// space on disk, and a branch is named only when all of its files have it.
 func branchHints(total Measure, branches map[string]*branchTally, shown []int, onDisk bool) []BranchHint {
 	if !onDisk && total.Partial() || total.Size == 0 {
 		return nil

@@ -46,6 +46,12 @@ jobs:
             bash -n "$f"
           done
           PATHSHAPE_BIN="$PWD/bin/pathshape" python3 -W error -m unittest discover -v -s python/tests
+      - name: Build Docker image and test stdin spill
+        run: |
+          docker build -t pathshape:ci .
+          printf '100\truns/part-0001.csv\n100\truns/part-0002.csv\n' \
+            | docker run --rm -i pathshape:ci --buffer 0 --json \
+            | jq -e '.descriptive_totals.file_count == 2' > /dev/null
 
   test:
     strategy:

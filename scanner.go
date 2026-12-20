@@ -302,7 +302,7 @@ func Compute(ctx context.Context, scan Scan) (Summary, error) {
 }
 
 // compute decides by the first size of each file and carries the second,
-// which a Bucket's scan gives as 0. onDisk marks a Filesystem's scan, whose
+// which a plain listing scan gives as 0. onDisk marks an on-disk scan, whose
 // first size is the space on disk (Summary.OnDisk). It samples every file
 // in one pass, learns the scope's rules from the sample and recounts every
 // file in a second pass, whose scope figures measure the scope, its folders

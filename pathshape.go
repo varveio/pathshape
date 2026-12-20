@@ -138,12 +138,12 @@ const UnknownLength int64 = -1
 type Scan func(func(string, int64) error) error
 
 // Measure counts files and sums the size that the summary decides by,
-// where it is known: the length on a Bucket and the space on disk on a
-// Filesystem (Summary.OnDisk). Unsized counts the entries whose size is
-// unknown, which add nothing to Size. On a Filesystem Length and
-// Unlengthed carry the lengths in the same way, and no choice of the summary
-// reads them; on a Bucket, whose Size is the length, they are 0. Entries,
-// where not 0, counts the entries Size is of, folders among them.
+// where it is known: logical length on a plain listing and space on disk on
+// an on-disk scan (Summary.OnDisk). Unsized counts the entries whose size is
+// unknown, which add nothing to Size. On an on-disk scan Length and
+// Unlengthed carry logical lengths in the same way, and no choice of the
+// summary reads them; on a plain listing, whose Size is the length, they are
+// 0. Entries, where not 0, counts the entries Size is of, folders among them.
 type Measure struct {
 	Unsized    int64 `json:"-"`
 	bad        bool
@@ -163,8 +163,8 @@ func (m Measure) Partial() bool { return m.Unsized > 0 }
 func (m Measure) Sizeless() bool { return m.Unsized > 0 && m.Unsized == max(m.Count, m.Entries) }
 
 // filesHoldBytes reports whether the files of total hold bytes, or may, a
-// size being unknown: total holds more than others, the own blocks of a
-// Filesystem's folders and other entries in it, which a Bucket has none of.
+// size being unknown: total holds more than others, the own blocks of an
+// on-disk scan's folders and other entries, which a plain listing lacks.
 func filesHoldBytes(total, others Measure) bool {
 	return total.Size > others.Size || total.Unsized > others.Unsized
 }

@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,16 +30,17 @@ import (
 )
 
 var (
-	version   = "0.1.0-dev"
-	commit    = "unknown"
-	buildDate = "unknown"
+	version   = ""
+	commit    = ""
+	buildDate = ""
 )
+
+const homeURL = "https://varve.io/pathshape"
 
 const (
 	exitOK    = 0
 	exitError = 1
 	exitUsage = 2
-	homeURL   = "https://varve.io"
 )
 
 type cliConfig struct {
@@ -65,6 +67,50 @@ type usageError struct{ err error }
 func (e usageError) Error() string { return e.err.Error() }
 func (e usageError) Unwrap() error { return e.err }
 
+func resolvedVersion() (ver, rev, built string) {
+	ver, rev, built = version, commit, buildDate
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if ver == "" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			ver = strings.TrimPrefix(info.Main.Version, "v")
+		}
+		if rev == "" || built == "" {
+			var dirty bool
+			for _, s := range info.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					if rev == "" {
+						rev = s.Value
+					}
+				case "vcs.time":
+					if built == "" {
+						built = s.Value
+					}
+				case "vcs.modified":
+					dirty = s.Value == "true"
+				}
+			}
+			if commit == "" && rev != "" {
+				if len(rev) > 12 {
+					rev = rev[:12]
+				}
+				if dirty {
+					rev += "-dirty"
+				}
+			}
+		}
+	}
+	if ver == "" {
+		ver = "0.1.0-dev"
+	}
+	if rev == "" {
+		rev = "unknown"
+	}
+	if built == "" {
+		built = "unknown"
+	}
+	return ver, rev, built
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -83,8 +129,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitUsage
 	}
 	if cfg.showVer {
+		ver, rev, built := resolvedVersion()
 		fmt.Fprintf(stdout, "pathshape %s (commit %s, built %s, algorithm %s, rules format %d)\n%s\n",
-			version, commit, buildDate, pathshape.AlgorithmVersion, pathshape.RulesFormat, homeURL)
+			ver, rev, built, pathshape.AlgorithmVersion, pathshape.RulesFormat, homeURL)
 		return exitOK
 	}
 
@@ -124,7 +171,7 @@ Examples:
   pathshape --json --emit-rules rules.json listing.tsv
   pathshape --rules rules.json --workers 4 listing.tsv
 
-%s
+Docs: %s
 `, homeURL)
 	}
 
@@ -211,7 +258,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 
 	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
 	singlePass := loadedRules != nil || cfg.estimate || rulesOnlyStdout
-	src, label, cleanup, err := openSource(ctx, cfg, stdin, singlePass)
+	src, label, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
 	if err != nil {
 		return err
 	}
@@ -468,7 +515,7 @@ func recountStream(ctx context.Context, rules *pathshape.Rules, scan pathshape.S
 	return count.Summary(ctx, totalTally.Figures())
 }
 
-func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass bool) (pathshape.Scan, string, func(), error) {
+func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool) (pathshape.Scan, string, func(), error) {
 	noop := func() {}
 	if cfg.target != "" && cfg.target != "-" {
 		info, err := os.Lstat(cfg.target)
@@ -479,7 +526,7 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 			return nil, "", noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
 		}
 		if info.IsDir() {
-			scan := walkLocalDir(cfg.target, cfg.prefix)
+			scan := walkLocalDir(ctx, cfg.target, cfg.prefix, stderr)
 			return scan, filepath.Clean(cfg.target), noop, nil
 		}
 		f, err := os.Open(cfg.target)
@@ -504,7 +551,22 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass 
 		return scan, cfg.target, func() { spillCleanup(); _ = f.Close() }, nil
 	}
 
+	if cfg.target == "" && isTerminal(stdin) {
+		fmt.Fprintln(stderr, "pathshape: reading paths from stdin (Ctrl-D to finish, Ctrl-C to cancel, or pass a path; see --help)")
+	}
 	return openStreamSource(ctx, cfg, stdin, singlePass)
+}
+
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, singlePass bool) (pathshape.Scan, string, func(), error) {
@@ -516,7 +578,7 @@ func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, sing
 				return errors.New("stdin cannot be replayed in single-pass mode")
 			}
 			used = true
-			return parseListing(ctxReader{ctx: ctx, r: stream}, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+			return parseListing(newCancelReader(ctx, stream), cfg.input, cfg.nullDelim, cfg.prefix, yield)
 		}
 		return scan, "stdin", noop, nil
 	}
@@ -529,7 +591,7 @@ func openStreamSource(ctx context.Context, cfg cliConfig, stream io.Reader, sing
 	scan := func(yield func(string, int64) error) error {
 		pass++
 		if pass == 1 {
-			r := io.TeeReader(ctxReader{ctx: ctx, r: stream}, spill)
+			r := io.TeeReader(newCancelReader(ctx, stream), spill)
 			if err := parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield); err != nil {
 				return err
 			}
@@ -555,6 +617,84 @@ func (c ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return c.r.Read(p)
+}
+
+type readChunk struct {
+	data []byte
+	err  error
+}
+
+// asyncReader wraps a potentially blocking stream (such as a terminal or pipe)
+// so Read returns promptly when ctx is canceled instead of waiting for EOF.
+type asyncReader struct {
+	ctx     context.Context
+	ch      chan readChunk
+	pending []byte
+	err     error
+}
+
+func newCancelReader(ctx context.Context, r io.Reader) io.Reader {
+	if ctx.Done() == nil {
+		return r
+	}
+	a := &asyncReader{
+		ctx: ctx,
+		ch:  make(chan readChunk, 1),
+	}
+	go func() {
+		defer close(a.ch)
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := r.Read(buf)
+			var data []byte
+			if n > 0 {
+				data = make([]byte, n)
+				copy(data, buf[:n])
+			}
+			select {
+			case a.ch <- readChunk{data: data, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return a
+}
+
+func (a *asyncReader) Read(p []byte) (int, error) {
+	if err := a.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(a.pending) > 0 {
+		n := copy(p, a.pending)
+		a.pending = a.pending[n:]
+		return n, nil
+	}
+	if a.err != nil {
+		return 0, a.err
+	}
+	select {
+	case <-a.ctx.Done():
+		return 0, a.ctx.Err()
+	case chunk, ok := <-a.ch:
+		if !ok {
+			return 0, io.EOF
+		}
+		if len(chunk.data) > 0 {
+			n := copy(p, chunk.data)
+			a.pending = chunk.data[n:]
+			a.err = chunk.err
+			return n, nil
+		}
+		a.err = chunk.err
+		if a.err == nil {
+			return 0, nil
+		}
+		return 0, a.err
+	}
 }
 
 type stdinSpill struct {
@@ -626,11 +766,32 @@ func (s *stdinSpill) cleanup() {
 	}
 }
 
-func walkLocalDir(root, prefix string) pathshape.Scan {
+const maxWalkWarnings = 5
+
+func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer) pathshape.Scan {
+	warned := make(map[string]struct{})
+	pass := 0
+	warnSkip := func(p string, err error) {
+		if _, seen := warned[p]; seen {
+			return
+		}
+		warned[p] = struct{}{}
+		if len(warned) <= maxWalkWarnings {
+			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %v\n", p, err)
+		}
+	}
 	return func(yield func(string, int64) error) error {
-		return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		pass++
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			if err != nil {
-				return err
+				if p == root {
+					return err
+				}
+				warnSkip(p, err)
+				return nil
 			}
 			if d.IsDir() || !d.Type().IsRegular() {
 				return nil
@@ -645,10 +806,15 @@ func walkLocalDir(root, prefix string) pathshape.Scan {
 			}
 			info, err := d.Info()
 			if err != nil {
-				return err
+				warnSkip(p, err)
+				return nil
 			}
 			return yield(key, info.Size())
 		})
+		if err == nil && pass == 1 && len(warned) > maxWalkWarnings {
+			fmt.Fprintf(stderr, "pathshape: warning: skipped %d additional unreadable entries\n", len(warned)-maxWalkWarnings)
+		}
+		return err
 	}
 }
 

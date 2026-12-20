@@ -4,6 +4,11 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **CLI ergonomics & identity (`cmd/pathshape`):** Print `https://varve.io/pathshape` in `--version` and `Docs: https://varve.io/pathshape` in `--help`; fall back to `runtime/debug.ReadBuildInfo` when linker stamps are absent (e.g., `go install`); print a brief stderr hint when invoked with no arguments on a terminal; cancel blocking stdin reads promptly on `SIGINT` while cleaning up spill files; skip unreadable subdirectories with a capped stderr warning instead of aborting local directory walks.
+- **CI & docs:** Build `Dockerfile` and smoke-test `--buffer 0` stdin spill in CI, expand incomplete-estimate table tests across all display flags, note saved-rules repeated-folder membership in `README.md`, and clean up residual storage-specific wording in library comments.
+
 ## [0.1.1] - 2026-12-20
 
 ### Fixed

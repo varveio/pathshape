@@ -77,7 +77,7 @@ def build_wheel(
             "Name: pathshape",
             f"Version: {version}",
             "Summary: Summarize large path listings into a few layout patterns, with exact file counts and bytes.",
-            "Home-page: https://github.com/varveio/pathshape",
+            "Home-page: https://varve.io/pathshape",
             "Author: Varve Systems Ltd",
             "License: Apache-2.0",
             "Project-URL: Repository, https://github.com/varveio/pathshape",

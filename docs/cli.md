@@ -6,7 +6,7 @@ The `pathshape` command reads a local directory or a listing of paths and prints
 pathshape [flags] [PATH]
 ```
 
-With no `PATH` (or `PATH` `-`), `pathshape` reads a listing from standard input. When `PATH` is a local directory, `pathshape` walks its regular files without following symbolic links and never reads file contents.
+With no `PATH` (or `PATH` `-`), `pathshape` reads a listing from standard input (printing a short stderr hint when no `PATH` is given on an interactive terminal). When `PATH` is a local directory, `pathshape` walks its regular files without following symbolic links, never reads file contents, and skips unreadable subdirectories with a warning to stderr instead of aborting the walk.
 
 ## Input formats
 
