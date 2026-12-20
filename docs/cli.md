@@ -24,7 +24,7 @@ Pass `-0` (or `--null`) to read NUL-delimited path names such as `find . -type f
 
 ## Execution modes
 
-Pathshape supports three execution modes:
+pathshape supports three execution modes:
 
 1. **Two-pass exact summary (default).** Pass 1 samples up to 65,536 eligible names (`InferenceSampleK`) to learn frozen rules. Pass 2 replays the full input to count every file against those rules.
    - Regular files are rewound directly.

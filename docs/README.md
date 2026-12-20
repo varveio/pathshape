@@ -1,6 +1,6 @@
-# Pathshape documentation
+# pathshape documentation
 
-Pathshape summarizes large path listings into a small set of repeating layout patterns with exact file counts and byte totals.
+pathshape summarizes large path listings into a small set of repeating layout patterns with exact file counts and byte totals.
 
 ## Pages
 

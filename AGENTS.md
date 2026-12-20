@@ -1,10 +1,10 @@
-# Pathshape contributor and agent guide
+# pathshape contributor and agent guide
 
-Read this guide and [CONTRIBUTING.md](CONTRIBUTING.md) before changing Pathshape.
+Read this guide and [CONTRIBUTING.md](CONTRIBUTING.md) before changing pathshape.
 
 ## Architecture spine
 
-Pathshape is organized into four layers. Keep heuristic logic strictly inside Layer 2 and never let it compromise Layer 3's exact accounting:
+pathshape is organized into four layers. Keep heuristic logic strictly inside Layer 2 and never let it compromise Layer 3's exact accounting:
 
 1. **Lexical tokenizer** ([tokens.go](tokens.go), [vocabulary.go](vocabulary.go)) — splits a single path segment into literal runs and fixed or provisional captures without inspecting siblings.
 2. **Sibling corroboration and discovery** ([discover.go](discover.go), [token_reading.go](token_reading.go), [folders.go](folders.go), [learn.go](learn.go)) — evaluates sampled siblings together to decide which provisional captures actually vary (`prefixEvidence`, `codeEvidence`, `digitEvidence`, `idFamilies`, `withFolders`). Uncorroborated captures stay literal in the frozen rule.

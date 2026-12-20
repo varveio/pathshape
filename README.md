@@ -1,13 +1,13 @@
 [![CI](https://github.com/varveio/pathshape/actions/workflows/ci.yml/badge.svg)](https://github.com/varveio/pathshape/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/varveio/pathshape.svg)](https://pkg.go.dev/github.com/varveio/pathshape)
 
-# Pathshape
+# pathshape
 
 **Summarize large path listings into a few layout patterns, with exact file counts and bytes.**
 
-Give Pathshape a directory tree, a newline-delimited list of paths, or an object-store listing. It learns the repeating naming layouts from a bounded sample, freezes them as explicit rules, and recounts every path against those rules. Every file is counted in at most one row, and anything outside the selected patterns is accounted for explicitly.
+Give pathshape a directory tree, a newline-delimited list of paths, or an object-store listing. It learns the repeating naming layouts from a bounded sample, freezes them as explicit rules, and recounts every path against those rules. Every file is counted in at most one row, and anything outside the selected patterns is accounted for explicitly.
 
-> **Want offline `du`, cost estimates, tags, and a persistent record?** Pathshape is the filename-pattern engine behind [**Varve**](https://github.com/varveio/varve)—offline `du`, monthly bucket prefix costs, descriptions and inheritable tag rollups, and a browser UI over saved inventories.
+> **Want offline `du`, cost estimates, tags, and a persistent record?** pathshape is the filename-pattern engine behind [**Varve**](https://github.com/varveio/varve)—offline `du`, monthly bucket prefix costs, descriptions and inheritable tag rollups, and a browser UI over saved inventories.
 
 ## Example
 
@@ -30,7 +30,7 @@ stdin  6,659 files · 49.3 TiB · inventory of 2026-12-20 13:56 UTC
   {#} a number · {*} a name · --fields shows ranges and counts
 ```
 
-When a directory has no dominant repeating layout, Pathshape abstains instead of inventing loose wildcards and shows the largest folders to explore next.
+When a directory has no dominant repeating layout, pathshape abstains instead of inventing loose wildcards and shows the largest folders to explore next.
 
 ## Design guarantees
 
@@ -42,7 +42,7 @@ When a directory has no dominant repeating layout, Pathshape abstains instead of
 
 ## Install
 
-Requires Go 1.26.3 or newer. Pathshape is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
+Requires Go 1.26.3 or newer. pathshape is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
 
 Install the CLI:
 

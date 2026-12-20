@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping with Pathshape. Read [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md) before changing the engine.
+Thank you for helping with pathshape. Read [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md) before changing the engine.
 
 ## Build
 
@@ -51,7 +51,7 @@ See [docs/testing.md](docs/testing.md) for fuzzing, regenerating golden tables, 
 
 ## Sign your commits
 
-Pathshape accepts contributions under the [Developer Certificate of Origin](https://developercertificate.org/).
+pathshape accepts contributions under the [Developer Certificate of Origin](https://developercertificate.org/).
 Add a `Signed-off-by` line to every commit. It certifies that you wrote the change, or otherwise have the right to submit it under the project's license.
 
 ```text
@@ -68,4 +68,4 @@ The sign-off must match the commit's author.
 
 ## License
 
-Pathshape is licensed under the [Apache License 2.0](LICENSE). As section 5 of that license says, a contribution you intentionally submit for inclusion is under the same license, without additional terms or conditions.
+pathshape is licensed under the [Apache License 2.0](LICENSE). As section 5 of that license says, a contribution you intentionally submit for inclusion is under the same license, without additional terms or conditions.

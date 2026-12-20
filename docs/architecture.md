@@ -1,6 +1,6 @@
 # Architecture
 
-Pathshape separates **pattern discovery** (heuristics over a bounded sample) from **accounting** (exact, deterministic recount against frozen predicates). A heuristic can influence which patterns are proposed, never how many files or bytes a pattern holds.
+pathshape separates **pattern discovery** (heuristics over a bounded sample) from **accounting** (exact, deterministic recount against frozen predicates). A heuristic can influence which patterns are proposed, never how many files or bytes a pattern holds.
 
 ## Two-pass execution model
 
@@ -79,4 +79,4 @@ Once frozen, `Rules` are immutable and thread-safe:
 
 - Discovery samples up to `InferenceSampleK` paths; a tiny minority layout present only outside the sample will be accounted for in `Outside`, not as a separate row.
 - Keys longer than `TemplateKeyBytes` (1,024 bytes) or deeper than `TemplateDepthLimit` (32 components) are excluded from pattern discovery and counted in `Outside` (still included in `Total`).
-- Pathshape inspects path names and sizes only; it never reads file contents or hashes files.
+- pathshape inspects path names and sizes only; it never reads file contents or hashes files.

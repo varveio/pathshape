@@ -1,6 +1,6 @@
 # Security policy
 
-Pathshape reads untrusted path names, object keys, listing files, and saved
+pathshape reads untrusted path names, object keys, listing files, and saved
 `Rules` JSON. Treat terminal escape injection, path traversal when walking a
 local directory, unbounded memory growth on hostile inputs, and integer
 overflow in size totals as security-sensitive.
@@ -19,7 +19,7 @@ choose **Report a vulnerability**
 
 ## Design boundaries
 
-- **Read-only:** Pathshape reads path names and sizes (or directory entries
+- **Read-only:** pathshape reads path names and sizes (or directory entries
   when given a local folder). It never reads file contents, hashes files, or
   modifies source trees.
 - **Untrusted names:** Terminal output escapes ASCII control characters and

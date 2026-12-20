@@ -1,6 +1,6 @@
 # Testing and benchmarks
 
-Pathshape ships with unit tests, golden table tests, an independent reference oracle, fuzz targets, a differential matrix, and a 35-case cliff and memory sweep.
+pathshape ships with unit tests, golden table tests, an independent reference oracle, fuzz targets, a differential matrix, and a 35-case cliff and memory sweep.
 
 ## Standard checks
 

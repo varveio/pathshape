@@ -85,4 +85,4 @@ Format 3 represents all segment tokens, folder inner elements, and tails as stru
 - Rejects unknown capture kinds, mismatched `literals`/`captures` lengths, inconsistent `id_widths`, malformed `folder` rules, or alternative paths whose template differs from the owning predicate.
 - Rejects duplicate or ambiguous predicates that would violate deterministic `claimOrder`.
 
-Callers storing `Rules` JSON in a cache should treat an unmarshal error on version mismatch as a signal to re-run `Learn` with the current version of Pathshape.
+Callers storing `Rules` JSON in a cache should treat an unmarshal error on version mismatch as a signal to re-run `Learn` with the current version of pathshape.
