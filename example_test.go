@@ -220,6 +220,56 @@ func TestFromHelpers(t *testing.T) {
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("err = %v, want %v", err, sentinel)
 		}
+
+		// Reversed order on Pass 2 must still succeed because replay checks are order-independent.
+		pass := 0
+		reversedSeq := func() iter.Seq2[string, int64] {
+			pass++
+			cur := pass
+			return func(yield func(string, int64) bool) {
+				if cur%2 == 1 {
+					for _, e := range entries {
+						if !yield(e.Path, e.Size) {
+							return
+						}
+					}
+					return
+				}
+				for i := len(entries) - 1; i >= 0; i-- {
+					if !yield(entries[i].Path, entries[i].Size) {
+						return
+					}
+				}
+			}
+		}
+		revGot, err := pathshape.Compute(ctx, pathshape.FromSeq(reversedSeq))
+		if err != nil {
+			t.Fatalf("reversed second pass failed: %v", err)
+		}
+		if revGot.Total.Count != 3 || revGot.Total.Size != 60 || len(revGot.Top) != 1 {
+			t.Fatalf("unexpected reversed summary: total=%+v top=%d", revGot.Total, len(revGot.Top))
+		}
+
+		// Changed entries between passes must fail explicitly.
+		driftPass := 0
+		driftingSeq := func() iter.Seq2[string, int64] {
+			driftPass++
+			cur := driftPass
+			return func(yield func(string, int64) bool) {
+				for i, e := range entries {
+					size := e.Size
+					if cur > 1 && i == 0 {
+						size += 1
+					}
+					if !yield(e.Path, size) {
+						return
+					}
+				}
+			}
+		}
+		if _, err := pathshape.Compute(ctx, pathshape.FromSeq(driftingSeq)); err == nil {
+			t.Fatal("Compute succeeded when FromSeq entries changed between passes")
+		}
 	})
 
 	t.Run("FromFS", func(t *testing.T) {

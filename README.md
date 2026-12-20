@@ -92,7 +92,7 @@ aws s3 ls s3://my-bucket/ --recursive | pathshape --estimate
 pathshape --json /path/to/data
 ```
 
-Note: saved rules pin the sibling folder names seen for repeated-folder patterns during learning, so newly added sibling folders appear in `Outside` on later `--rules` replays until rules are re-learned. See [CLI reference](docs/cli.md) for input formats, stdin buffering, flags, and exit codes.
+Saved repeated-folder rules retain the sibling names discovered during learning. Files under new sibling folders can still match ordinary leaf rules, and remaining files contribute to `Outside` until you learn new rules. See [CLI reference](docs/cli.md) for input formats, the [Summary JSON example](docs/cli.md#summary-json-example), flags, and exit codes, and [Rules JSON format](docs/rules-format.md) for saved-rules compatibility.
 
 ## Go library quickstart
 
