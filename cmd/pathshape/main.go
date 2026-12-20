@@ -44,22 +44,24 @@ const (
 )
 
 type cliConfig struct {
-	input      string
-	nullDelim  bool
-	prefix     string
-	asJSON     bool
-	emitRules  string
-	rulesFile  string
-	estimate   bool
-	workers    int
-	all        bool
-	fields     bool
-	folders    bool
-	patterns   bool
-	width      int
-	bufferSize int64
-	showVer    bool
-	target     string
+	input         string
+	nullDelim     bool
+	prefix        string
+	asJSON        bool
+	emitRules     string
+	rulesFile     string
+	estimate      bool
+	workers       int
+	all           bool
+	fields        bool
+	folders       bool
+	patterns      bool
+	width         int
+	bufferSize    int64
+	selectGroup   int
+	selectOutside bool
+	showVer       bool
+	target        string
 }
 
 type usageError struct{ err error }
@@ -200,6 +202,8 @@ Modes:
   --estimate          single-pass sampled estimate without Pass 2 recount
   --emit-rules FILE   write learned Rules JSON (format 3) to file (or - for stdout)
   --rules FILE        load saved Rules JSON and run a single-pass exact recount
+  --select N          print paths owned by 1-based pattern group N (exact ownership)
+  --outside           print paths falling outside all selected patterns
   --workers N         concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS) (default 1)
 
 Output:
@@ -220,6 +224,7 @@ Examples:
   find . -type f -print0 | pathshape -0
   pathshape --json --emit-rules rules.json listing.tsv
   pathshape --rules rules.json --workers 4 listing.tsv
+  pathshape --rules rules.json --outside listing.tsv
 
 Docs: %s
 `, homeURL)
@@ -238,6 +243,8 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 3) to file (or - for stdout)")
 	fs.StringVar(&cfg.rulesFile, "rules", "", "load saved Rules JSON and run a single-pass exact recount")
 	fs.BoolVar(&cfg.estimate, "estimate", false, "single-pass sampled estimate without Pass 2 recount")
+	fs.IntVar(&cfg.selectGroup, "select", 0, "print paths owned by 1-based pattern group N")
+	fs.BoolVar(&cfg.selectOutside, "outside", false, "print paths falling outside all selected patterns")
 	fs.IntVar(&cfg.workers, "workers", 1, "concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS)")
 	fs.BoolVar(&cfg.all, "all", false, "show all patterns and folders without folding smaller rows")
 	fs.BoolVar(&cfg.fields, "fields", false, "show per-field ranges, continuity, and top values")
@@ -250,6 +257,12 @@ func parseFlags(args []string) (cliConfig, error) {
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
+	selectSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "select" {
+			selectSet = true
+		}
+	})
 	if fs.NArg() > 1 {
 		return cfg, fmt.Errorf("expected at most one PATH argument, got %d", fs.NArg())
 	}
@@ -269,6 +282,21 @@ func parseFlags(args []string) (cliConfig, error) {
 	case "auto", "paths", "size-key", "key-size", "s3-ls":
 	default:
 		return cfg, fmt.Errorf("unsupported --input %q (want auto, paths, size-key, key-size, or s3-ls)", cfg.input)
+	}
+	if selectSet && cfg.selectGroup < 1 {
+		return cfg, errors.New("--select must be >= 1")
+	}
+	if cfg.selectGroup > 0 && cfg.selectOutside {
+		return cfg, errors.New("cannot specify both --select and --outside")
+	}
+	selecting := cfg.selectGroup > 0 || cfg.selectOutside
+	if selecting {
+		if cfg.estimate {
+			return cfg, errors.New("--select/--outside requires exact ownership and cannot be combined with --estimate")
+		}
+		if cfg.asJSON || cfg.all || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
+			return cfg, errors.New("--select/--outside writes matching paths to stdout and cannot be combined with summary or stdout rules flags")
+		}
 	}
 	if cfg.folders && cfg.patterns {
 		return cfg, errors.New("cannot specify both --folders and --patterns")
@@ -315,8 +343,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		return usageError{err}
 	}
 
+	selecting := cfg.selectGroup > 0 || cfg.selectOutside
 	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
-	singlePass := loadedRules != nil || cfg.estimate || rulesOnlyStdout
+	singlePass := (loadedRules != nil || cfg.estimate || rulesOnlyStdout) && !selecting
 	src, label, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
 	if err != nil {
 		return err
@@ -326,12 +355,24 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	var (
 		rules   *pathshape.Rules
 		summary pathshape.Summary
+		baseFP  passFingerprint
+		hasFP   bool
 	)
 
 	switch {
 	case loadedRules != nil:
 		rules = loadedRules
-		summary, err = recountStream(ctx, rules, src, cfg.workers)
+		recountSrc := src
+		if selecting {
+			hasFP = true
+			recountSrc = func(yield func(string, int64) error) error {
+				return src(func(key string, size int64) error {
+					baseFP.add(key, size)
+					return yield(key, size)
+				})
+			}
+		}
+		summary, err = recountStream(ctx, rules, recountSrc, cfg.workers)
 		if err != nil {
 			return err
 		}
@@ -372,12 +413,12 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		// Two-pass exact pipeline: sample + learn, then recount (optionally parallel),
 		// verifying that both passes observed the same set of (key, size) entries.
 		sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
-		var pass1 passFingerprint
+		hasFP = true
 		if err := src(func(key string, size int64) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			pass1.add(key, size)
+			baseFP.add(key, size)
 			return sampler.Add(key, size)
 		}); err != nil {
 			return err
@@ -397,7 +438,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if err != nil {
 			return err
 		}
-		if pass1 != pass2 {
+		if baseFP != pass2 {
 			return errors.New("input changed between discovery and recount passes")
 		}
 	}
@@ -413,6 +454,45 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if err := os.WriteFile(cfg.emitRules, buf.Bytes(), 0o644); err != nil {
 			return fmt.Errorf("write rules: %w", err)
 		}
+	}
+
+	if selecting {
+		matcher := summary.Matcher()
+		if cfg.selectGroup > 0 && cfg.selectGroup > matcher.Groups() {
+			return usageError{fmt.Errorf("--select %d out of range (summary has %d pattern groups)", cfg.selectGroup, matcher.Groups())}
+		}
+		delim := byte('\n')
+		if cfg.nullDelim {
+			delim = 0
+		}
+		bw := bufio.NewWriterSize(stdout, 64*1024)
+		var selectFP passFingerprint
+		err := src(func(key string, size int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			selectFP.add(key, size)
+			rel := strings.TrimPrefix(key, cfg.prefix)
+			group := matcher.MatchGroup(rel, size)
+			want := (cfg.selectOutside && group == 0) || (cfg.selectGroup > 0 && group == cfg.selectGroup)
+			if !want {
+				return nil
+			}
+			if _, err := bw.WriteString(key); err != nil {
+				return err
+			}
+			return bw.WriteByte(delim)
+		})
+		if err != nil {
+			return err
+		}
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		if hasFP && selectFP != baseFP {
+			return errors.New("input changed while selecting paths")
+		}
+		return nil
 	}
 
 	if cfg.asJSON {

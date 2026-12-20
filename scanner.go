@@ -95,11 +95,12 @@ type laneState struct {
 	// smallest names it has met (a count on lanes, countedFolders); past
 	// it matchedCapped is set and the other folders keep no routes. Once
 	// left out a name never comes back, so those kept are whole. Once
-	// matched is full, matchedLast is its largest name, found again after
-	// each name it leaves out; refused says that child is one left out.
+	// matched reaches matchedCap, matchedHeap keeps the retained keys as a
+	// max-heap so eviction is O(log matchedCap); refused says that child is
+	// one left out.
 	matchedCap    int
 	matchedCapped bool
-	matchedLast   string
+	matchedHeap   []string
 	refused       bool
 }
 
@@ -136,20 +137,46 @@ func (l *laneState) admit(name string) bool {
 		return true
 	}
 	l.matchedCapped = true
-	if l.matchedLast == "" {
+	if l.matchedHeap == nil {
+		h := make([]string, 0, len(l.matched))
 		for k := range l.matched {
-			l.matchedLast = max(l.matchedLast, k)
+			h = append(h, k)
 		}
+		for i := len(h)/2 - 1; i >= 0; i-- {
+			maxHeapSiftDown(h, i)
+		}
+		l.matchedHeap = h
 	}
-	if name >= l.matchedLast {
+	if name >= l.matchedHeap[0] {
 		return false
 	}
-	delete(l.matched, l.matchedLast)
-	if l.child == l.matchedLast {
+	evicted := l.matchedHeap[0]
+	delete(l.matched, evicted)
+	if l.child == evicted {
 		l.child, l.routes = "", nil
 	}
-	l.matchedLast = ""
+	l.matchedHeap[0] = strings.Clone(name)
+	maxHeapSiftDown(l.matchedHeap, 0)
 	return true
+}
+
+func maxHeapSiftDown(h []string, i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			return
+		}
+		best := left
+		if right := left + 1; right < n && h[right] > h[left] {
+			best = right
+		}
+		if h[i] >= h[best] {
+			return
+		}
+		h[i], h[best] = h[best], h[i]
+		i = best
+	}
 }
 
 func (l *laneState) record(ctx context.Context, k string, m Measure, models []*model) error {

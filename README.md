@@ -81,6 +81,10 @@ aws s3 ls s3://1000genomes/1000G_2504_high_coverage/ --no-sign-request --recursi
 pathshape --emit-rules rules.json listing.tsv
 pathshape --rules rules.json --workers 4 < listing.tsv
 
+# Extract exact paths behind a pattern group or in Outside (pipeline-safe with -0)
+pathshape --rules rules.json --select 1 listing.tsv
+pathshape --rules rules.json --outside listing.tsv
+
 # Single-pass sample estimate (no stdin buffering or temp spill)
 aws s3 ls s3://my-bucket/ --recursive | pathshape --estimate
 

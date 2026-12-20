@@ -392,7 +392,7 @@ func (r *tokenReader) folderPart(seg *segment, rl rule) (part, bool) {
 		}
 		return part{rl.Shape, []string{s}}, true
 	case rl.Category != "":
-		if len(p.values) != 0 || classify(s) != rl.Category || !categoryName(s, rl.HexMask) {
+		if !allProvisional(p.shape) || classify(s) != rl.Category || !categoryName(s, rl.HexMask) {
 			return part{}, false
 		}
 		return part{rl.Shape, []string{s}}, true

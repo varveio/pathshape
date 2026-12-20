@@ -417,7 +417,7 @@ func TestIDReadingRows(t *testing.T) {
 		{"quarters", keysOf(strings.Fields("Q1.csv Q2.csv Q3.csv Q4.csv")...), []string{"4 Q{1,2,3,4}.csv"}},
 		{"folders of quarters", keysOf(strings.Fields("Q1/report.json Q1/data.bin Q2/report.json Q2/data.bin Q3/report.json Q3/data.bin Q4/report.json Q4/data.bin")...), []string{"4 {Q1,Q2,Q3,Q4}/data.bin", "4 {Q1,Q2,Q3,Q4}/report.json"}},
 		{"chromosomes", keysOf(chrs...), []string{"22 chr{1..22}.fa"}},
-		{"folders of chromosomes", keysOf(chrFolders...), []string{"10 {name · 10 values}/reads.bai", "10 {name · 10 values}/reads.bam", "13 chr{10..22}/reads.bai", "13 chr{10..22}/reads.bam"}},
+		{"folders of chromosomes", keysOf(chrFolders...), []string{"22 chr{1..22}/reads.bai", "22 chr{1..22}/reads.bam"}},
 		{"folders of one file each", keysOf(versions...), nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -457,7 +457,7 @@ func TestFoldersThatAreNoIDs(t *testing.T) {
 	}{
 		{folders("2024-01-%02d", 1, 20), []string{"180 d/{2024-01-01..2024-01-20 · 20 values}/photo-{01..09}.jpg"}},
 		{folders("v%d", 1, 9), []string{"81 d/{name · 9 values}/photo-{01..09}.jpg"}},
-		{append(folders("chr%d", 1, 22), "chrX"), []string{"90 d/{name · 10 values}/photo-{01..09}.jpg", "117 d/chr{10..22}/photo-{01..09}.jpg"}},
+		{append(folders("chr%d", 1, 22), "chrX"), []string{"198 d/chr{1..22}/photo-{01..09}.jpg", "9 d/chrX/photo-{01..09}.jpg"}},
 		{folders("Q%d", 1, 4), []string{"36 d/{Q1,Q2,Q3,Q4}/photo-{01..09}.jpg"}},
 		{folders("2024-Q%d", 1, 4), []string{"9 d/2024-Q1/photo-{01..09}.jpg", "9 d/2024-Q2/photo-{01..09}.jpg", "9 d/2024-Q3/photo-{01..09}.jpg", "9 d/2024-Q4/photo-{01..09}.jpg"}},
 		{strings.Fields("alpha bravo charlie delta echo foxtrot golf hotel"), []string{"72 d/{name · 8 values}/photo-{01..09}.jpg"}},

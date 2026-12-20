@@ -2604,3 +2604,67 @@ func TestFiveFoldersGetGuidanceInOrder(t *testing.T) {
 		t.Fatalf("guidance lines = %q, want %q in:\n%s", got, want, strings.Join(lines, "\n"))
 	}
 }
+
+func TestVisibleFolderCapsAndFairWorkBudget(t *testing.T) {
+	ctx := t.Context()
+
+	// 1. Exceeding folderSiblingLimit (512) with 600 identical 20-report folders
+	// must surface folder_sibling_limit in Inference.Reasons and set Capped=true.
+	reports := make([]string, 20)
+	for j := range reports {
+		reports[j] = fmt.Sprintf("report_%c.csv", 'a'+j)
+	}
+	rows := make([]Example, 0, 600*20)
+	for i := range 600 {
+		for _, r := range reports {
+			rows = append(rows, Example{Key: fmt.Sprintf("runs/s%04d/%s", i, r), Size: 100})
+		}
+	}
+	sum, err := Compute(ctx, fromRows(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.Inference.Capped || !slices.Contains(sum.Inference.Reasons, "folder_sibling_limit") {
+		t.Fatalf("expected folder_sibling_limit cap, got capped=%v reasons=%v", sum.Inference.Capped, sum.Inference.Reasons)
+	}
+
+	// 2. A pathological heterogeneous subtree under aaa/ must not starve a
+	// repeated-folder subtree under zzz/ when work budget is bounded.
+	var fairRows []Example
+	for i := range 140 {
+		for j := range 20 {
+			fairRows = append(fairRows, Example{
+				Key:  fmt.Sprintf("aaa/%s/%s_%s.dat", word(10+i), word(500+i*20+j), word(2500+j)),
+				Size: 10,
+			})
+		}
+	}
+	for i := range 30 {
+		for _, r := range reports {
+			fairRows = append(fairRows, Example{Key: fmt.Sprintf("zzz/run_%s/%s", word(100+i), r), Size: 100})
+		}
+	}
+	s := NewSampler(InferenceSampleK)
+	for _, r := range fairRows {
+		if err := s.Add(r.Key, r.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, stats, err := learnWithWork(ctx, s, "", 22000, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fairSum, err := rules.Recount(ctx, fromRows(fairRows), UnknownCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundZZZ := false
+	for _, row := range fairSum.Top {
+		if row.Rule != nil && row.Rule.Folder != nil && row.Rule.Folder.Parent == "zzz/" {
+			foundZZZ = true
+		}
+	}
+	if !foundZZZ || !stats.Exhausted || !slices.Contains(fairSum.Inference.Reasons, "folder_work_limit") {
+		t.Fatalf("fair budget failed: foundZZZ=%v work=%+v reasons=%v top=%v", foundZZZ, stats, fairSum.Inference.Reasons, templates(fairSum.Top))
+	}
+}

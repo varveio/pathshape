@@ -581,8 +581,14 @@ func (w *sampleWalk) observeFolder(sb *siblings, d int, numeric bool, c cursor, 
 				sb.oneDigits.seeForm(position{dir.route, i, 'd'}, v, tail)
 			}
 		}
+	} else if len(dir.scan.values) > 0 {
+		for i, cp := range captures(dir.scan.shape) {
+			if cp.kind == 'n' && len(dir.scan.values[i]) > 1 {
+				sb.wide[place{dir.route, i}] = true
+			}
+		}
 	}
-	if shortHex(dir.name) || len(dir.scan.values) == 0 {
+	if shortHex(dir.name) || allProvisional(dir.scan.shape) {
 		sb.literal[dir.name]++
 	}
 }
@@ -650,13 +656,34 @@ func (sb *siblings) dirRule(s, route string, fanout int) rule {
 	return r
 }
 
+// corroboratedOneDigitDir reports whether folder l has a provisional one-digit
+// counter backed by multi-digit siblings at the same route (e.g. day1..day9
+// beside day10..day30, or chr1..chr9 beside chr10..chr22).
+func (sb *siblings) corroboratedOneDigitDir(l *leafEntry) bool {
+	if !hasProvisional(l.scan.shape) {
+		return false
+	}
+	for i, c := range captures(l.scan.shape) {
+		if c.kind == oneDigit && sb.wide[place{l.route, i}] {
+			return true
+		}
+	}
+	return false
+}
+
 // dirKey is the key that groups folder l: its rule, with uncorroborated
-// prefixed-counter prefixes spelled literally and unvaried one-digit numbers
-// pinned.
+// prefixed-counter prefixes and one-digit counters spelled literally and
+// unvaried numeric-directory one-digit numbers pinned.
 func (sb *siblings) dirKey(l *leafEntry, fanout int) branchKey {
 	r := sb.dirRule(l.name, l.route, fanout)
-	if r.Category != "" || r.Width != 0 {
+	if r.Width != 0 || (r.Category != "" && !sb.corroboratedOneDigitDir(l)) {
 		return branchKey{rule: r}
+	}
+	if r.Category != "" {
+		r = rule{Shape: l.route}
+		if shortHexRoute(r.Shape) {
+			r.HexMask = sb.mask
+		}
 	}
 	p, route := l.scan, l.route
 	numeric := numericDirectory(l.name)
@@ -672,6 +699,10 @@ func (sb *siblings) dirKey(l *leafEntry, fanout int) branchKey {
 		shape.WriteString(c.literal)
 		tail = c.rest
 		if kind == prefixCode && !sb.prefixes.varied(position{route, i, 'd'}) {
+			shape.WriteString(v)
+			continue
+		}
+		if kind == oneDigit && !sb.wide[place{route, i}] {
 			shape.WriteString(v)
 			continue
 		}

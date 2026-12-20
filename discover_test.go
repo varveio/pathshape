@@ -298,7 +298,7 @@ func TestLiteralOverflowQuality(t *testing.T) {
 }
 
 func TestLiteralSnapshotsAndWidths(t *testing.T) {
-	for s, expected := range map[string]string{"a=b=c": "a=@p", "key=": "key=", "year-key=2024": "year-key=@p", "9bad=x": "9bad=x", "sub-v2": "sub-v2", "prefix-2024": "prefix-@n", "AaB1cDeF": "@h"} {
+	for s, expected := range map[string]string{"a=b=c": "a=@p", "key=": "key=", "year-key=2024": "year-key=@p", "9bad=x": "9bad=x", "sub-v2": "sub-v@j", "prefix-2024": "prefix-@n", "AaB1cDeF": "@h"} {
 		if got := strings.ReplaceAll(scanSegment(s, true).shape, mark, "@"); got != expected {
 			t.Fatal(s, got)
 		}
@@ -1593,6 +1593,37 @@ func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
 				t.Fatalf("%s: display=%q, want %q", tc.name, got, tc.want)
 			}
 			verifyOracle(t, rows)
+		}
+	})
+
+	t.Run("single_digit_folder_counters_with_wide_siblings", func(t *testing.T) {
+		var rows []Example
+		for i := 1; i <= 30; i++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("day%d/data.csv", i), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 30 || sum.Outside.Measure.Count != 0 {
+			t.Fatalf("day1..day30: abstain=%v top=%d outside=%d", sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
+		}
+		if got := sum.Top[0].Display(); got != "day{1..30}/data.csv" {
+			t.Fatalf("display=%q, want day{1..30}/data.csv", got)
+		}
+		verifyOracle(t, rows)
+
+		// Without wide siblings, a lone sub-v2 folder stays literal.
+		single, err := Compute(ctx, fromRows([]Example{
+			{Key: "sub-v2/part-01.csv", Size: 100},
+			{Key: "sub-v2/part-02.csv", Size: 100},
+			{Key: "sub-v2/part-03.csv", Size: 100},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(single.Top) != 1 || single.Top[0].Display() != "sub-v2/part-{01,02,03}.csv" {
+			t.Fatalf("lone sub-v2 did not stay literal: %+v", single.Top)
 		}
 	})
 }

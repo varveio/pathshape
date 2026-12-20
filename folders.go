@@ -333,10 +333,11 @@ func (k *sibling) read(items sampleHeap, at int) {
 // clusters left out (excluded, by folderKey), and the work of the request.
 type folderSearch struct {
 	*folderWork
-	items    sampleHeap
-	leaves   []*model
-	owner    []int32
-	excluded map[string]bool
+	items          sampleHeap
+	leaves         []*model
+	owner          []int32
+	excluded       map[string]bool
+	siblingsCapped bool
 }
 
 type folderWorkStage string
@@ -356,6 +357,7 @@ type folderWork struct {
 	ctx         context.Context
 	done        int
 	limit       int // 0 uses folderWorkLimit; < 0 is unbounded (tests/bench only)
+	nodeLimit   int // optional per-node ceiling (<= budget()); 0 uses budget()
 	exhausted   bool
 	exhaustedAt folderWorkStage
 }
@@ -393,8 +395,11 @@ func (w *folderWork) stats() folderWorkStats {
 // that where the work stops does not depend on map order.
 func (w *folderWork) affordAt(stage folderWorkStage, n int) bool {
 	limit := w.budget()
+	if w.nodeLimit > 0 && w.nodeLimit < limit {
+		limit = w.nodeLimit
+	}
 	if w.ctx.Err() != nil {
-		w.done = limit
+		w.done = w.budget()
 		return false
 	}
 	if n > limit-w.done {
@@ -432,6 +437,12 @@ func withFolders(work *folderWork, items sampleHeap, leaves []*model, distinct i
 		}
 	}
 	folders := s.walk(nil, 0, len(items), 0)
+	if s.siblingsCapped {
+		reasons["folder_sibling_limit"] = true
+	}
+	if work.exhausted {
+		reasons["folder_work_limit"] = true
+	}
 	if len(folders) == 0 || work.ctx.Err() != nil {
 		return leaves, distinct
 	}
@@ -474,73 +485,112 @@ func withFolders(work *folderWork, items sampleHeap, leaves []*model, distinct i
 
 // walk appends to found the repeated folders admitted among the folders
 // of the sample names lo to hi, which share their first at bytes, and
-// below them, and returns it. A folder admitted is not walked into, and
-// nothing is walked once the work is spent, since no folder could then be
-// admitted.
+// below them, and returns it. It walks breadth-first with a fair per-node
+// share of the remaining work budget so one heterogeneous subtree cannot
+// starve sibling subtrees. A folder admitted is not walked into.
 func (s *folderSearch) walk(found []*model, lo, hi, at int) []*model {
-	if s.done >= s.budget() || s.ctx.Err() != nil {
-		return found
+	type node struct {
+		lo, hi, at int
 	}
+	queue := []node{{lo: lo, hi: hi, at: at}}
 	items := s.items
-	var kids []*sibling
-	for i := lo; i < hi; {
-		key := items[i].x.Key
-		j := strings.IndexByte(key[at:], '/')
-		if j < 0 {
-			i++
-			continue
+	for len(queue) > 0 {
+		if s.done >= s.budget() || s.ctx.Err() != nil {
+			break
 		}
-		prefix := key[:at+j+1]
-		end := i + 1
-		for end < hi && strings.HasPrefix(items[end].x.Key, prefix) {
-			end++
-		}
-		kids = append(kids, &sibling{name: key[at : at+j], lo: i, hi: end})
-		i = end
-	}
+		cur := queue[0]
+		queue = queue[1:]
 
-	var candidates []*sibling
-	for _, k := range kids {
-		if k.hi-k.lo >= 2 {
-			candidates = append(candidates, k)
+		var kids []*sibling
+		for i := cur.lo; i < cur.hi; {
+			key := items[i].x.Key
+			j := strings.IndexByte(key[cur.at:], '/')
+			if j < 0 {
+				i++
+				continue
+			}
+			prefix := key[:cur.at+j+1]
+			end := i + 1
+			for end < cur.hi && strings.HasPrefix(items[end].x.Key, prefix) {
+				end++
+			}
+			kids = append(kids, &sibling{name: key[cur.at : cur.at+j], lo: i, hi: end})
+			i = end
 		}
-	}
-	slices.SortStableFunc(candidates, func(a, b *sibling) int {
-		if n, m := a.hi-a.lo, b.hi-b.lo; n != m {
-			return m - n
-		}
-		return strings.Compare(a.name, b.name)
-	})
-	candidates = candidates[:min(len(candidates), folderSiblingLimit)]
 
-	admitted := map[*sibling]bool{}
-	files := 0
-	for _, k := range candidates {
-		files += k.hi - k.lo
-	}
-	if len(candidates) >= 2 && s.affordAt(workStageRead, files) {
-		for _, k := range candidates {
-			k.read(items, at)
-		}
-		for _, members := range s.clusters(candidates) {
-			parent := items[members[0].lo].x.Key[:at]
-			if m := s.admit(members, parent); m != nil {
-				found = append(found, m)
-				for _, k := range m.members {
-					admitted[k] = true
-				}
+		var candidates []*sibling
+		for _, k := range kids {
+			if k.hi-k.lo >= 2 {
+				candidates = append(candidates, k)
 			}
 		}
-		for _, k := range candidates {
-			k.tails, k.shapes = nil, nil
+		slices.SortStableFunc(candidates, func(a, b *sibling) int {
+			if n, m := a.hi-a.lo, b.hi-b.lo; n != m {
+				return m - n
+			}
+			return strings.Compare(a.name, b.name)
+		})
+		truncated := len(candidates) > folderSiblingLimit
+		var droppedHeavy bool
+		if truncated {
+			droppedHeavy = candidates[folderSiblingLimit].hi-candidates[folderSiblingLimit].lo > folderLeafGroups
+			candidates = candidates[:folderSiblingLimit]
 		}
-	}
-	for _, k := range kids {
-		if !admitted[k] {
-			found = s.walk(found, k.lo, k.hi, at+len(k.name)+1)
+
+		// When sibling nodes are queued behind cur, cap cur at half the
+		// remaining budget so one heterogeneous subtree cannot starve them
+		// without starving wide trees of tiny folders.
+		if s.limit >= 0 && len(queue) > 0 {
+			rem := s.budget() - s.done
+			share := max(1, rem/2)
+			s.nodeLimit = s.done + share
+		} else {
+			s.nodeLimit = 0
+		}
+
+		admitted := map[*sibling]bool{}
+		files := 0
+		for _, k := range candidates {
+			files += k.hi - k.lo
+		}
+		if len(candidates) >= 2 && s.affordAt(workStageRead, files) {
+			for _, k := range candidates {
+				k.read(items, cur.at)
+			}
+			for _, members := range s.clusters(candidates) {
+				parent := items[members[0].lo].x.Key[:cur.at]
+				if m := s.admit(members, parent); m != nil {
+					found = append(found, m)
+					for _, k := range m.members {
+						admitted[k] = true
+					}
+				}
+			}
+			for _, k := range candidates {
+				k.tails, k.shapes = nil, nil
+			}
+		}
+		s.nodeLimit = 0
+		if truncated && (len(admitted) > 0 || droppedHeavy) {
+			s.siblingsCapped = true
+		}
+		for _, k := range kids {
+			nextAt := cur.at + len(k.name) + 1
+			if !admitted[k] && hasSubdir(items, k.lo, k.hi, nextAt) {
+				queue = append(queue, node{lo: k.lo, hi: k.hi, at: nextAt})
+			}
 		}
 	}
 	return found
+}
+
+func hasSubdir(items sampleHeap, lo, hi, at int) bool {
+	for i := lo; i < hi; i++ {
+		if strings.IndexByte(items[i].x.Key[at:], '/') >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // shownFolders is the repeated folders that stay: those that would rank

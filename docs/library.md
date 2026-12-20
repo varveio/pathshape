@@ -83,6 +83,21 @@ If you cannot replay the input, call `rules.Summarize(ctx, sampler)` with the un
 
 A sampler becomes incomplete when the total entry count exceeds its configured limit or an ineligible key exceeds 4 KiB.
 
+## Selecting paths by owner (`Summary.Matcher`)
+
+To enumerate the exact files owned by a pattern row, a displayed group, or `Outside`, call `summary.Matcher()`:
+
+```go
+matcher := summary.Matcher()
+for _, entry := range entries {
+	group := matcher.MatchGroup(entry.Path, entry.Size) // 1..matcher.Groups(), or 0 for Outside
+	row := matcher.MatchRow(entry.Path, entry.Size)     // 0..len(summary.Top)-1, or -1 for Outside
+	_, _ = group, row
+}
+```
+
+Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` reproduces the full ownership semantics of the summary—including claim priority, omitted rules (whose keys land in `Outside`), and repeated-folder fallback—and is safe for concurrent use.
+
 ## Rendering tables
 
 `WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):

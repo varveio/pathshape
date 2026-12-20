@@ -596,6 +596,20 @@ func hasProvisional(shape string) bool {
 	return false
 }
 
+// allProvisional reports whether shape contains no non-provisional captures
+// (including when it has no captures at all).
+func allProvisional(shape string) bool {
+	for i := 0; i+1 < len(shape); i++ {
+		if shape[i] == 0 {
+			if !provisionalKind(shape[i+1]) {
+				return false
+			}
+			i++
+		}
+	}
+	return true
+}
+
 func countProvisional(shape string) int {
 	n := 0
 	for i := 0; i+1 < len(shape); i++ {
@@ -626,8 +640,9 @@ func oneDigitRun(tok string) bool {
 
 // Checkpoints and chromosome filenames attach counters to short stems.
 func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
-	// Whether the word holds one run of digits, read once.
-	single := !dir && oneDigitRun(s[i:j])
+	// Whether the word holds one run of digits, read once. In directories,
+	// skip short hex words (e.g. f9) so hex shard detection stays unchanged.
+	single := oneDigitRun(s[i:j]) && (!dir || !shortHex(s[i:j]))
 	for h := i; h < j; {
 		if !digit(s[h]) {
 			h++
@@ -642,9 +657,9 @@ func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
 		if k-h >= 2 || shortCounter {
 			emit(h, k, 'n')
 		} else if single {
-			// One digit in a word (M1, R8, IW2, res1km): a counter that
-			// discovery pins until siblings vary it or show it wider. A
-			// word of several runs of digits (r1i1p1f1) stays literal.
+			// One digit in a word (M1, R8, IW2, res1km, day1, chr1): a counter
+			// that discovery pins until siblings vary it (files) or show wider
+			// multi-digit siblings (day10..day30, chr10..chr22).
 			emit(h, k, oneDigit)
 		}
 		h = k

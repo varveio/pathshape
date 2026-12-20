@@ -44,6 +44,8 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--json` | `false` | Write the `Summary` object as indented JSON. |
 | `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 3) to `FILE` (or `-` for rules-only stdout). |
 | `--rules FILE` | `""` | Load saved `Rules` JSON and run a single-pass exact recount. |
+| `--select N` | `0` | Print the exact paths owned by 1-based pattern group `N` (matching table/JSON group order, claim priority, omitted rules, and folder fallback; NUL-delimited with `-0`). |
+| `--outside` | `false` | Print the exact paths falling in `Outside` (unmatched or claimed by omitted rules; NUL-delimited with `-0`). |
 | `--estimate` | `false` | Single-pass sampled estimate without a second pass. |
 | `--workers N` | `1` | Concurrent recount lanes (`>= 1`, capped at `2 * GOMAXPROCS`; past 4,096 immediate folders, per-folder route capping can affect displayed row selection while per-rule counts stay exact). |
 | `--all` | `false` | Show all retained pattern groups (up to 15) and retained immediate folders (up to 32) without folding smaller rows. |

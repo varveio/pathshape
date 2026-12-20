@@ -490,3 +490,71 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 		t.Fatalf("1-line tab dropped: %+v", one.Total)
 	}
 }
+
+func TestCLISelectAndOutside(t *testing.T) {
+	var listing strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&listing, "1000\tbackups/2026-03-%02d/db-%04d.sql.gz\n", (i%5)+1, i)
+		fmt.Fprintf(&listing, "200\tbackups/2026-03-%02d/db-%04d.sql.gz.sha256\n", (i%5)+1, i)
+	}
+	listing.WriteString("50\tREADME.md\n")
+	listing.WriteString("75\tnotes/todo.txt\n")
+
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "list.tsv")
+	rulesFile := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(listFile, []byte(listing.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Select pattern group 1 directly (two-pass + emit-rules) and verify exact count (20 files in suffix group).
+	var selOut, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--emit-rules", rulesFile, "--select", "1", listFile}, nil, &selOut, &errBuf); code != exitOK {
+		t.Fatalf("--select 1 exit=%d stderr=%s", code, errBuf.String())
+	}
+	gotSel := strings.Split(strings.TrimSpace(selOut.String()), "\n")
+	if len(gotSel) != 20 {
+		t.Fatalf("--select 1 got %d paths, want 20:\n%s", len(gotSel), selOut.String())
+	}
+
+	// Replay saved rules with --outside and verify exact 2 outside paths.
+	var outBuf bytes.Buffer
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--rules", rulesFile, "--outside", listFile}, nil, &outBuf, &errBuf); code != exitOK {
+		t.Fatalf("--rules --outside exit=%d stderr=%s", code, errBuf.String())
+	}
+	gotOutside := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
+	if len(gotOutside) != 2 || gotOutside[0] != "README.md" || gotOutside[1] != "notes/todo.txt" {
+		t.Fatalf("--outside got %q, want [README.md notes/todo.txt]", gotOutside)
+	}
+
+	// Verify -0 --outside emits NUL-delimited output on stdin.
+	var nulIn strings.Builder
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&nulIn, "logs/app-%04d.log\x00", i)
+	}
+	nulIn.WriteString("stray.txt\x00")
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--outside"}, strings.NewReader(nulIn.String()), &outBuf, &errBuf); code != exitOK {
+		t.Fatalf("-0 --outside exit=%d stderr=%s", code, errBuf.String())
+	}
+	if outBuf.String() != "stray.txt\x00" {
+		t.Fatalf("-0 --outside got %q, want %q", outBuf.String(), "stray.txt\x00")
+	}
+
+	// Out-of-range --select and conflicting flags fail with exitUsage.
+	for _, args := range [][]string{
+		{"--select", "0", listFile},
+		{"--select", "9", listFile},
+		{"--select", "1", "--outside", listFile},
+		{"--outside", "--estimate", listFile},
+		{"--outside", "--json", listFile},
+	} {
+		outBuf.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), args, nil, &outBuf, &errBuf); code != exitUsage {
+			t.Fatalf("args %v: exit=%d, want %d (stderr=%s)", args, code, exitUsage, errBuf.String())
+		}
+	}
+}
