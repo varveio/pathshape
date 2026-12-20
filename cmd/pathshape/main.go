@@ -120,8 +120,6 @@ Examples:
   pathshape ./dataset
   pathshape --json --emit-rules rules.json listing.tsv
   pathshape --rules rules.json --workers 4 listing.tsv
-
-Part of Varve (https://github.com/varveio/varve).
 `)
 	}
 

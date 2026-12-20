@@ -7,7 +7,7 @@
 
 Give pathshape a directory tree, a newline-delimited list of paths, or an object-store listing. It learns the repeating naming layouts from a bounded sample, freezes them as explicit rules, and recounts every path against those rules. Every file is counted in at most one row, and anything outside the selected patterns is accounted for explicitly.
 
-> **Want offline `du`, cost estimates, tags, and a persistent record?** pathshape is the filename-pattern engine behind [**Varve**](https://github.com/varveio/varve)—offline `du`, monthly bucket prefix costs, descriptions and inheritable tag rollups, and a browser UI over saved inventories.
+> **Summarizing big cloud buckets directly?** `pathshape` is the pattern engine behind [**Varve**](https://varve.io) ([GitHub](https://github.com/varveio/varve)), which adds parallel S3/GCS/Azure listing, offline Parquet inventories, monthly prefix cost estimates, and a persistent record of descriptions and owner tags.
 
 ## Example
 
@@ -41,17 +41,27 @@ When a directory has no dominant repeating layout, pathshape abstains instead of
 
 ## Install
 
-Requires Go 1.26.3 or newer. pathshape is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
+pathshape is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
 
-Install the CLI:
+### Prebuilt binaries (macOS, Linux, Windows)
+
+Install with Homebrew:
 
 ```bash
-CGO_ENABLED=0 go install github.com/varveio/pathshape/cmd/pathshape@latest
+brew install varveio/tap/pathshape
 ```
 
-Add the Go library to a module:
+Or download a signed archive and `SHA256SUMS` from [GitHub Releases](https://github.com/varveio/pathshape/releases) (static single binary for Linux, macOS, and Windows on `amd64` and `arm64`, with Apple notarization, Windows Authenticode signatures, and GitHub Artifact Attestations).
+
+### From source / Go library
+
+Requires Go 1.26.3 or newer:
 
 ```bash
+# Install the CLI
+CGO_ENABLED=0 go install github.com/varveio/pathshape/cmd/pathshape@latest
+
+# Add the Go library to a module
 go get github.com/varveio/pathshape
 ```
 
@@ -140,6 +150,10 @@ The approach draws on log template mining, string profiling, and sequence detect
 - [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
 - [Rules JSON format](docs/rules-format.md) — `RulesFormat` 3 schema and validation rules
 - [Testing and benchmarks](docs/testing.md) — unit tests, exhaustive oracle, fuzzers, cliff & RSS sweep
+
+## Part of Varve
+
+`pathshape` infers layout shapes from any path listing and runs standalone as a Go library or CLI. [**Varve**](https://varve.io) ([GitHub](https://github.com/varveio/varve)) pairs it with fast parallel cloud-bucket listing, prefix cost estimates, and a persistent record of what each path is for across re-listings.
 
 ## License
 
