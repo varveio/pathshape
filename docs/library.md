@@ -37,7 +37,7 @@ s2 := pathshape.NewSampler(pathshape.InferenceSampleK)
 s1.Merge(s2)
 ```
 
-`Sampler.Merge` is exact and order-independent: merging shards produces the same sample as feeding all entries into one sampler.
+For disjoint shards with unique, consistently spelled keys, `Sampler.Merge` selects the same sample as a single sampler using the smallest shard limit.
 
 ### 2. Learn and serialize (`Learn` and `Rules`)
 
@@ -73,11 +73,15 @@ prefix := rules.Prefix()
 summary, err := count.Summary(ctx, tally.Figures())
 ```
 
-The resulting `Summary` matches single-lane `Compute` and `Rules.Recount` byte for byte regardless of shard boundaries.
+Workers can merge disjoint tallies in any order. Counts and known byte totals remain exact for each frozen rule. The file-count bound can affect numeric gap counts, and the 4,096-folder route cap can change which rows appear in `Top` and what remains in `Outside`.
+
+See [Exact recount and field evidence](architecture.md#exact-recount-and-field-evidence).
 
 ### Single-pass estimate (`Rules.Summarize`)
 
-If a second pass is unavailable, call `rules.Summarize(ctx, sampler)`. When all entries fit inside the sampler (`<= InferenceSampleK`), `Rules.Summarize` counts them exactly and leaves `Summary.Inference.Estimate` nil. When the scope is larger than the sample, it produces a `sample_estimate` summary with estimated file shares and sets `Summary.Inference.Estimate`.
+If you cannot replay the input, call `rules.Summarize(ctx, sampler)` with the unchanged sampler used to learn the rules. When `sampler.Complete()` is true, it recounts the retained entries exactly and leaves `Summary.Inference.Estimate` nil. Otherwise it estimates file shares and sets `Summary.Inference.Estimate`.
+
+A sampler becomes incomplete when the total entry count exceeds its configured limit or an ineligible key exceeds 4 KiB.
 
 ## Rendering tables
 
