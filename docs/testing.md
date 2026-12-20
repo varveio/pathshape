@@ -1,0 +1,63 @@
+# Testing and benchmarks
+
+Pathshape ships with unit tests, golden table tests, an independent reference oracle, fuzz targets, a differential matrix, and a 35-case cliff and memory sweep.
+
+## Standard checks
+
+```bash
+make check    # gofmt -l, go vet ./..., go test ./...
+make race     # go test -race ./...
+```
+
+`go test ./...` runs:
+
+- Root package unit tests, `Example*` doc tests ([example_test.go](../example_test.go)), and `From*` adapter tests ([scan_test.go](../scan_test.go)).
+- **Golden tables (`TestPinnedTables`):** Replays real public dataset listings in `testdata/inputs/` and compares rendered terminal tables against `testdata/tables/`.
+- **Layout fixtures (`TestLayoutFixtures`):** Replays deterministic synthetic layouts in `testdata/layouts/`, cross-checking every count against an independent rule replay.
+- **Exhaustive oracle ([oracle_test.go](../oracle_test.go)):** Compares the production tokenizer, matcher, and rule builder against a simpler reference implementation.
+- **Differential matrix (`TestDifferentialMatrix` in [harness_test.go](../harness_test.go)):** Verifies exact parity across five execution paths (`Compute`, `Learn` -> `Recount`, JSON-serialized `Rules` -> `Recount`, parallel `CountLane` + `ScopeTally.Merge`, and JSON/table round-trip).
+- **CLI tests (`./cmd/pathshape`):** Verifies directory walking, `s3-ls` parsing, `-0` null-delimited input, stdin spill to temp file, `--emit-rules` + `--rules --workers 4` replay parity, `--estimate`, `--version`, and exit codes.
+- **Documentation tests (`./docs`):** Checks every relative Markdown link and heading anchor, and enforces American English spelling across all documentation and source files.
+
+## Updating golden tables
+
+When an intentional algorithm or formatting change updates rendered tables:
+
+```bash
+PATHSHAPE_UPDATE_TABLES=1 go test -count=1 -run 'TestPinnedTables|TestLayoutFixtures' .
+git diff testdata/
+```
+
+Review every changed line in `testdata/` before committing.
+
+To regenerate synthetic layout listings (rarely needed; listings are committed for determinism):
+
+```bash
+PATHSHAPE_GENERATE_LAYOUTS=1 go test -count=1 -run TestGenerateLayoutFixtures .
+```
+
+## Fuzzing
+
+Fuzz targets cover key scanning, JSON rule decoding, field range bitmaps, and differential parity. Run any target with Go's native fuzzer:
+
+```bash
+go test -fuzz=Fuzz -fuzztime=30s .
+```
+
+To target a specific fuzzer, list them with `go test -list '^Fuzz' .`.
+
+## Benchmarks and cliff sweep
+
+Run standard microbenchmarks for learning and recounting:
+
+```bash
+go test -bench=BenchmarkLearnAndRecount -benchmem -run=^$ .
+```
+
+Run the 35-case cliff, starvation, metamorphic, and peak-RSS sweep (compiled under `-tags pathshapebench`):
+
+```bash
+make sweep
+```
+
+The sweep builds `cmd/pathshape-bench`, exercises worst-case fan-out, deep trees, adversarial IDs, and memory bounds, and prints a Markdown report verifying every case passes with bounded work and memory.

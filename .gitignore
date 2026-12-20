@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/pathshape
+/pathshape-bench
+*.exe
+*.test
+*.out
+*.prof
+.DS_Store

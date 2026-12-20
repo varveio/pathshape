@@ -1,0 +1,30 @@
+name: Bug report
+description: Report incorrect pattern discovery, miscounting, crash, or CLI bug.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal input
+      description: Paste a small synthetic list of paths (with optional sizes) that reproduces the issue. Never include private paths or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed output
+      description: Command run and actual output or error.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected output
+      description: What you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and environment
+      placeholder: "pathshape v0.1.0, go1.26.3, linux/amd64"

@@ -1,0 +1,13 @@
+// Copyright 2026 Varve Systems Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+package pathshape
+
+// Literal vocabularies used by discovery and presentation.
+var vocabulary = struct {
+	descriptors, parquet, compression []string
+}{
+	descriptors: []string{"README", "LICENSE", "COPYING", "manifest", "dataset_config", "dataset_description"},
+	parquet:     []string{".snappy.parquet", ".zstd.parquet", ".gz.parquet", ".lz4.parquet"},
+	compression: []string{".gz", ".zst", ".bz2", ".xz", ".snappy"},
+}

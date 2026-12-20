@@ -1,0 +1,232 @@
+// Copyright 2026 Varve Systems Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/varveio/pathshape"
+)
+
+func TestCLIPathsStdinAndSpill(t *testing.T) {
+	var in strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&in, "./runs/2026-03-%02d/part-%04d.parquet\n", (i%5)+1, i)
+	}
+	in.WriteString("./README.md\n")
+
+	// Force temp-file spill with a tiny --buffer=64.
+	var out, errBuf bytes.Buffer
+	code := run(context.Background(), []string{"--buffer", "64", "--json"}, strings.NewReader(in.String()), &out, &errBuf)
+	if code != exitOK {
+		t.Fatalf("exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, out.String())
+	}
+	if sum.Total.Count != 21 || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 20 || sum.Outside.Measure.Count != 1 {
+		t.Fatalf("unexpected counts: total=%+v top=%+v outside=%+v", sum.Total, sum.Top, sum.Outside.Measure)
+	}
+}
+
+func TestCLIS3LSAndRulesReplay(t *testing.T) {
+	var listing strings.Builder
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&listing, "2026-03-01 12:00:00 %10d align/HG%05d.cram\n", 1000+i, i)
+		fmt.Fprintf(&listing, "2026-03-01 12:00:00 %10d align/HG%05d.cram.crai\n", 100, i)
+	}
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "s3.txt")
+	rulesFile := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(listFile, []byte(listing.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out1, err1 bytes.Buffer
+	if code := run(context.Background(), []string{"--emit-rules", rulesFile, "--json", listFile}, nil, &out1, &err1); code != exitOK {
+		t.Fatalf("emit-rules exit=%d stderr=%s", code, err1.String())
+	}
+
+	// Replay with saved rules across 4 parallel workers from stdin (single-pass).
+	var out2, err2 bytes.Buffer
+	if code := run(context.Background(), []string{"--rules", rulesFile, "--workers", "4", "--json"}, strings.NewReader(listing.String()), &out2, &err2); code != exitOK {
+		t.Fatalf("replay exit=%d stderr=%s", code, err2.String())
+	}
+	if out1.String() != out2.String() {
+		t.Fatalf("replay output differed from two-pass:\ngot:\n%s\nwant:\n%s", out2.String(), out1.String())
+	}
+}
+
+func TestCLILocalDirAndNullDelimited(t *testing.T) {
+	dir := t.TempDir()
+	for i := 1; i <= 6; i++ {
+		p := filepath.Join(dir, "logs", fmt.Sprintf("day-0%d.log", i))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--width", "80", dir}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("dir exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "logs/day-{01..06}.log") {
+		t.Fatalf("unexpected table:\n%s", out.String())
+	}
+
+	var nullIn bytes.Buffer
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&nullIn, "data/item-%02d.bin\x00", i)
+	}
+	var nullOut, nullErr bytes.Buffer
+	if code := run(context.Background(), []string{"-0", "--json"}, &nullIn, &nullOut, &nullErr); code != exitOK {
+		t.Fatalf("-0 exit=%d stderr=%s", code, nullErr.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(nullOut.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total.Count != 5 || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 5 {
+		t.Fatalf("unexpected -0 counts: total=%+v top=%+v", sum.Total, sum.Top)
+	}
+}
+
+func TestCLIEstimateAndExitCodes(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--workers", "0"}, nil, &out, &errBuf); code != exitUsage {
+		t.Fatalf("invalid flag exit=%d, want %d", code, exitUsage)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--version"}, nil, &out, &errBuf); code != exitOK || !strings.Contains(out.String(), pathshape.AlgorithmVersion) {
+		t.Fatalf("--version exit=%d out=%q", code, out.String())
+	}
+
+	var in strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&in, "%d\tchunk/part-%04d.dat\n", 512, i)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--estimate", "--json"}, strings.NewReader(in.String()), &out, &errBuf); code != exitOK {
+		t.Fatalf("--estimate exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total.Count != 10 || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 10 || sum.Inference.Method != "sample_frozen_recount" {
+		t.Fatalf("unexpected estimate counts: total=%+v top=%+v inference=%+v", sum.Total, sum.Top, sum.Inference)
+	}
+}
+
+func TestCLIPrefixNormalizationAndParallelReplay(t *testing.T) {
+	var listing strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&listing, "100\tdata/subA/item-%03d.bin\n", i)
+		fmt.Fprintf(&listing, "200\tdata/subB/log-%03d.txt\n", i)
+		// Sibling prefix sharing "data" must NOT match "--prefix data".
+		fmt.Fprintf(&listing, "999\tdatafiles/other-%03d.bin\n", i)
+	}
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "list.tsv")
+	rulesFile := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(listFile, []byte(listing.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass --prefix without trailing slash; must normalize to "data/" and not double-strip.
+	var out1, err1 bytes.Buffer
+	if code := run(context.Background(), []string{"--prefix", "data", "--emit-rules", rulesFile, "--json", listFile}, nil, &out1, &err1); code != exitOK {
+		t.Fatalf("--prefix exit=%d stderr=%s", code, err1.String())
+	}
+	var sum1 pathshape.Summary
+	if err := json.Unmarshal(out1.Bytes(), &sum1); err != nil {
+		t.Fatal(err)
+	}
+	if sum1.Total.Count != 20 || sum1.Total.Size != 3000 {
+		t.Fatalf("unexpected prefixed totals: %+v (want 20 files, 3000 bytes)", sum1.Total)
+	}
+
+	// Replay saved prefixed rules across 4 workers against the unfiltered listing.
+	var out4, err4 bytes.Buffer
+	if code := run(context.Background(), []string{"--rules", rulesFile, "--workers", "4", "--json"}, strings.NewReader(listing.String()), &out4, &err4); code != exitOK {
+		t.Fatalf("prefixed parallel replay exit=%d stderr=%s", code, err4.String())
+	}
+	if out1.String() != out4.String() {
+		t.Fatalf("prefixed parallel replay differed:\ngot:\n%s\nwant:\n%s", out4.String(), out1.String())
+	}
+
+	// Conflicting --prefix with --rules must fail with usage error.
+	var conflictOut, conflictErr bytes.Buffer
+	if code := run(context.Background(), []string{"--rules", rulesFile, "--prefix", "other", listFile}, nil, &conflictOut, &conflictErr); code != exitUsage {
+		t.Fatalf("conflicting prefix exit=%d, want %d (stderr=%s)", code, exitUsage, conflictErr.String())
+	}
+}
+
+func TestCLIEmitRulesStdoutAndS3PREAndSymlink(t *testing.T) {
+	// --emit-rules - with --json must fail with exitUsage.
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--emit-rules", "-", "--json"}, strings.NewReader("a/1.txt\n"), &out, &errBuf); code != exitUsage {
+		t.Fatalf("--emit-rules - --json exit=%d, want %d", code, exitUsage)
+	}
+
+	// --emit-rules - runs single-pass and writes valid Rules JSON to stdout.
+	var s3Listing strings.Builder
+	s3Listing.WriteString("                           PRE align/\n")
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&s3Listing, "2026-03-01 12:00:00 %10d align/HG%05d.cram\n", 1000+i, i)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--emit-rules", "-"}, strings.NewReader(s3Listing.String()), &out, &errBuf); code != exitOK {
+		t.Fatalf("--emit-rules - exit=%d stderr=%s", code, errBuf.String())
+	}
+	var rules pathshape.Rules
+	if err := json.Unmarshal(out.Bytes(), &rules); err != nil {
+		t.Fatalf("unmarshal emitted rules: %v\n%s", err, out.String())
+	}
+
+	// Auto-detect s3-ls starting with PRE line.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader(s3Listing.String()), &out, &errBuf); code != exitOK {
+		t.Fatalf("s3-ls with PRE exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total.Count != 6 || sum.Total.Size != 6021 {
+		t.Fatalf("unexpected s3-ls PRE counts: %+v", sum.Total)
+	}
+
+	// Root symlink target must be refused.
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link")
+	if err := os.Symlink(realDir, linkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{linkPath}, nil, &out, &errBuf); code != exitError {
+		t.Fatalf("symlink target exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
+	}
+}

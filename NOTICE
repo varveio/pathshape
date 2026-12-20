@@ -1,0 +1,41 @@
+Pathshape
+Copyright 2026 Varve Systems Ltd
+
+This product includes software developed at Varve Systems Ltd.
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Test data
+
+The test suite uses listings of object names and sizes, without any object
+contents, taken on 2026-11-26 from these public datasets. Each listing keeps
+only names relative to the prefix shown and each object's size in bytes. They
+are in testdata/inputs/.
+
+  1000 Genomes Project, s3://1000genomes/ (prefixes
+  1000G_2504_high_coverage/, data/ and release/; also the phase3/,
+  technical/ and pilot_data/ examples in the *.json.gz files)
+    The 1000 Genomes Project Consortium. A global reference for human
+    genetic variation. Nature 526, 68-74 (2015). doi:10.1038/nature15393
+    Byrska-Bishop et al. High-coverage whole-genome sequencing of the
+    expanded 1000 Genomes Project cohort including 602 trios. Cell 185,
+    3426-3440 (2022). doi:10.1016/j.cell.2022.08.004
+    The 30x data were generated at the New York Genome Center with funds
+    provided by NHGRI Grant 3UM1HG008901.
+    https://www.internationalgenome.org/
+
+  OpenNeuro ds000001, Balloon Analog Risk-taking Task (Schonberg, Trepel,
+  Fox, Poldrack), s3://openneuro.org/ds000001/
+    doi:10.18112/openneuro.ds000001.v1.0.0, released under CC0 1.0.
+    https://creativecommons.org/publicdomain/zero/1.0/
+
+  CMIP6 model data produced by NOAA-GFDL (GFDL-AM4, amip), from the
+  CMIP6 Zarr archive of ESGF and Pangeo,
+  s3://cmip6-pds/CMIP6/CMIP/NOAA-GFDL/GFDL-AM4/
+    Licensed under the Creative Commons Attribution 4.0 International
+    License, https://creativecommons.org/licenses/by/4.0/
+    Terms of use: https://pcmdi.llnl.gov/CMIP6/TermsOfUse
+    The listing is adapted from the data: it keeps object names and
+    sizes only.
+
+The datasets' providers do not endorse this software.

@@ -1,0 +1,738 @@
+// Copyright 2026 Varve Systems Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+// Command pathshape summarizes large path listings or local directories into a
+// small set of repeating layout patterns with exact file counts and byte totals.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/varveio/pathshape"
+)
+
+var (
+	version   = "0.1.0-dev"
+	commit    = "unknown"
+	buildDate = "unknown"
+)
+
+const (
+	exitOK    = 0
+	exitError = 1
+	exitUsage = 2
+)
+
+type cliConfig struct {
+	input      string
+	nullDelim  bool
+	prefix     string
+	asJSON     bool
+	emitRules  string
+	rulesFile  string
+	estimate   bool
+	workers    int
+	all        bool
+	fields     bool
+	folders    bool
+	patterns   bool
+	width      int
+	bufferSize int64
+	showVer    bool
+	target     string
+}
+
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	cfg, err := parseFlags(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		fmt.Fprintf(stderr, "pathshape: %v\n", err)
+		return exitUsage
+	}
+	if cfg.showVer {
+		fmt.Fprintf(stdout, "pathshape %s (commit %s, built %s, algorithm %s, rules format %d)\n",
+			version, commit, buildDate, pathshape.AlgorithmVersion, pathshape.RulesFormat)
+		return exitOK
+	}
+
+	if err := execute(ctx, cfg, stdin, stdout); err != nil {
+		var ue usageError
+		if errors.As(err, &ue) {
+			fmt.Fprintf(stderr, "pathshape: %v\n", ue.err)
+			return exitUsage
+		}
+		fmt.Fprintf(stderr, "pathshape: %v\n", err)
+		return exitError
+	}
+	return exitOK
+}
+
+func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
+	var cfg cliConfig
+	fs := flag.NewFlagSet("pathshape", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, `Usage: pathshape [flags] [PATH]
+
+Summarize a local directory or path listing into repeating layout patterns,
+with exact file counts and byte totals. Discovery is sampled; recount is exact.
+
+With no PATH (or PATH "-"), reads a listing from standard input.
+When PATH is a directory, walks its regular files without following symlinks.
+
+Flags:
+`)
+		fs.PrintDefaults()
+		fmt.Fprintf(stderr, `
+Examples:
+  fd -t f | pathshape
+  aws s3 ls --recursive s3://my-bucket | pathshape
+  pathshape ./dataset
+  pathshape --json --emit-rules rules.json listing.tsv
+  pathshape --rules rules.json --workers 4 listing.tsv
+
+Part of Varve (https://github.com/varveio/varve).
+`)
+	}
+
+	fs.StringVar(&cfg.input, "input", "auto", "listing format: auto, paths, size-key, key-size, or s3-ls")
+	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited paths (for find -print0)")
+	fs.BoolVar(&cfg.nullDelim, "0", false, "shorthand for --null")
+	fs.StringVar(&cfg.prefix, "prefix", "", "limit summary to paths under this prefix (normalized with trailing /)")
+	fs.BoolVar(&cfg.asJSON, "json", false, "write the summary as JSON")
+	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 3) to file (or - for stdout)")
+	fs.StringVar(&cfg.rulesFile, "rules", "", "load saved Rules JSON and run a single-pass exact recount")
+	fs.BoolVar(&cfg.estimate, "estimate", false, "single-pass sampled estimate without Pass 2 recount")
+	fs.IntVar(&cfg.workers, "workers", 1, "concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS)")
+	fs.BoolVar(&cfg.all, "all", false, "show all patterns and folders without folding smaller rows")
+	fs.BoolVar(&cfg.fields, "fields", false, "show per-field ranges, continuity, and top values")
+	fs.BoolVar(&cfg.folders, "folders", false, "show immediate folders instead of patterns")
+	fs.BoolVar(&cfg.patterns, "patterns", false, "show patterns even when the summary abstains")
+	fs.IntVar(&cfg.width, "width", 80, "table width in terminal columns (0 for unlimited)")
+	fs.Int64Var(&cfg.bufferSize, "buffer", 16<<20, "in-memory stdin buffer in bytes before spilling to a temp file")
+	fs.BoolVar(&cfg.showVer, "version", false, "print version and algorithm details")
+
+	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	if fs.NArg() > 1 {
+		return cfg, fmt.Errorf("expected at most one PATH argument, got %d", fs.NArg())
+	}
+	if fs.NArg() == 1 {
+		cfg.target = fs.Arg(0)
+	}
+	if cfg.prefix != "" {
+		cfg.prefix = strings.TrimPrefix(cfg.prefix, "./")
+		if cfg.prefix != "" && !strings.HasSuffix(cfg.prefix, "/") {
+			cfg.prefix += "/"
+		}
+	}
+	if cfg.nullDelim && cfg.input != "auto" && cfg.input != "paths" {
+		return cfg, errors.New("--null can only be used with --input=paths")
+	}
+	switch cfg.input {
+	case "auto", "paths", "size-key", "key-size", "s3-ls":
+	default:
+		return cfg, fmt.Errorf("unsupported --input %q (want auto, paths, size-key, key-size, or s3-ls)", cfg.input)
+	}
+	if cfg.folders && cfg.patterns {
+		return cfg, errors.New("cannot specify both --folders and --patterns")
+	}
+	if cfg.estimate && cfg.rulesFile != "" {
+		return cfg, errors.New("cannot specify both --estimate and --rules")
+	}
+	if cfg.emitRules == "-" {
+		if cfg.asJSON || cfg.all || cfg.fields || cfg.folders || cfg.patterns {
+			return cfg, errors.New("--emit-rules - writes rules JSON to stdout and cannot be combined with summary output flags")
+		}
+	}
+	if cfg.workers < 1 {
+		return cfg, errors.New("--workers must be >= 1")
+	}
+	if cfg.width < 0 {
+		return cfg, errors.New("--width must be >= 0")
+	}
+	if cfg.bufferSize < 0 {
+		return cfg, errors.New("--buffer must be >= 0")
+	}
+	return cfg, nil
+}
+
+func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writer) error {
+	var loadedRules *pathshape.Rules
+	if cfg.rulesFile != "" {
+		raw, err := os.ReadFile(cfg.rulesFile)
+		if err != nil {
+			return fmt.Errorf("read rules: %w", err)
+		}
+		var r pathshape.Rules
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return fmt.Errorf("parse rules: %w", err)
+		}
+		if cfg.prefix != "" && cfg.prefix != r.Prefix() {
+			return usageError{fmt.Errorf("--prefix %q does not match loaded rules prefix %q", cfg.prefix, r.Prefix())}
+		}
+		cfg.prefix = r.Prefix()
+		loadedRules = &r
+	}
+
+	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
+	singlePass := loadedRules != nil || cfg.estimate || rulesOnlyStdout
+	src, label, cleanup, err := openSource(ctx, cfg, stdin, singlePass)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	var (
+		rules   *pathshape.Rules
+		summary pathshape.Summary
+	)
+
+	switch {
+	case loadedRules != nil:
+		rules = loadedRules
+		summary, err = recountStream(ctx, rules, src, cfg.workers)
+		if err != nil {
+			return err
+		}
+	case rulesOnlyStdout:
+		sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
+		if err := src(func(key string, size int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return sampler.Add(key, size)
+		}); err != nil {
+			return err
+		}
+		rules, err = pathshape.Learn(ctx, sampler, cfg.prefix)
+		if err != nil {
+			return err
+		}
+		return writeRules(stdout, rules)
+	case cfg.estimate:
+		sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
+		if err := src(func(key string, size int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return sampler.Add(key, size)
+		}); err != nil {
+			return err
+		}
+		rules, err = pathshape.Learn(ctx, sampler, cfg.prefix)
+		if err != nil {
+			return err
+		}
+		summary, err = rules.Summarize(ctx, sampler)
+		if err != nil {
+			return err
+		}
+	default:
+		// Two-pass exact pipeline: sample + learn, then recount (optionally parallel).
+		sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
+		if err := src(func(key string, size int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return sampler.Add(key, size)
+		}); err != nil {
+			return err
+		}
+		rules, err = pathshape.Learn(ctx, sampler, cfg.prefix)
+		if err != nil {
+			return err
+		}
+		summary, err = recountStream(ctx, rules, src, cfg.workers)
+		if err != nil {
+			return err
+		}
+	}
+
+	if cfg.emitRules != "" {
+		if cfg.emitRules == "-" {
+			return writeRules(stdout, rules)
+		}
+		var buf bytes.Buffer
+		if err := writeRules(&buf, rules); err != nil {
+			return err
+		}
+		if err := os.WriteFile(cfg.emitRules, buf.Bytes(), 0o644); err != nil {
+			return fmt.Errorf("write rules: %w", err)
+		}
+	}
+
+	if cfg.asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+	}
+
+	opts := pathshape.TableOptions{
+		Width:  cfg.width,
+		All:    cfg.all,
+		Fields: cfg.fields,
+	}
+	if cfg.folders {
+		opts.View = pathshape.ViewFolders
+	} else if cfg.patterns {
+		opts.View = pathshape.ViewLayouts
+	}
+	observed := time.Now().UTC().Format("2006-01-02 15:04 UTC")
+	return pathshape.WriteTable(stdout, summary, label, observed, opts)
+}
+
+func writeRules(w io.Writer, rules *pathshape.Rules) error {
+	raw, err := json.MarshalIndent(rules, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode rules: %w", err)
+	}
+	raw = append(raw, '\n')
+	_, err = w.Write(raw)
+	return err
+}
+
+func recountStream(ctx context.Context, rules *pathshape.Rules, scan pathshape.Scan, workers int) (pathshape.Summary, error) {
+	if workers <= 1 {
+		return rules.Recount(ctx, scan, pathshape.UnknownCount)
+	}
+	workers = min(workers, runtime.GOMAXPROCS(0)*2)
+	count := rules.Count(pathshape.UnknownCount)
+	prefix := rules.Prefix()
+
+	type entry struct {
+		key  string
+		size int64
+	}
+	const batchSize = 512
+	ch := make(chan []entry, workers*2)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		firstErr   error
+		totalTally pathshape.ScopeTally
+	)
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lane := count.Lane()
+			var tally pathshape.ScopeTally
+			for batch := range ch {
+				for _, e := range batch {
+					if err := lane.Add(e.key, e.size); err != nil {
+						recordErr(err)
+						return
+					}
+					relKey := strings.TrimPrefix(e.key, prefix)
+					if err := tally.Add(relKey, e.size); err != nil {
+						recordErr(err)
+						return
+					}
+				}
+			}
+			if err := count.Fold(lane); err != nil {
+				recordErr(err)
+				return
+			}
+			mu.Lock()
+			err := totalTally.Merge(&tally)
+			mu.Unlock()
+			recordErr(err)
+		}()
+	}
+
+	batch := make([]entry, 0, batchSize)
+	sendBatch := func(b []entry) error {
+		select {
+		case ch <- b:
+			return nil
+		case <-runCtx.Done():
+			return runCtx.Err()
+		}
+	}
+	scanErr := scan(func(key string, size int64) error {
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		batch = append(batch, entry{key: key, size: size})
+		if len(batch) == batchSize {
+			if err := sendBatch(batch); err != nil {
+				return err
+			}
+			batch = make([]entry, 0, batchSize)
+		}
+		return nil
+	})
+	if scanErr == nil && len(batch) > 0 {
+		scanErr = sendBatch(batch)
+	}
+	close(ch)
+	wg.Wait()
+
+	if firstErr != nil {
+		return pathshape.Summary{}, firstErr
+	}
+	if scanErr != nil {
+		return pathshape.Summary{}, scanErr
+	}
+	return count.Summary(ctx, totalTally.Figures())
+}
+
+func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, singlePass bool) (pathshape.Scan, string, func(), error) {
+	noop := func() {}
+	if cfg.target != "" && cfg.target != "-" {
+		info, err := os.Lstat(cfg.target)
+		if err != nil {
+			return nil, "", noop, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, "", noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
+		}
+		if info.IsDir() {
+			scan := walkLocalDir(cfg.target, cfg.prefix)
+			return scan, filepath.Clean(cfg.target), noop, nil
+		}
+		scan := fileListingScan(cfg.target, cfg.input, cfg.nullDelim, cfg.prefix)
+		return scan, cfg.target, noop, nil
+	}
+
+	if singlePass {
+		used := false
+		scan := func(yield func(string, int64) error) error {
+			if used {
+				return errors.New("stdin cannot be replayed in single-pass mode")
+			}
+			used = true
+			return parseListing(stdin, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+		}
+		return scan, "stdin", noop, nil
+	}
+
+	// Two-pass mode on stdin: buffer up to cfg.bufferSize in memory, spilling
+	// to a temporary file if input exceeds the buffer.
+	replay, cleanup, err := bufferOrSpill(ctx, stdin, cfg.bufferSize)
+	if err != nil {
+		return nil, "", noop, err
+	}
+	scan := func(yield func(string, int64) error) error {
+		r, err := replay()
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		return parseListing(r, cfg.input, cfg.nullDelim, cfg.prefix, yield)
+	}
+	return scan, "stdin", cleanup, nil
+}
+
+func bufferOrSpill(ctx context.Context, r io.Reader, limit int64) (func() (io.ReadCloser, error), func(), error) {
+	var mem bytes.Buffer
+	var tmp *os.File
+	cleanupTemp := func() {
+		if tmp != nil {
+			name := tmp.Name()
+			_ = tmp.Close()
+			_ = os.Remove(name)
+			tmp = nil
+		}
+	}
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			cleanupTemp()
+			return nil, func() {}, err
+		}
+		n, err := r.Read(buf)
+		if n > 0 {
+			if tmp == nil && int64(mem.Len()+n) <= limit {
+				mem.Write(buf[:n])
+			} else {
+				if tmp == nil {
+					f, createErr := os.CreateTemp("", "pathshape-stdin-*")
+					if createErr != nil {
+						return nil, func() {}, fmt.Errorf("create temp spill file: %w", createErr)
+					}
+					tmp = f
+					if _, writeErr := tmp.Write(mem.Bytes()); writeErr != nil {
+						cleanupTemp()
+						return nil, func() {}, fmt.Errorf("spill stdin: %w", writeErr)
+					}
+					mem.Reset()
+				}
+				if _, writeErr := tmp.Write(buf[:n]); writeErr != nil {
+					cleanupTemp()
+					return nil, func() {}, fmt.Errorf("spill stdin: %w", writeErr)
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			cleanupTemp()
+			return nil, func() {}, err
+		}
+	}
+
+	if tmp == nil {
+		data := mem.Bytes()
+		return func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(data)), nil
+		}, func() {}, nil
+	}
+
+	name := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return nil, func() {}, err
+	}
+	cleanup := func() { _ = os.Remove(name) }
+	return func() (io.ReadCloser, error) {
+		return os.Open(name)
+	}, cleanup, nil
+}
+
+func walkLocalDir(root, prefix string) pathshape.Scan {
+	return func(yield func(string, int64) error) error {
+		return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			key := filepath.ToSlash(rel)
+			if prefix != "" && !strings.HasPrefix(key, prefix) {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return yield(key, info.Size())
+		})
+	}
+}
+
+func fileListingScan(path, format string, nullDelim bool, prefix string) pathshape.Scan {
+	return func(yield func(string, int64) error) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return parseListing(f, format, nullDelim, prefix, yield)
+	}
+}
+
+func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yield func(string, int64) error) error {
+	if nullDelim {
+		return parseNullDelimited(r, prefix, yield)
+	}
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	mode := format
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if line == "" {
+			continue
+		}
+		if mode == "auto" {
+			mode = detectLineFormat(line)
+		}
+		key, size, skip, err := parseLine(mode, line)
+		if err != nil {
+			return fmt.Errorf("line %d (%s): %w", lineNo, mode, err)
+		}
+		if skip {
+			continue
+		}
+		if mode == "paths" {
+			key = normalizeKey(key)
+		}
+		if prefix != "" && !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if err := yield(key, size); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) error) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		rec, err := br.ReadString(0)
+		if len(rec) > 0 {
+			key := strings.TrimSuffix(rec, "\x00")
+			if key != "" {
+				key = normalizeKey(key)
+				if prefix == "" || strings.HasPrefix(key, prefix) {
+					if err := yield(key, pathshape.UnknownLength); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func normalizeKey(key string) string {
+	return strings.TrimPrefix(key, "./")
+}
+
+func detectLineFormat(line string) string {
+	if strings.HasPrefix(strings.TrimLeft(line, " "), "PRE ") {
+		return "s3-ls"
+	}
+	if _, _, ok := parseS3LSLine(line); ok {
+		return "s3-ls"
+	}
+	if left, right, ok := strings.Cut(line, "\t"); ok {
+		if _, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64); err == nil {
+			return "size-key"
+		}
+		if _, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64); err == nil {
+			return "key-size"
+		}
+	}
+	return "paths"
+}
+
+func parseLine(mode, line string) (key string, size int64, skip bool, err error) {
+	switch mode {
+	case "paths":
+		return line, pathshape.UnknownLength, false, nil
+	case "size-key":
+		left, right, ok := strings.Cut(line, "\t")
+		if !ok {
+			return "", 0, false, errors.New("expected <size>\\t<key>")
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+		if err != nil {
+			return "", 0, false, fmt.Errorf("invalid size %q: %w", left, err)
+		}
+		return right, n, false, nil
+	case "key-size":
+		left, right, ok := strings.Cut(line, "\t")
+		if !ok {
+			return "", 0, false, errors.New("expected <key>\\t<size>")
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64)
+		if err != nil {
+			return "", 0, false, fmt.Errorf("invalid size %q: %w", right, err)
+		}
+		return left, n, false, nil
+	case "s3-ls":
+		trimmed := strings.TrimLeft(line, " ")
+		if strings.HasPrefix(trimmed, "PRE ") {
+			return "", 0, true, nil
+		}
+		k, n, ok := parseS3LSLine(line)
+		if !ok {
+			return "", 0, false, errors.New("expected aws s3 ls format: YYYY-MM-DD HH:MM:SS <size> <key>")
+		}
+		return k, n, false, nil
+	default:
+		return "", 0, false, fmt.Errorf("unknown input mode %q", mode)
+	}
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseS3LSLine parses lines of the form "2026-01-02 03:04:05      12345 path/to/file".
+func parseS3LSLine(line string) (string, int64, bool) {
+	// Date (10) + space + time (8) + at least one space.
+	if len(line) < 22 || line[4] != '-' || line[7] != '-' || line[10] != ' ' || line[13] != ':' || line[16] != ':' || line[19] != ' ' {
+		return "", 0, false
+	}
+	if !isASCIIDigits(line[0:4]) || !isASCIIDigits(line[5:7]) || !isASCIIDigits(line[8:10]) ||
+		!isASCIIDigits(line[11:13]) || !isASCIIDigits(line[14:16]) || !isASCIIDigits(line[17:19]) {
+		return "", 0, false
+	}
+	rest := strings.TrimLeft(line[20:], " ")
+	sp := strings.IndexByte(rest, ' ')
+	if sp <= 0 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseInt(rest[:sp], 10, 64)
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	key := rest[sp+1:]
+	if key == "" {
+		return "", 0, false
+	}
+	return key, n, true
+}
