@@ -123,8 +123,8 @@ func TestCLIEstimateAndExitCodes(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.HasSuffix(errBuf.String(), "Docs: "+homeURL+"\n") {
-		t.Fatalf("--help exit=%d stderr=%q", code, errBuf.String())
+	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || errBuf.Len() != 0 || !strings.Contains(out.String(), "--json") || !strings.HasSuffix(out.String(), "Docs: "+homeURL+"\n") {
+		t.Fatalf("--help exit=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
 	}
 
 	var in strings.Builder
@@ -452,5 +452,41 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 	}
 	if !strings.Contains(table, "Next: pathshape --prefix root/scans/ ") {
 		t.Fatalf("expected Next: hint with --prefix, got:\n%s", table)
+	}
+
+	// 5. TSV header rows (size\tpath and path\tsize) are skipped cleanly in auto mode.
+	for _, tc := range []struct {
+		name string
+		in   string
+	}{
+		{"size-key", "size_bytes\tpath\n1000\tlogs/a-01.log\n2000\tlogs/a-02.log\n3000\tlogs/a-03.log\n"},
+		{"key-size", "path\tsize\nlogs/a-01.log\t1000\nlogs/a-02.log\t2000\nlogs/a-03.log\t3000\n"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), []string{"--json"}, strings.NewReader(tc.in), &out, &errBuf); code != exitOK {
+			t.Fatalf("%s header exit=%d stderr=%s", tc.name, code, errBuf.String())
+		}
+		var s pathshape.Summary
+		if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Total.Count != 3 || s.Total.Size != 6000 || s.Total.Unsized != 0 {
+			t.Fatalf("%s header lost sizes: %+v", tc.name, s.Total)
+		}
+	}
+
+	// Single-line tab input must not be dropped as a header.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader("only\tone.txt\n"), &out, &errBuf); code != exitOK {
+		t.Fatalf("1-line tab exit=%d stderr=%s", code, errBuf.String())
+	}
+	var one pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &one); err != nil {
+		t.Fatal(err)
+	}
+	if one.Total.Count != 1 {
+		t.Fatalf("1-line tab dropped: %+v", one.Total)
 	}
 }

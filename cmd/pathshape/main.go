@@ -153,12 +153,13 @@ func shellQuoteArg(s string) string {
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	cfg, err := parseFlags(args, stderr)
+	cfg, err := parseFlags(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stdout)
 			return exitOK
 		}
-		fmt.Fprintf(stderr, "pathshape: %v\n", err)
+		fmt.Fprintf(stderr, "pathshape: %v\nTry 'pathshape --help' for more information.\n", err)
 		return exitUsage
 	}
 	if cfg.showVer {
@@ -180,12 +181,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitOK
 }
 
-func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
-	var cfg cliConfig
-	fs := flag.NewFlagSet("pathshape", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, `Usage: pathshape [flags] [PATH]
+func writeUsage(w io.Writer) {
+	fmt.Fprintf(w, `Usage: pathshape [flags] [PATH]
 
 Summarize a local directory or path listing into repeating layout patterns,
 with exact file counts and byte totals. Discovery is sampled; recount is exact.
@@ -193,20 +190,45 @@ with exact file counts and byte totals. Discovery is sampled; recount is exact.
 With no PATH (or PATH "-"), reads a listing from standard input.
 When PATH is a directory, walks its regular files without following symlinks.
 
-Flags:
-`)
-		fs.PrintDefaults()
-		fmt.Fprintf(stderr, `
+Input:
+  --input FORMAT      listing format: auto, paths, size-key, key-size, or s3-ls (default auto)
+  -0, --null          read NUL-delimited paths (for find -print0)
+  --prefix PREFIX     limit summary to paths under this prefix (normalized with trailing /)
+  --buffer BYTES      in-memory stdin buffer in bytes before spilling to a temp file (default 16777216)
+
+Modes:
+  --estimate          single-pass sampled estimate without Pass 2 recount
+  --emit-rules FILE   write learned Rules JSON (format 3) to file (or - for stdout)
+  --rules FILE        load saved Rules JSON and run a single-pass exact recount
+  --workers N         concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS) (default 1)
+
+Output:
+  --json              write the summary as JSON
+  --all               show all retained patterns and folders without folding smaller rows
+  --fields            show per-field ranges, continuity, and observed values
+  --folders           show immediate folders instead of patterns
+  --patterns          show patterns even when the summary abstains
+  --width N           table width in terminal columns (0 for unlimited) (default 0)
+
+Info:
+  -h, --help          print this help message
+  --version           print version and algorithm details
+
 Examples:
-  fd -t f | pathshape
-  aws s3 ls --recursive s3://my-bucket | pathshape
   pathshape ./dataset
+  aws s3 ls --recursive s3://my-bucket | pathshape
+  find . -type f -print0 | pathshape -0
   pathshape --json --emit-rules rules.json listing.tsv
   pathshape --rules rules.json --workers 4 listing.tsv
 
 Docs: %s
 `, homeURL)
-	}
+}
+
+func parseFlags(args []string) (cliConfig, error) {
+	var cfg cliConfig
+	fs := flag.NewFlagSet("pathshape", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 
 	fs.StringVar(&cfg.input, "input", "auto", "listing format: auto, paths, size-key, key-size, or s3-ls")
 	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited paths (for find -print0)")
@@ -902,6 +924,23 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	mode := format
 	lineNo := 0
+	var pendingLine string
+	emitLine := func(m, l string, ln int) error {
+		key, size, skip, err := parseLine(m, l)
+		if err != nil {
+			return fmt.Errorf("line %d (%s): %w", ln, m, err)
+		}
+		if skip {
+			return nil
+		}
+		if m == "paths" {
+			key = normalizeKey(key)
+		}
+		if prefix != "" && !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		return yield(key, size)
+	}
 	for scanner.Scan() {
 		lineNo++
 		line := strings.TrimSuffix(scanner.Text(), "\r")
@@ -912,26 +951,38 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 			continue
 		}
 		if mode == "auto" {
-			mode = detectLineFormat(line)
+			if pendingLine != "" {
+				nextMode := detectLineFormat(line)
+				if nextMode == "size-key" || nextMode == "key-size" {
+					mode = nextMode
+					pendingLine = ""
+				} else {
+					mode = "paths"
+					if err := emitLine(mode, pendingLine, lineNo-1); err != nil {
+						return err
+					}
+					pendingLine = ""
+				}
+			} else {
+				detected := detectLineFormat(line)
+				if detected == "paths" && strings.Contains(line, "\t") {
+					pendingLine = line
+					continue
+				}
+				mode = detected
+			}
 		}
-		key, size, skip, err := parseLine(mode, line)
-		if err != nil {
-			return fmt.Errorf("line %d (%s): %w", lineNo, mode, err)
-		}
-		if skip {
-			continue
-		}
-		if mode == "paths" {
-			key = normalizeKey(key)
-		}
-		if prefix != "" && !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		if err := yield(key, size); err != nil {
+		if err := emitLine(mode, line, lineNo); err != nil {
 			return err
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if pendingLine != "" {
+		return emitLine("paths", pendingLine, lineNo)
+	}
+	return nil
 }
 
 func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) error) error {

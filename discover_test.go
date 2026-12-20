@@ -1535,3 +1535,64 @@ func TestGenomesRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("parenthesized_and_bracketed_counters", func(t *testing.T) {
+		var rows []Example
+		for i := 1; i <= 40; i++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("Report (%d).pdf", i), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 40 || sum.Outside.Measure.Count != 0 {
+			t.Fatalf("unexpected Report (1..40) summary: abstain=%v top=%d outside=%d", sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
+		}
+		if got := sum.Top[0].Display(); got != "Report ({1..40}).pdf" {
+			t.Fatalf("display=%q, want Report ({1..40}).pdf", got)
+		}
+		verifyOracle(t, rows)
+
+		// Single parenthesized file must stay literal (no false generalization).
+		single, err := Compute(ctx, fromRows([]Example{{Key: "Report (1).pdf", Size: 100}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !single.Abstain || len(single.Top) != 0 {
+			t.Fatalf("single Report (1).pdf should abstain, got top=%d", len(single.Top))
+		}
+	})
+
+	t.Run("unicode_stems_before_digits", func(t *testing.T) {
+		cases := []struct {
+			name string
+			fmt  string
+			n    int
+			want string
+		}{
+			{"cyrillic", "фото%03d.jpg", 20, "фото{001..020}.jpg"},
+			{"cjk", "写真%02d.png", 15, "写真{01..15}.png"},
+			{"accented", "café%d.pdf", 12, "café{1..12}.pdf"},
+		}
+		for _, tc := range cases {
+			var rows []Example
+			for i := 1; i <= tc.n; i++ {
+				rows = append(rows, Example{Key: fmt.Sprintf(tc.fmt, i), Size: 100})
+			}
+			sum, err := Compute(ctx, fromRows(rows))
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != int64(tc.n) || sum.Outside.Measure.Count != 0 {
+				t.Fatalf("%s: abstain=%v top=%d outside=%d", tc.name, sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
+			}
+			if got := sum.Top[0].Display(); got != tc.want {
+				t.Fatalf("%s: display=%q, want %q", tc.name, got, tc.want)
+			}
+			verifyOracle(t, rows)
+		}
+	})
+}

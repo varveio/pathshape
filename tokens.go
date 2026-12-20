@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Internal shapes use NUL followed by a type byte. Add rejects literal NUL.
@@ -239,6 +241,47 @@ func trailingDirectoryCounter(s string, start, end int, dir bool) bool {
 
 func delimiter(c byte) bool { return c == ' ' || c == '_' || c == '-' || c == '.' }
 
+// bracketCounter recognizes a space-preceded parenthesized or bracketed
+// decimal counter in a filename, such as "Report (1).pdf" or "doc [12].txt",
+// while leaving attached brackets like "run(001)" or "a[1]-00.dat" and
+// directory titles like "Glass Orchard (2022)" literal.
+func bracketCounter(s string, i, end int, dir bool) (numStart, numEnd, next int, kind byte) {
+	if dir || i == 0 || s[i-1] != ' ' {
+		return 0, 0, i, 0
+	}
+	var closeByte byte
+	switch s[i] {
+	case '(':
+		closeByte = ')'
+	case '[':
+		closeByte = ']'
+	default:
+		return 0, 0, i, 0
+	}
+	j := i + 1
+	for j < end && digit(s[j]) {
+		j++
+	}
+	if j == i+1 || j >= end || s[j] != closeByte {
+		return 0, 0, i, 0
+	}
+	after := j + 1
+	if after < end && !delimiter(s[after]) {
+		return 0, 0, i, 0
+	}
+	tok := s[i+1 : j]
+	switch {
+	case validDate(tok):
+		return i + 1, j, after, 'D'
+	case validYear(tok):
+		return i + 1, j, after, 'y'
+	case len(tok) >= 2:
+		return i + 1, j, after, 'n'
+	default:
+		return i + 1, j, after, 'i'
+	}
+}
+
 type tokenBuffer struct {
 	shape     []byte
 	values    []string
@@ -368,35 +411,50 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits bool) (p part, hasComm
 			i = j
 			continue
 		}
+		if a, b, next, kind := bracketCounter(s, i, end, dir); kind != 0 {
+			emit(a, b, kind)
+			i = next
+			continue
+		}
 		j := i
 		valid := true
+		asciiOnly := true
 		for j < end && !delimiter(s[j]) {
-			valid = valid && alnum(s[j])
-			j++
+			if s[j] < utf8.RuneSelf {
+				valid = valid && alnum(s[j])
+				j++
+				continue
+			}
+			asciiOnly = false
+			r, size := utf8.DecodeRuneInString(s[j:end])
+			valid = valid && r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsDigit(r))
+			j += size
 		}
 		if !valid {
 			i = j
 			continue
 		}
 		tok := s[i:j]
-		commit := dir && commitToken(tok)
+		commit := dir && asciiOnly && commitToken(tok)
 		hasCommit = hasCommit || commit
 		switch {
-		case !dir && hexIDWithDigit(tok) && prefixedCounter(tok) == 0:
+		case !dir && asciiOnly && hexIDWithDigit(tok) && prefixedCounter(tok) == 0:
 			emit(i, j, 'h')
 		case commit && commits:
 			emit(i, j, 'g')
-		case !dir && i > 0 && s[i-1] == '-' && (j == end || s[j] == '-') && len(tok) <= 3 && strings.IndexFunc(tok, func(r rune) bool { return r > 127 || !letter(byte(r)) }) < 0:
+		case !dir && asciiOnly && i > 0 && s[i-1] == '-' && (j == end || s[j] == '-') && len(tok) <= 3 && strings.IndexFunc(tok, func(r rune) bool { return r > 127 || !letter(byte(r)) }) < 0:
 			emit(i, j, 'e')
-		case !dir && (i > 0 || j < end) && len(tok) == 3 && uppercase(tok):
+		case !dir && asciiOnly && (i > 0 || j < end) && len(tok) == 3 && uppercase(tok):
 			emit(i, j, upperCode)
 		default:
-			if prefix := prefixedCounter(tok); prefix > 0 {
-				emit(i, i+prefix, prefixCode)
-				emit(i+prefix, j, 'n')
-			} else {
-				embeddedCounters(s, i, j, dir, emit)
+			if asciiOnly {
+				if prefix := prefixedCounter(tok); prefix > 0 {
+					emit(i, i+prefix, prefixCode)
+					emit(i+prefix, j, 'n')
+					break
+				}
 			}
+			embeddedCounters(s, i, j, dir, emit)
 		}
 		i = j
 	}
@@ -580,7 +638,7 @@ func embeddedCounters(s string, i, j int, dir bool, emit func(int, int, byte)) {
 			k++
 		}
 		// Pool a trailing one-digit token after a numbered stem.
-		shortCounter := !dir && k == j && h > i && h-i <= 5 && strings.IndexFunc(s[i:h], func(r rune) bool { return r < 'a' || r > 'z' }) < 0
+		shortCounter := !dir && k == j && h > i && utf8.RuneCountInString(s[i:h]) <= 5 && strings.IndexFunc(s[i:h], func(r rune) bool { return !unicode.IsLetter(r) || unicode.IsUpper(r) }) < 0
 		if k-h >= 2 || shortCounter {
 			emit(h, k, 'n')
 		} else if single {

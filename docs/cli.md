@@ -14,7 +14,7 @@ When reading from a file or standard input, `--input` selects the line parser (d
 
 | Value | Line format | Example |
 | --- | --- | --- |
-| `auto` | Detects `s3-ls`, tab-separated `size-key` or `key-size`, or plain `paths` from the first non-empty line (use an explicit `--input` for automated scripts) | Any of the rows below |
+| `auto` | Detects `s3-ls`, tab-separated `size-key` or `key-size` (stripping a UTF-8 BOM and skipping an initial non-numeric TSV header row), or plain `paths` from the first records (use an explicit `--input` for automated scripts) | Any of the rows below |
 | `paths` | One path per line (sizes unknown) | `runs/2026-01-01/part-0001.parquet` |
 | `size-key` | `<size>\t<path>` | `4096\truns/2026-01-01/part-0001.parquet` |
 | `key-size` | `<path>\t<size>` | `runs/2026-01-01/part-0001.parquet\t4096` |
