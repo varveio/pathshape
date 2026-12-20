@@ -376,3 +376,81 @@ func TestCLIWalkSkipsUnreadableSubdir(t *testing.T) {
 		t.Fatalf("expected warning about skipped unreadable directory, got stderr=%q", errBuf.String())
 	}
 }
+
+func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T) {
+	// 1. UTF-8 BOM on a size-key TSV listing must not break auto-detection.
+	bomInput := "\uFEFF1000\tlogs/app-0001.log\n2000\tlogs/app-0002.log\n3000\tlogs/app-0003.log\n"
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader(bomInput), &out, &errBuf); code != exitOK {
+		t.Fatalf("BOM TSV exit=%d stderr=%s", code, errBuf.String())
+	}
+	var sum pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total.Count != 3 || sum.Total.Size != 6000 || sum.Total.Unsized != 0 {
+		t.Fatalf("BOM TSV lost sizes: %+v", sum.Total)
+	}
+
+	// 2. --emit-rules X X must fail with exitUsage and leave X untouched.
+	dir := t.TempDir()
+	listFile := filepath.Join(dir, "list.tsv")
+	orig := "100\ta/1.txt\n100\ta/2.txt\n"
+	if err := os.WriteFile(listFile, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--emit-rules", listFile, listFile}, nil, &out, &errBuf); code != exitUsage {
+		t.Fatalf("--emit-rules X X exit=%d, want %d", code, exitUsage)
+	}
+	after, err := os.ReadFile(listFile)
+	if err != nil || string(after) != orig {
+		t.Fatalf("input file modified by refused --emit-rules: got=%q err=%v", string(after), err)
+	}
+
+	// 3. Trailing-slash symlink (linkdir/) must still be refused.
+	realDir := filepath.Join(dir, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(dir, "linkdir")
+	if err := os.Symlink(realDir, linkDir); err == nil {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), []string{linkDir + string(filepath.Separator)}, nil, &out, &errBuf); code != exitError {
+			t.Fatalf("trailing-slash symlink exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "refusing to follow symbolic link") {
+			t.Fatalf("expected symlink refusal, got stderr=%q", errBuf.String())
+		}
+	}
+
+	// 4. --prefix appears in the header and abstaining target prints Next: command.
+	abstainFile := filepath.Join(dir, "abstain.tsv")
+	abstainData := strings.Join([]string{
+		"100\troot/scans/page-01.tif",
+		"100\troot/scans/page-02.tif",
+		"100\troot/scans/page-03.tif",
+		"10\troot/docs/guide.pdf",
+		"10\troot/docs/notes.txt",
+		"10\troot/img/cover.png",
+		"10\troot/img/banner.jpg",
+		"10\troot/top.txt",
+	}, "\n") + "\n"
+	if err := os.WriteFile(abstainFile, []byte(abstainData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--prefix", "root", abstainFile}, nil, &out, &errBuf); code != exitOK {
+		t.Fatalf("abstain --prefix exit=%d stderr=%s", code, errBuf.String())
+	}
+	table := out.String()
+	if !strings.Contains(table, abstainFile+":root/") {
+		t.Fatalf("expected --prefix in table header, got:\n%s", table)
+	}
+	if !strings.Contains(table, "Next: pathshape --prefix root/scans/ ") {
+		t.Fatalf("expected Next: hint with --prefix, got:\n%s", table)
+	}
+}

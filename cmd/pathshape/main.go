@@ -112,11 +112,44 @@ func resolvedVersion() (ver, rev, built string) {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals...)
 	defer stop()
 
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	os.Exit(code)
+}
+
+func checkEmitRulesTarget(emitRules, target string) error {
+	if emitRules == "" || emitRules == "-" || target == "" || target == "-" {
+		return nil
+	}
+	if filepath.Clean(emitRules) == filepath.Clean(target) {
+		return fmt.Errorf("--emit-rules %q would overwrite input %q", emitRules, target)
+	}
+	outInfo, outErr := os.Stat(emitRules)
+	inInfo, inErr := os.Stat(target)
+	if outErr == nil && inErr == nil && os.SameFile(outInfo, inInfo) {
+		return fmt.Errorf("--emit-rules %q would overwrite input %q", emitRules, target)
+	}
+	return nil
+}
+
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '/' || r == '.' || r == '_' || r == '-' || r == ':' || r == '=' || r == '+') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -256,6 +289,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		loadedRules = &r
 	}
 
+	if err := checkEmitRulesTarget(cfg.emitRules, cfg.target); err != nil {
+		return usageError{err}
+	}
+
 	rulesOnlyStdout := cfg.emitRules == "-" && loadedRules == nil
 	singlePass := loadedRules != nil || cfg.estimate || rulesOnlyStdout
 	src, label, cleanup, err := openSource(ctx, cfg, stdin, stderr, singlePass)
@@ -372,7 +409,19 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	} else if cfg.patterns {
 		opts.View = pathshape.ViewLayouts
 	}
-	if err := pathshape.WriteTable(stdout, summary, label, "", opts); err != nil {
+	if cfg.target != "" && cfg.target != "-" {
+		target := cfg.target
+		basePrefix := cfg.prefix
+		opts.FolderCommand = func(folder string) string {
+			nextPrefix := basePrefix + folder + "/"
+			return fmt.Sprintf("pathshape --prefix %s %s", shellQuoteArg(nextPrefix), shellQuoteArg(target))
+		}
+	}
+	headerLabel := label
+	if cfg.prefix != "" {
+		headerLabel = label + ":" + cfg.prefix
+	}
+	if err := pathshape.WriteTable(stdout, summary, headerLabel, "", opts); err != nil {
 		return err
 	}
 	if summary.Total.Unsized > 0 && !summary.Total.Sizeless() && stderr != nil {
@@ -515,19 +564,46 @@ func recountStream(ctx context.Context, rules *pathshape.Rules, scan pathshape.S
 	return count.Summary(ctx, totalTally.Figures())
 }
 
+func isProcessSubstitutionPipe(target string) bool {
+	if !strings.HasPrefix(target, "/dev/fd/") && !strings.HasPrefix(target, "/proc/self/fd/") {
+		return false
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		return false
+	}
+	return st.Mode()&os.ModeNamedPipe != 0
+}
+
 func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool) (pathshape.Scan, string, func(), error) {
 	noop := func() {}
 	if cfg.target != "" && cfg.target != "-" {
-		info, err := os.Lstat(cfg.target)
+		lstatTarget := cfg.target
+		if trimmed := strings.TrimRight(lstatTarget, "/\\"); trimmed != "" {
+			lstatTarget = trimmed
+		}
+		info, err := os.Lstat(lstatTarget)
 		if err != nil {
 			return nil, "", noop, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, "", noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
+			if !isProcessSubstitutionPipe(lstatTarget) {
+				return nil, "", noop, fmt.Errorf("refusing to follow symbolic link %q", cfg.target)
+			}
+			f, err := os.Open(cfg.target)
+			if err != nil {
+				return nil, "", noop, err
+			}
+			scan, _, spillCleanup, err := openStreamSource(ctx, cfg, f, singlePass)
+			if err != nil {
+				_ = f.Close()
+				return nil, "", noop, err
+			}
+			return scan, cfg.target, func() { spillCleanup(); _ = f.Close() }, nil
 		}
 		if info.IsDir() {
-			scan := walkLocalDir(ctx, cfg.target, cfg.prefix, stderr)
-			return scan, filepath.Clean(cfg.target), noop, nil
+			scan := walkLocalDir(ctx, lstatTarget, cfg.prefix, stderr)
+			return scan, filepath.Clean(lstatTarget), noop, nil
 		}
 		f, err := os.Open(cfg.target)
 		if err != nil {
@@ -718,7 +794,11 @@ func (s *stdinSpill) Write(p []byte) (int, error) {
 			return 0, fmt.Errorf("create temp spill file: %w", err)
 		}
 		s.tmp = f
-		s.tmpName = f.Name()
+		// Unlink immediately on Unix so even SIGKILL leaves no spill file behind.
+		// On Windows removing an open file fails; retain tmpName for cleanup().
+		if err := os.Remove(f.Name()); err != nil {
+			s.tmpName = f.Name()
+		}
 		if s.mem.Len() > 0 {
 			if _, err := s.tmp.Write(s.mem.Bytes()); err != nil {
 				return 0, fmt.Errorf("spill stdin: %w", err)
@@ -734,13 +814,6 @@ func (s *stdinSpill) Write(p []byte) (int, error) {
 }
 
 func (s *stdinSpill) finish() error {
-	if s.tmp != nil {
-		if err := s.tmp.Close(); err != nil {
-			s.tmp = nil
-			return err
-		}
-		s.tmp = nil
-	}
 	s.recorded = true
 	return nil
 }
@@ -749,8 +822,11 @@ func (s *stdinSpill) open() (io.ReadCloser, error) {
 	if !s.recorded {
 		return nil, errors.New("stdin replay requested before Pass 1 completed")
 	}
-	if s.tmpName != "" {
-		return os.Open(s.tmpName)
+	if s.tmp != nil {
+		if _, err := s.tmp.Seek(0, io.SeekStart); err != nil {
+			return nil, fmt.Errorf("rewind spill file: %w", err)
+		}
+		return io.NopCloser(s.tmp), nil
 	}
 	return io.NopCloser(bytes.NewReader(s.mem.Bytes())), nil
 }
@@ -829,6 +905,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 	for scanner.Scan() {
 		lineNo++
 		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if lineNo == 1 {
+			line = strings.TrimPrefix(line, "\uFEFF")
+		}
 		if line == "" {
 			continue
 		}
@@ -857,10 +936,15 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, yie
 
 func parseNullDelimited(r io.Reader, prefix string, yield func(string, int64) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
+	first := true
 	for {
 		rec, err := br.ReadString(0)
 		if len(rec) > 0 {
 			key := strings.TrimSuffix(rec, "\x00")
+			if first {
+				key = strings.TrimPrefix(key, "\uFEFF")
+				first = false
+			}
 			if key != "" {
 				key = normalizeKey(key)
 				if prefix == "" || strings.HasPrefix(key, prefix) {
