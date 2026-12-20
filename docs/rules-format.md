@@ -9,7 +9,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 ```json
 {
   "format": 3,
-  "algorithm_version": "sample-frozen-15",
+  "algorithm_version": "sample-frozen-16",
   "prefix": "",
   "rows": [
     {
@@ -54,7 +54,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 | Field | Type | Description |
 | --- | --- | --- |
 | `format` | `int` | Wire format version. Must equal `RulesFormat` (`3`). |
-| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-15"`). |
+| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-16"`). |
 | `prefix` | `string` | Scope folder prefix (`""` for root, or ending in `"/"` for a subdirectory). |
 | `rows` | `[]ruleJSON` | Frozen rules admitted to recount (at most 50). Each entry pairs a `rule` predicate with its `captures` names. |
 | `baseline` | `*[]ruleJSON` | When `rows` includes repeated-folder rules, the leaf-only rules counted beside them; otherwise `null`. |

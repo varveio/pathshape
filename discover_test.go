@@ -1540,29 +1540,62 @@ func TestEverydayHumanNamesAndUnicodeStems(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("parenthesized_and_bracketed_counters", func(t *testing.T) {
-		var rows []Example
-		for i := 1; i <= 40; i++ {
-			rows = append(rows, Example{Key: fmt.Sprintf("Report (%d).pdf", i), Size: 100})
+		positive := []struct {
+			name string
+			fmt  string
+			n    int
+			want string
+		}{
+			{"parentheses", "Report (%d).pdf", 40, "Report ({1..40}).pdf"},
+			{"square_brackets", "doc [%d].txt", 12, "doc [{1..12}].txt"},
 		}
-		sum, err := Compute(ctx, fromRows(rows))
-		if err != nil {
-			t.Fatal(err)
+		for _, tc := range positive {
+			var rows []Example
+			for i := 1; i <= tc.n; i++ {
+				rows = append(rows, Example{Key: fmt.Sprintf(tc.fmt, i), Size: 100})
+			}
+			sum, err := Compute(ctx, fromRows(rows))
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != int64(tc.n) || sum.Outside.Measure.Count != 0 {
+				t.Fatalf("%s: unexpected summary: abstain=%v top=%d outside=%d", tc.name, sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
+			}
+			if got := sum.Top[0].Display(); got != tc.want {
+				t.Fatalf("%s: display=%q, want %q", tc.name, got, tc.want)
+			}
+			verifyOracle(t, rows)
 		}
-		if sum.Abstain || len(sum.Top) != 1 || sum.Top[0].Measure.Count != 40 || sum.Outside.Measure.Count != 0 {
-			t.Fatalf("unexpected Report (1..40) summary: abstain=%v top=%d outside=%d", sum.Abstain, len(sum.Top), sum.Outside.Measure.Count)
-		}
-		if got := sum.Top[0].Display(); got != "Report ({1..40}).pdf" {
-			t.Fatalf("display=%q, want Report ({1..40}).pdf", got)
-		}
-		verifyOracle(t, rows)
 
-		// Single parenthesized file must stay literal (no false generalization).
-		single, err := Compute(ctx, fromRows([]Example{{Key: "Report (1).pdf", Size: 100}}))
-		if err != nil {
-			t.Fatal(err)
+		// Negative cases must stay literal rather than generalizing via bracketCounter.
+		negative := []struct {
+			name string
+			keys []string
+		}{
+			{"single_parenthesized_file", []string{"Report (1).pdf"}},
+			{"attached_brackets", []string{"run(001).txt", "run(002).txt", "run(003).txt", "run(004).txt"}},
+			{"mismatched_brackets", []string{"doc (1].txt", "doc (2].txt", "doc (3].txt", "doc (4].txt"}},
+			{"adjoining_letter", []string{"doc (1)a.txt", "doc (2)a.txt", "doc (3)a.txt", "doc (4)a.txt"}},
+			{"directory_titles", []string{
+				"Glass Orchard (2020)/a.txt",
+				"Glass Orchard (2021)/b.txt",
+				"Glass Orchard (2022)/c.txt",
+				"Glass Orchard (2023)/d.txt",
+			}},
 		}
-		if !single.Abstain || len(single.Top) != 0 {
-			t.Fatalf("single Report (1).pdf should abstain, got top=%d", len(single.Top))
+		for _, tc := range negative {
+			var rows []Example
+			for _, k := range tc.keys {
+				rows = append(rows, Example{Key: k, Size: 100})
+			}
+			sum, err := Compute(ctx, fromRows(rows))
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if !sum.Abstain || len(sum.Top) != 0 {
+				t.Fatalf("%s: expected abstain with 0 patterns, got abstain=%v top=%d", tc.name, sum.Abstain, len(sum.Top))
+			}
+			verifyOracle(t, rows)
 		}
 	})
 
