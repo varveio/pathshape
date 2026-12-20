@@ -515,8 +515,8 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 	if err := json.Unmarshal(out.Bytes(), &blankSum); err != nil {
 		t.Fatal(err)
 	}
-	if blankSum.Total.Count != 2 || blankSum.Total.Size != 300 || blankSum.Total.Unsized != 0 {
-		t.Fatalf("header + blank line mismatch: %+v", blankSum.Total)
+	if blankSum.Total.Count != 2 || blankSum.Total.Size != 300 || strings.Contains(out.String(), `"unsized_files"`) {
+		t.Fatalf("header + blank line mismatch: %+v\n%s", blankSum.Total, out.String())
 	}
 
 	// 8. Explicit --input=size-key rejects a non-numeric header row.
@@ -560,6 +560,13 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 	}
 	if outPlain.String() != outNull.String() {
 		t.Fatalf("plain vs -0 ./ JSON diverged:\nplain: %s\nnull:  %s", outPlain.String(), outNull.String())
+	}
+	var normSum pathshape.Summary
+	if err := json.Unmarshal(outPlain.Bytes(), &normSum); err != nil {
+		t.Fatal(err)
+	}
+	if normSum.Total.Count != 3 {
+		t.Fatalf("normalized ./ count=%d, want 3", normSum.Total.Count)
 	}
 }
 

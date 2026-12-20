@@ -30,7 +30,7 @@ pathshape scans the listing to build a bounded discovery sample. It models repea
 
 ### Filesystem descriptions and path-similarity clustering (`Forest`, `Draining the Data Swamp`)
 
-[Forest](https://natefoster.org/papers/forest-icfp11.pdf#page=10) (Fisher et al., ICFP 2011, §5.5) generates an initial filestore description directly from an existing directory hierarchy and discusses width- and depth-based generalization as possible extensions. [Draining the Data Swamp](https://www.blaseur.com/papers/hilda18.pdf) (Chard et al., HILDA 2018) clusters scientific archive paths using MinHash and locality-sensitive hashing for approximate Jaccard similarity and compares the resulting clusters with directory organization.
+[Forest](https://natefoster.org/papers/forest-icfp11.pdf#page=10) (Fisher et al., ICFP 2011, §5.5) generates an initial filestore description directly from an existing directory hierarchy and discusses width- and depth-based generalization as possible extensions. [Draining the Data Swamp](https://www.blaseur.com/papers/hilda18.pdf) (Brackenbury et al., HILDA 2018) clusters scientific archive paths using MinHash and locality-sensitive hashing for approximate Jaccard similarity and compares the resulting clusters with directory organization.
 
 pathshape focuses on inferring explicit, human-readable filename and repeated-folder rules from path listings alone and establishing exact, exclusive file and byte accounting against those frozen rules.
 

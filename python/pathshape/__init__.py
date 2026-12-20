@@ -190,7 +190,7 @@ def _encode_entry(item: Entry, weighted: bool) -> bytes:
             raise ValueError("weighted pathshape entries cannot contain newline or NUL bytes")
         if path.startswith("./"):
             path = path[2:]
-        return f"{size}\t{path}\n".encode("utf-8")
+        return f"{int(size)}\t{path}\n".encode("utf-8")
     if not isinstance(item, str):
         raise TypeError(f"expected str path, got {type(item).__name__}")
     if "\x00" in item:

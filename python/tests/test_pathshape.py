@@ -56,10 +56,18 @@ class TestPathshapePythonWrapper(unittest.TestCase):
         self.assertEqual(summary["descriptive_totals"]["size_bytes"], 2100)
 
     def test_summarize_weighted_rejects_invalid_sizes_and_accepts_zero(self) -> None:
+        class FormattedInt(int):
+            def __format__(self, spec: str) -> str:
+                return "1"
+
         zero_entries = [(f"empty/part-{i:02d}.dat", 0) for i in range(1, 5)]
         summary = pathshape.summarize(zero_entries)
         self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
         self.assertEqual(summary["descriptive_totals"]["size_bytes"], 0)
+
+        sub_entries = [(f"sub/part-{i:02d}.dat", FormattedInt(1024)) for i in range(1, 5)]
+        sub_summary = pathshape.summarize(sub_entries)
+        self.assertEqual(sub_summary["descriptive_totals"]["size_bytes"], 4096)
 
         for bad_size in (True, False, 1.8, "123"):
             with self.subTest(position="first", bad_size=bad_size):
