@@ -14,20 +14,19 @@ Give pathshape a directory tree, a newline-delimited list of paths, or an object
 Summarize a 6,659-file, 49.3 TiB genomic archive listing (`testdata/inputs/1000G_2504_high_coverage.tsv.gz`):
 
 ```console
-$ gzip -dc testdata/inputs/1000G_2504_high_coverage.tsv.gz | pathshape --width 80
-stdin  6,659 files · 49.3 TiB · inventory of 2026-12-20 13:56 UTC
+$ gzip -dc testdata/inputs/1000G_2504_high_coverage.tsv.gz | pathshape
+stdin  6,659 files · 49.3 TiB
   9 patterns hold 6,624 files (99%) · 49.2 TiB (>99%) · from 6,659 sampled names
       FILES        SIZE  PATTERN
-      5,008    37.6 TiB  per suffix: data/…/{HG,NA}{#}.final{.cram,.cram.crai}
+      5,008    37.6 TiB  per suffix: data/ERR{3239276..3243163 · >256 values}/{HG,NA}{00096..21144 · >256 values}.final{.cram,.cram.crai}
                 .cram 2,504 files · 37.6 TiB | .cram.crai 2,504 files · 3.2 GiB
                          e.g. data/ERR3239276/NA06985.final.cram
-      1,396    10.1 TiB  per suffix: additional_698_related/…/{HG,NA}{#}.final{…
+      1,396    10.1 TiB  per suffix: additional_698_related/data/ERR{3988761..3989458}/{HG,NA}{00405..20358 · >256 values}.final{.cram,.cram.crai}
                 .cram 698 files · 10.1 TiB | .cram.crai 698 files · 916.5 MiB
-         44     1.5 TiB  per suffix: working/…/20201028_CCDG_14151_B01_GRM_WGS_…
+         44     1.5 TiB  per suffix: working/20201028_3202_raw_GT_with_annot/20201028_CCDG_14151_B01_GRM_WGS_2020-08-05_chr{1..22}.recalibrated_variants.vcf{.gz,.gz.tbi}
                 .gz 22 files · 1.5 TiB | .gz.tbi 22 files · 2.9 MiB
   + 6 smaller patterns · 176 files · 76.1 GiB · --all shows them
   Outside all 9 patterns: 35 files · 80.3 GiB
-  {#} a number · {*} a name · --fields shows ranges and counts
 ```
 
 When a directory has no dominant repeating layout, pathshape abstains instead of inventing loose wildcards and surfaces folders to explore next.
@@ -110,8 +109,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	_ = pathshape.WriteTable(os.Stdout, summary, "runs", "example", pathshape.TableOptions{
-		Width:  80,
+	_ = pathshape.WriteTable(os.Stdout, summary, "runs", "", pathshape.TableOptions{
 		Fields: true,
 	})
 }

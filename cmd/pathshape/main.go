@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/varveio/pathshape"
 )
@@ -139,7 +138,7 @@ Part of Varve (https://github.com/varveio/varve).
 	fs.BoolVar(&cfg.fields, "fields", false, "show per-field ranges, continuity, and top values")
 	fs.BoolVar(&cfg.folders, "folders", false, "show immediate folders instead of patterns")
 	fs.BoolVar(&cfg.patterns, "patterns", false, "show patterns even when the summary abstains")
-	fs.IntVar(&cfg.width, "width", 80, "table width in terminal columns (0 for unlimited)")
+	fs.IntVar(&cfg.width, "width", 0, "table width in terminal columns (0 for unlimited)")
 	fs.Int64Var(&cfg.bufferSize, "buffer", 16<<20, "in-memory stdin buffer in bytes before spilling to a temp file")
 	fs.BoolVar(&cfg.showVer, "version", false, "print version and algorithm details")
 
@@ -310,8 +309,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout io.Writ
 	} else if cfg.patterns {
 		opts.View = pathshape.ViewLayouts
 	}
-	observed := time.Now().UTC().Format("2006-01-02 15:04 UTC")
-	return pathshape.WriteTable(stdout, summary, label, observed, opts)
+	return pathshape.WriteTable(stdout, summary, label, "", opts)
 }
 
 func writeRules(w io.Writer, rules *pathshape.Rules) error {

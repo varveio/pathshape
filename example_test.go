@@ -92,11 +92,11 @@ func ExampleRules_Recount() {
 	if err != nil {
 		panic(err)
 	}
-	if err := pathshape.WriteTable(os.Stdout, summary, "align", "example", pathshape.TableOptions{Width: 80}); err != nil {
+	if err := pathshape.WriteTable(os.Stdout, summary, "align", "", pathshape.TableOptions{Width: 80}); err != nil {
 		panic(err)
 	}
 	// Output:
-	// align  6 files · 3.3 KiB · inventory of example
+	// align  6 files · 3.3 KiB
 	//   1 pattern holds 6 files (100%) · 3.3 KiB (100%) · from 6 sampled names
 	//       FILES        SIZE  PATTERN
 	//           6     3.3 KiB  per suffix: align/HG{#}{.cram,.cram.crai}

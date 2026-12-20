@@ -85,7 +85,7 @@ A sampler becomes incomplete when the total entry count exceeds its configured l
 
 ## Rendering tables
 
-`WriteTable(w, summary, label, source, options)` renders the summary into a terminal-safe report:
+`WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):
 
 - `TableOptions.Width` sets the target column width (`0` for unlimited).
 - `TableOptions.Fields` expands `{#}` and `{*}` placeholders to observed ranges, missing-value indicators, and code sets.

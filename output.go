@@ -100,7 +100,9 @@ type page struct {
 
 // WriteTable prints the adaptive report of a summary: the header, then
 // the layouts that sum TARGET up or, where none do, the folders under it,
-// each line fitted to the width of options.
+// each line fitted to the width of options. When options.Source is empty
+// and observed is non-empty, the header appends "inventory of <observed>";
+// pass empty observed to omit it.
 func WriteTable(w io.Writer, s Summary, label, observed string, options TableOptions) error {
 	p := page{width: options.Width}
 	if options.All {
@@ -121,10 +123,11 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 	if s.OnDisk {
 		size += " on disk"
 	}
-	total := []string{size, source + " of " + terminal(observed)}
+	total := []string{size}
 	if options.Source != "" {
 		p.put(options.Source)
-		total = total[:1]
+	} else if observed != "" {
+		total = append(total, source+" of "+terminal(observed))
 	}
 	p.wrap(terminal(label)+"  "+p.bound+files(s.Total.Count), total)
 

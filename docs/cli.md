@@ -50,7 +50,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--fields` | `false` | Show per-field ranges, continuity, and observed values. |
 | `--folders` | `false` | Show immediate folders instead of patterns. |
 | `--patterns` | `false` | Show learned patterns even when the summary abstains. |
-| `--width N` | `80` | Table width in terminal columns (`0` for unlimited). |
+| `--width N` | `0` | Table width in terminal columns (`0` for unlimited). |
 | `--buffer BYTES` | `16777216` | In-memory stdin buffer before spilling to a temp file. |
 | `--version` | `false` | Print binary version, commit, build date, algorithm version, and rules format. |
 

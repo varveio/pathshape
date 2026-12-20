@@ -85,6 +85,9 @@ func TestCLILocalDirAndNullDelimited(t *testing.T) {
 	if !strings.Contains(out.String(), "logs/day-{01..06}.log") {
 		t.Fatalf("unexpected table:\n%s", out.String())
 	}
+	if strings.Contains(out.String(), "inventory of") {
+		t.Fatalf("CLI output should omit 'inventory of' header:\n%s", out.String())
+	}
 
 	var nullIn bytes.Buffer
 	for i := 1; i <= 5; i++ {
