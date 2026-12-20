@@ -55,6 +55,20 @@ class TestPathshapePythonWrapper(unittest.TestCase):
         self.assertEqual(summary["descriptive_totals"]["file_count"], 6)
         self.assertEqual(summary["descriptive_totals"]["size_bytes"], 2100)
 
+    def test_summarize_weighted_rejects_invalid_sizes_and_accepts_zero(self) -> None:
+        zero_entries = [(f"empty/part-{i:02d}.dat", 0) for i in range(1, 5)]
+        summary = pathshape.summarize(zero_entries)
+        self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
+        self.assertEqual(summary["descriptive_totals"]["size_bytes"], 0)
+
+        for bad_size in (True, False, 1.8, "123"):
+            with self.subTest(position="first", bad_size=bad_size):
+                with self.assertRaises(TypeError):
+                    pathshape.summarize([("a/item-01.dat", bad_size)])
+            with self.subTest(position="later", bad_size=bad_size):
+                with self.assertRaises(TypeError):
+                    pathshape.summarize([("a/item-01.dat", 10), ("a/item-02.dat", bad_size)])
+
     def test_summarize_leading_dot_slash_parity(self) -> None:
         paths = ["./a/item-01.csv", "./a/item-02.csv", "./a/item-03.csv"]
         weighted = [(p, 100) for p in paths]
