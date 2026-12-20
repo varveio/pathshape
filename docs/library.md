@@ -9,7 +9,7 @@ Import `github.com/varveio/pathshape` to embed layout discovery, exact recountin
 `Compute` runs both passes over a replayable `Scan` (`func(add func(key string, size int64) error) error`):
 
 - `FromPaths(paths []string)` — replays path names with unknown sizes (`UnknownLength`).
-- `FromSlice(entries []Example)` — replays `{Key, Size}` pairs.
+- `FromSlice(entries []Entry)` — replays `{Path, Size}` pairs.
 - `FromSeq(seq func() iter.Seq2[string, int64])` — replays a Go iterator factory. Because `Compute` makes two passes, `seq` is invoked twice and must yield the same entries each time.
 - `FromFS(fsys fs.FS)` — walks regular files in any `io/fs.FS` (including `os.DirFS` and `embed.FS`).
 

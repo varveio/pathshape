@@ -193,7 +193,7 @@ func tableGroups(rows []Row) []group {
 	var groups []group
 	indexesByGroup := shownGroups(rows)
 	if len(rows) > 0 && rows[0].Group == 0 {
-		indexesByGroup = TableGroups(rows)
+		indexesByGroup = rowGroups(rows)
 	}
 	for _, indexes := range indexesByGroup {
 		if len(indexes) == 1 {
@@ -282,7 +282,7 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		p.put(abstentionLine)
 	}
 	if options.All || s.Abstain && len(selected) > 0 {
-		p.put("  " + RangeLegend)
+		p.put("  " + rangeLegend)
 		if legend := s.EqualityLegend(); legend != "" {
 			p.put("  " + legend)
 		}

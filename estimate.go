@@ -359,7 +359,7 @@ func (t *tally) checkEquality(dirs []part, leaf []string, fixed []string) {
 		return
 	}
 
-	var values [TemplateMaxFields]string
+	var values [templateMaxFields]string
 	n := 0
 	for _, dir := range dirs {
 		n += copy(values[n:], dir.values)

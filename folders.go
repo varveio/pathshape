@@ -35,7 +35,7 @@ const (
 	folderLeafGroups = 4
 	// folderModelLimit bounds the repeated-folder candidates, the ones that
 	// hold the most first, so that rows of file names keep the rest of the
-	// FrozenRouteLimit.
+	// frozenRouteLimit.
 	folderModelLimit = 12
 )
 
@@ -99,7 +99,7 @@ func (f *FolderRule) match(key string) (member, tail string, ok bool) {
 // wellFormed reports whether a count can apply the rule with captures
 // fields: a folder or no parent, literal names that spell Key= and a value
 // where there is a key, inner components that are literal or ownName, tails
-// that each go on past them, at most TemplateDepthLimit components, and one
+// that each go on past them, at most templateDepthLimit components, and one
 // capture for the member, each ownName and the rest.
 func (f *FolderRule) wellFormed(captures int) bool {
 	literal := func(s string) bool { return !strings.Contains(s, mark) }
@@ -129,7 +129,7 @@ func (f *FolderRule) wellFormed(captures int) bool {
 			return false
 		}
 	}
-	return captures == 2+own && len(f.path()) <= TemplateDepthLimit
+	return captures == 2+own && len(f.path()) <= templateDepthLimit
 }
 
 // member is the capture of a member folder's name: its value after Key=,
@@ -419,7 +419,7 @@ func folderKey(f *FolderRule) string {
 // the groups of rows of file names leave unsummed in files and in bytes,
 // leaving out those named in excluded, and returns their models first,
 // then the leaf models that keep a sample file of their own, at most
-// FrozenRouteLimit in all. When its context ends, or no repeated folder
+// frozenRouteLimit in all. When its context ends, or no repeated folder
 // is admitted, it returns the leaf models.
 func withFolders(work *folderWork, items sampleHeap, leaves []*model, distinct int, reasons map[string]bool, excluded map[string]bool) ([]*model, int) {
 	s := &folderSearch{folderWork: work, items: items, leaves: leaves, owner: make([]int32, len(items)), excluded: excluded}
@@ -449,7 +449,7 @@ func withFolders(work *folderWork, items sampleHeap, leaves []*model, distinct i
 		m.members, m.displaced = nil, nil
 	}
 	distinct += len(folders)
-	if distinct > FrozenRouteLimit {
+	if distinct > frozenRouteLimit {
 		reasons["model_limit"] = true
 	}
 	claimed := make([]bool, len(items))
@@ -465,7 +465,7 @@ func withFolders(work *folderWork, items sampleHeap, leaves []*model, distinct i
 			kept = append(kept, m)
 		}
 	}
-	if over := len(folders) + len(kept) - FrozenRouteLimit; over > 0 {
+	if over := len(folders) + len(kept) - frozenRouteLimit; over > 0 {
 		kept = trimLeaves(kept, over)
 		reasons["model_limit"] = true
 	}
@@ -894,7 +894,7 @@ func sumLargest[T int | int64](values []T, k int) T {
 	return n
 }
 
-// leafGroup is a group of rows of file names (TableGroups) as a cluster
+// leafGroup is a group of rows of file names (rowGroups) as a cluster
 // holds it: its names whose relative shapes two members or more share and
 // their bytes, what it repeats, its names inside the cluster's folders and
 // elsewhere, and its rows.
@@ -975,7 +975,7 @@ func (s *folderSearch) weigh(members []*sibling, parent string) *clusterWeight {
 
 	// The groups an answer would show those rows in: rows whose titles
 	// differ only by their suffix or pair as leaf sidecars are one group
-	// (TableGroups). A row that holds none of the cluster's shared names is
+	// (rowGroups). A row that holds none of the cluster's shared names is
 	// in none: the rule takes none of its names, so it neither keeps nor
 	// gives up any.
 	var heldBy []int32
@@ -994,7 +994,7 @@ func (s *folderSearch) weigh(members []*sibling, parent string) *clusterWeight {
 	for j, o := range heldBy {
 		rows[j] = leaves[o].row
 	}
-	for _, js := range TableGroups(rows) {
+	for _, js := range rowGroups(rows) {
 		g := new(leafGroup)
 		for _, j := range js {
 			o := heldBy[j]
@@ -1192,7 +1192,7 @@ func innerPrefix(tails []string) []string {
 		}
 		name := c[:len(c)-1]
 		switch {
-		case name == ownName && fields < TemplateMaxFields:
+		case name == ownName && fields < templateMaxFields:
 			fields++
 		case strings.Contains(name, ownName) || strings.Contains(name, mark):
 			return inner

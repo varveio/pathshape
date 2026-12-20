@@ -181,9 +181,9 @@ func checkRenderedTable(t *testing.T, name string, summary Summary, options Tabl
 	}
 }
 
-// numberGroups gives each row the number of its group in TableGroups, from 1.
+// numberGroups gives each row the number of its group in rowGroups, from 1.
 func numberGroups(rows []Row) {
-	for g, members := range TableGroups(rows) {
+	for g, members := range rowGroups(rows) {
 		for _, i := range members {
 			rows[i].Group = g + 1
 		}

@@ -228,7 +228,7 @@ func (l *laneState) merge(o *laneState) {
 	l.recorded += o.recorded
 	l.unnamed += o.unnamed
 	for _, x := range o.descs {
-		l.descs.add(*x, DescriptorCap)
+		l.descs.add(*x, descriptorCap)
 	}
 	for _, x := range o.largest {
 		l.largest = topLargest(l.largest, x, 4)
@@ -420,7 +420,7 @@ func (d *dirCache) lookup(k string, models []*model, tallies []tally) (row *dire
 		}
 	}
 	// A provisional capture, which a rule may spell, need take no place.
-	return nil, leaf, d.fields+len(leaf.values)-d.provisional > TemplateMaxFields
+	return nil, leaf, d.fields+len(leaf.values)-d.provisional > templateMaxFields
 }
 
 func (d *dirCache) record(k string, x Example, m Measure, models []*model, tallies []tally, reasons map[string]bool, routes func() *routeMeasures) bool {

@@ -62,21 +62,21 @@ Once frozen, `Rules` are immutable and thread-safe:
 
 ## Memory bounds and limits
 
-| Constant | Value | Purpose |
+| Bound | Value | Purpose |
 | --- | --- | --- |
-| `InferenceSampleK` | `65,536` | Maximum sampled paths used for discovery (+ up to 32 largest files in `heavySlots`). |
-| `TemplateDepthLimit` | `32` | Maximum path components inspected during inference. |
-| `TemplateKeyBytes` | `1,024` | Maximum byte length of an eligible path key. |
-| `TemplateMaxFields` | `16` | Maximum capture fields per rule. |
-| `FrozenRouteLimit` | `50` | Maximum frozen rules admitted to Pass 2 recount. |
-| `TemplateMaxRows` | `15` | Maximum displayed pattern groups in `Summary.Top` (overflow moves to `Outside`). |
-| `TemplateExamples` | `3` | Maximum example paths kept per row. |
-| `LooseSampleSize` | `8` | Maximum example paths kept in `Outside.Sample`. |
-| `DescriptorCap` | `32` | Maximum descriptor filenames tracked. |
+| Sample size (`InferenceSampleK`) | `65,536` | Maximum sampled paths used for discovery (+ up to 32 largest files in `heavySlots`). |
+| Path depth limit | `32` | Maximum path components inspected during inference. |
+| Key length limit (`TemplateKeyBytes`) | `1,024` | Maximum byte length of an eligible path key. |
+| Fields per rule | `16` | Maximum capture fields per rule. |
+| Frozen routes | `50` | Maximum frozen rules admitted to Pass 2 recount. |
+| Displayed pattern groups (`TemplateMaxRows`) | `15` | Maximum displayed pattern groups in `Summary.Top` (overflow moves to `Outside`). |
+| Row examples | `3` | Maximum example paths kept per row. |
+| Outside examples | `8` | Maximum example paths kept in `Outside.Sample`. |
+| Descriptor sidebar cap | `32` | Maximum descriptor filenames tracked. |
 | Numeric range bitmap | `1,024` chunks × `4,096` bits | Tracks exact integer continuity and `missing_count` up to 4,194,304 values (~560 KB per numeric field max); falls back to `unchecked` beyond the bound. |
 
 ## Known limits
 
 - Discovery samples up to `InferenceSampleK` paths; a tiny minority layout present only outside the sample will be accounted for in `Outside`, not as a separate row.
-- Keys longer than `TemplateKeyBytes` (1,024 bytes) or deeper than `TemplateDepthLimit` (32 components) are excluded from pattern discovery and counted in `Outside` (still included in `Total`).
+- Keys longer than `TemplateKeyBytes` (1,024 bytes) or deeper than 32 components are excluded from pattern discovery and counted in `Outside` (still included in `Total`).
 - pathshape inspects path names and sizes only; it never reads file contents or hashes files.

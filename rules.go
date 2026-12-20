@@ -45,13 +45,13 @@ type Predicate struct {
 // and alternatives, and render one template and one set of partitions.
 // Loading refuses any other.
 func (p *Predicate) wellFormed() bool {
-	if len(p.Fixed) > TemplateMaxFields {
+	if len(p.Fixed) > templateMaxFields {
 		return false
 	}
 	if p.Folder != nil {
 		return len(p.Segments) == 0 && len(p.Alternatives) == 0 && !slices.ContainsFunc(p.Fixed, func(v string) bool { return v != "" }) && p.Folder.wellFormed(len(p.Fixed))
 	}
-	if len(p.Fixed) == 0 || len(p.Segments) == 0 || len(p.Segments) > TemplateDepthLimit || len(p.Alternatives) > FrozenRouteLimit {
+	if len(p.Fixed) == 0 || len(p.Segments) == 0 || len(p.Segments) > templateDepthLimit || len(p.Alternatives) > frozenRouteLimit {
 		return false
 	}
 	for _, path := range append([][]SegmentRule{p.Segments}, p.Alternatives...) {

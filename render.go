@@ -19,7 +19,7 @@ import (
 func renderRow(path []rule, g *tally) Row {
 	r := Row{Measure: g.m, Examples: g.examples, Fields: []Evidence{}, estimated: g.files}
 	var title strings.Builder
-	var markers [TemplateMaxFields]int
+	var markers [templateMaxFields]int
 	idx := 0
 	for i, v := range path {
 		if i > 0 {
@@ -69,13 +69,13 @@ func renderRow(path []rule, g *tally) Row {
 func rangeDisplay(r Row) string {
 	s := r.Template
 	var b strings.Builder
-	var labels [TemplateMaxFields]bool
+	var labels [templateMaxFields]bool
 	for i, f := range r.Fields {
 		if f.SameAsField > 0 && f.SameAsField <= min(i, len(labels)) {
 			labels[f.SameAsField-1] = true
 		}
 	}
-	var letters [TemplateMaxFields]rune
+	var letters [templateMaxFields]rune
 	next := 'A'
 	for i, used := range labels {
 		if used {
@@ -294,13 +294,13 @@ func foldedTitle(display string) (header, label string) {
 // FoldedTitle factors a single lexical extension while preserving each
 // member's measure. Sidecar rows (such as foo.mp4.srt beside foo.mp4 or
 // foo.cram.crai beside foo.cram) are paired with their base row by
-// TableGroups and formatted by groupFolded.
+// rowGroups and formatted by groupFolded.
 func (row Row) FoldedTitle() (string, string) {
 	return foldedTitle(row.Display())
 }
 
 // groupFolded returns the shared folded header and per-member suffix labels
-// for a group produced by TableGroups, or ("", nil) if the rows do not share
+// for a group produced by rowGroups, or ("", nil) if the rows do not share
 // a valid folded header.
 func groupFolded(rows []Row) (string, []string) {
 	if len(rows) == 0 {
@@ -348,11 +348,11 @@ func allHaveDotPrefix(displays []string, prefix string) bool {
 	return true
 }
 
-// TableGroups retains the rank of the first member and limits each suffix list.
+// rowGroups retains the rank of the first member and limits each suffix list.
 // Rows sharing a single-extension stem or pairing as leaf sidecars (where one
 // row's display is another row's display plus a lexical extension, and the
 // sidecar has no sidecars of its own) join the same group.
-func TableGroups(rows []Row) [][]int {
+func rowGroups(rows []Row) [][]int {
 	byDisplay := make(map[string]string, len(rows))
 	titles := make([]string, len(rows))
 	displays := make([]string, len(rows))
@@ -425,10 +425,10 @@ func (s Summary) FirstRowExample() string {
 	return s.Top[0].Examples[0]
 }
 
-// RangeLegend explains the notation used by Display. A name with letters in
+// rangeLegend explains the notation used by Display. A name with letters in
 // place of a numeric range (chrX beside chr{1..22}) cannot match that row, so
 // the legend says where such a name is counted.
-const RangeLegend = "Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows."
+const rangeLegend = "Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows."
 
 // EqualityLegend explains lettered fields when a displayed row proves equality.
 func (s Summary) EqualityLegend() string {

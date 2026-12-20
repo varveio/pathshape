@@ -650,7 +650,7 @@ func idReadings(leaves []leafEntry, dir bool) ([]part, []*idFamily) {
 	var f *idFamily
 	for j, l := range leaves {
 		t := reader.read(l.name, l.scan, dir)
-		if t.shape == l.scan.shape || len(t.values) > 2*TemplateMaxFields {
+		if t.shape == l.scan.shape || len(t.values) > 2*templateMaxFields {
 			continue
 		}
 		t.values = slices.Clone(t.values)
@@ -788,7 +788,7 @@ func (g *idGroup) leaveToScan(leaves []leafEntry, scans map[branchKey]*scanKey) 
 // taken reports whether discovery takes the group, once leaveToScan has
 // left the scan its names (idFamilies).
 func (g *idGroup) taken(scans map[branchKey]*scanKey, pathFields int) bool {
-	if len(g.members) == 0 || pathFields+len(g.values[0]) > TemplateMaxFields || len(g.keys) < 2 {
+	if len(g.members) == 0 || pathFields+len(g.values[0]) > templateMaxFields || len(g.keys) < 2 {
 		return false
 	}
 	for _, i := range g.ids {
@@ -1044,7 +1044,7 @@ func eligible(k string, n int64) (string, bool) {
 		return "unnamed", false
 	case len(k) > TemplateKeyBytes:
 		return "key_length", false
-	case strings.Count(k, "/") >= TemplateDepthLimit:
+	case strings.Count(k, "/") >= templateDepthLimit:
 		return "depth_limit", false
 	case (strings.IndexByte(k, '{') >= 0 || strings.IndexByte(k, '}') >= 0 || strings.IndexByte(k, 0) >= 0) || strings.HasSuffix(k, "/"):
 		return "literal", false

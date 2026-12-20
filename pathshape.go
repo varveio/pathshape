@@ -37,12 +37,18 @@ func FromPaths(paths []string) Scan {
 	}
 }
 
-// FromSlice returns a replayable [Scan] over a slice of weighted [Example]
-// entries.
-func FromSlice(entries []Example) Scan {
+// Entry is one weighted input path for [FromSlice]. Use [UnknownLength] (-1)
+// when an entry's size is unknown.
+type Entry struct {
+	Path string
+	Size int64
+}
+
+// FromSlice returns a replayable [Scan] over a slice of weighted [Entry] values.
+func FromSlice(entries []Entry) Scan {
 	return func(yield func(string, int64) error) error {
 		for _, e := range entries {
-			if err := yield(e.Key, e.Size); err != nil {
+			if err := yield(e.Path, e.Size); err != nil {
 				return err
 			}
 		}
@@ -99,30 +105,30 @@ func FromFS(fsys fs.FS) Scan {
 }
 
 const (
-	// TemplateFanoutK is the sibling count above which similar directory names may form a category.
-	TemplateFanoutK = 16
-	// TemplateDepthLimit bounds the number of path components used in inference.
-	TemplateDepthLimit = 32
+	// templateFanoutK is the sibling count above which similar directory names may form a category.
+	templateFanoutK = 16
+	// templateDepthLimit bounds the number of path components used in inference.
+	templateDepthLimit = 32
 	// TemplateKeyBytes bounds the bytes in an eligible key.
 	TemplateKeyBytes = 1024
-	// TemplateMaxFields bounds captures per rule.
-	TemplateMaxFields = 16
+	// templateMaxFields bounds captures per rule.
+	templateMaxFields = 16
 	// TemplateValueBytes bounds discovery extrema. The numeric recount retains full endpoints.
 	TemplateValueBytes = 128
 	// TemplateMaxRows limits the number of displayed groups of recounted rules.
 	TemplateMaxRows = 15
-	// FrozenRouteLimit limits the rules admitted to exact recount.
-	FrozenRouteLimit = 50
-	// TemplateExamples bounds the example names retained for a row.
-	TemplateExamples = 3
-	// LooseSampleSize bounds example names retained outside selected rows.
-	LooseSampleSize = 8
-	// DescriptorCap bounds descriptor names retained for the sidebar.
-	DescriptorCap = 32
+	// frozenRouteLimit limits the rules admitted to exact recount.
+	frozenRouteLimit = 50
+	// templateExamples bounds the example names retained for a row.
+	templateExamples = 3
+	// looseSampleSize bounds example names retained outside selected rows.
+	looseSampleSize = 8
+	// descriptorCap bounds descriptor names retained for the sidebar.
+	descriptorCap = 32
 	// InferenceSampleK bounds the number of eligible names used for discovery.
 	InferenceSampleK = 65536
-	// StateByteBudget sets the allowance used to choose replay concurrency.
-	StateByteBudget = 128 << 20
+	// stateByteBudget sets the allowance used to choose replay concurrency.
+	stateByteBudget = 128 << 20
 )
 
 // UnknownLength represents a file whose listing does not record its length.
@@ -188,7 +194,7 @@ type Row struct {
 	Template string     `json:"template"`
 	Measure  Measure    `json:"measure"`
 
-	// Group is the one-based number of the row's selected TableGroups group,
+	// Group is the one-based number of the row's selected rowGroups group,
 	// ordered by each group's first shown row and assigned by group selection
 	// before rows past the limit are dropped.
 	Group int `json:"group"`
@@ -477,18 +483,18 @@ func byDepth(a, b Example) int {
 type bags struct{ big, shallow []Example }
 
 func (b *bags) add(x Example) {
-	b.big = topEx(b.big, x, LooseSampleSize/2, bySize)
-	b.shallow = topEx(b.shallow, x, LooseSampleSize/2, byDepth)
+	b.big = topEx(b.big, x, looseSampleSize/2, bySize)
+	b.shallow = topEx(b.shallow, x, looseSampleSize/2, byDepth)
 }
 
 // Matched paths all have the predicate's depth. A non-descriptor after
 // the lexical cutoff cannot displace a descriptor or an earlier peer.
 func (b *bags) addMatched(x Example) {
-	b.big = topEx(b.big, x, LooseSampleSize/2, bySize)
-	if len(b.shallow) == LooseSampleSize/2 && x.Key > b.shallow[len(b.shallow)-1].Key && !isDesc(x.Key) {
+	b.big = topEx(b.big, x, looseSampleSize/2, bySize)
+	if len(b.shallow) == looseSampleSize/2 && x.Key > b.shallow[len(b.shallow)-1].Key && !isDesc(x.Key) {
 		return
 	}
-	b.shallow = topEx(b.shallow, x, LooseSampleSize/2, byDepth)
+	b.shallow = topEx(b.shallow, x, looseSampleSize/2, byDepth)
 }
 
 func (b *bags) merge(c bags) {
@@ -512,10 +518,10 @@ func (b bags) list() []Example {
 
 func example(a []string, s string) []string {
 	i, found := slices.BinarySearch(a, s)
-	if found || i >= TemplateExamples {
+	if found || i >= templateExamples {
 		return a
 	}
-	if len(a) < TemplateExamples {
+	if len(a) < templateExamples {
 		a = append(a, "")
 	}
 	copy(a[i+1:], a[i:])

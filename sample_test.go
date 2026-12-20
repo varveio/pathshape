@@ -44,7 +44,7 @@ func sampledFiles(n int, seed uint64) []file {
 		case 2:
 			key = fmt.Sprintf("set-%d/%s-%d.bin", i%7, strings.Repeat("x", TemplateKeyBytes), i)
 		case 3:
-			key = fmt.Sprintf("set-%d/%s%d.txt", i%7, strings.Repeat("d/", TemplateDepthLimit), i)
+			key = fmt.Sprintf("set-%d/%s%d.txt", i%7, strings.Repeat("d/", templateDepthLimit), i)
 		case 4:
 			size = UnknownLength
 		}

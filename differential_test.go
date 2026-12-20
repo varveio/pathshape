@@ -369,7 +369,7 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 					projected[idx] = e
 				}
 				g := refSummarize(projected, append(slices.Clone(path), refRule{text: ruleShape}), false)
-				if len(g.row.Fields) > 0 && len(g.values) <= TemplateMaxFields {
+				if len(g.row.Fields) > 0 && len(g.values) <= templateMaxFields {
 					routes = append(routes, g)
 				}
 			}
@@ -521,7 +521,7 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 				case shortHex(s) && refScannedShortHex(s):
 					rawRoute = routeShape(scanSegment(s, true).shape)
 					r.text = rawRoute
-				case (buckets[classify(s)] > TemplateFanoutK || !singles[classify(s)] && buckets[classify(s)] > fanout) && !isDesc(s):
+				case (buckets[classify(s)] > templateFanoutK || !singles[classify(s)] && buckets[classify(s)] > fanout) && !isDesc(s):
 					r = refRule{kind: "Category", text: classify(s), excluded: mask}
 				}
 			} else if hasProvisional(p.shape) {
@@ -663,7 +663,7 @@ func referenceSelect(rows []Row, by rankOrder, limit, reserve int, total indepen
 		})
 	}
 	if limit == TemplateMaxRows {
-		groups := TableGroups(rows)
+		groups := rowGroups(rows)
 		indexes := make([]int, len(rows))
 		byTitle := map[string]int{}
 		for i, r := range rows {
@@ -815,7 +815,7 @@ func reference(t *testing.T, in []Example, rank rankOrder) ([]Row, int, Measure,
 		}
 
 	}
-	fanout := TemplateFanoutK
+	fanout := templateFanoutK
 	if len(sample) == len(all) {
 		fanout = 2
 	}
@@ -850,13 +850,13 @@ func reference(t *testing.T, in []Example, rank rankOrder) ([]Row, int, Measure,
 		})
 	}
 	chosen := ranked(false)
-	if len(chosen) >= FrozenRouteLimit {
-		chosen = chosen[:FrozenRouteLimit-12]
+	if len(chosen) >= frozenRouteLimit {
+		chosen = chosen[:frozenRouteLimit-12]
 		for _, g := range ranked(true) {
 			if !slices.ContainsFunc(chosen, func(old *refRoute) bool { return old.row.Template == g.row.Template }) {
 				chosen = append(chosen, g)
 			}
-			if len(chosen) == FrozenRouteLimit {
+			if len(chosen) == frozenRouteLimit {
 				break
 			}
 		}
@@ -865,7 +865,7 @@ func reference(t *testing.T, in []Example, rank rankOrder) ([]Row, int, Measure,
 	routes = nil
 	for _, g := range chosen {
 		for _, other := range byTitle[g.row.Template] {
-			if g != other && (len(byTitle[g.row.Template]) > FrozenRouteLimit || !refCompatible(g, other)) {
+			if g != other && (len(byTitle[g.row.Template]) > frozenRouteLimit || !refCompatible(g, other)) {
 				continue
 			}
 			owner[other] = g
@@ -1151,7 +1151,7 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 		}
 		slices.Sort(keys)
 		out := []NamedMeasure{}
-		limit := DescriptorCap
+		limit := descriptorCap
 		if kind == "folder" {
 			limit = folderCap
 		}
@@ -1491,7 +1491,7 @@ func TestRecountJointEquality(t *testing.T) {
 	for range 2 {
 		slices.Reverse(rows)
 		r, err := Compute(context.Background(), fromRows(rows))
-		if err != nil || len(r.Top) != 2 || len(TableGroups(r.Top)) != 2 {
+		if err != nil || len(r.Top) != 2 || len(rowGroups(r.Top)) != 2 {
 			t.Fatalf("distinct equality contracts must stay visible: %v %+v", err, r.Top)
 		}
 		for _, row := range r.Top {

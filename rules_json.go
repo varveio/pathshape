@@ -520,7 +520,7 @@ func (r *Rules) UnmarshalJSON(data []byte) error {
 }
 
 // wellFormed reports how loaded rules break the layout that learn gives
-// them, or nil: at most FrozenRouteLimit rows and baseline rows, the rows
+// them, or nil: at most frozenRouteLimit rows and baseline rows, the rows
 // of repeated folders first, where the count looks for them, none of them
 // in the baseline, a baseline of rows wherever they stand beside rows of
 // file names, and none where there are no repeated-folder rows, whose
@@ -532,7 +532,7 @@ func (r *Rules) wellFormed() error {
 		folders++
 	}
 	switch {
-	case len(r.models) > FrozenRouteLimit || len(r.baseline) > FrozenRouteLimit:
+	case len(r.models) > frozenRouteLimit || len(r.baseline) > frozenRouteLimit:
 		return errors.New("rules hold more rows than a count keeps")
 	case slices.ContainsFunc(r.models[folders:], func(m *model) bool { return m.folder != nil }):
 		return errors.New("rules hold a repeated-folder row after a row of file names")

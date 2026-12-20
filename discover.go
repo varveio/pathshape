@@ -331,7 +331,7 @@ func (c *componentShapes) shape(index, at int) (string, bool) {
 
 func visitSample(items sampleHeap, reasons map[string]bool, refused map[string]bool, emit func(*model)) {
 	// A small category needs complete discovery and repeated observations of every name.
-	fanout := TemplateFanoutK
+	fanout := templateFanoutK
 	if !reasons["sample_limit"] {
 		fanout = 2
 	}
@@ -644,7 +644,7 @@ func (sb *siblings) dirRule(s, route string, fanout int) rule {
 		return r
 	}
 	class := classify(s)
-	if sb.counts[class] > TemplateFanoutK || sb.counts[class] > fanout && sb.counts[class] == sb.repeated[class] {
+	if sb.counts[class] > templateFanoutK || sb.counts[class] > fanout && sb.counts[class] == sb.repeated[class] {
 		return rule{Shape: mark + "w", Category: class, HexMask: sb.mask}
 	}
 	return r
@@ -760,7 +760,7 @@ func (w *sampleWalk) emitLeaves(rules []rule, rows []cursor, mask uint16, pathFi
 	for _, r := range rules {
 		partition = partition || strings.Contains(r.Shape, mark+"p")
 	}
-	if nfields > TemplateMaxFields {
+	if nfields > templateMaxFields {
 		w.reasons["field_limit"] = true
 		return
 	}
@@ -829,7 +829,7 @@ func preferModel(a, b *model, by rankOrder) bool {
 func discoverRefusing(items sampleHeap, reasons map[string]bool, refused map[string]bool) ([]*model, int) {
 	counts := map[string]int{}
 	var models, large []*model
-	limit := FrozenRouteLimit
+	limit := frozenRouteLimit
 	retain := func(list []*model, m *model, by rankOrder) []*model {
 		i := sort.Search(len(list), func(i int) bool { return preferModel(m, list[i], by) })
 		if i >= limit {
@@ -856,18 +856,18 @@ func discoverRefusing(items sampleHeap, reasons map[string]bool, refused map[str
 		counts[m.row.Template]++
 		admit(m)
 	})
-	if len(models) == FrozenRouteLimit {
-		models = models[:FrozenRouteLimit-12]
+	if len(models) == frozenRouteLimit {
+		models = models[:frozenRouteLimit-12]
 		for _, m := range large {
 			if !slices.ContainsFunc(models, func(old *model) bool { return old.row.Template == m.row.Template }) {
 				models = append(models, m)
 			}
-			if len(models) == FrozenRouteLimit {
+			if len(models) == frozenRouteLimit {
 				break
 			}
 		}
 	}
-	if len(counts) > FrozenRouteLimit {
+	if len(counts) > frozenRouteLimit {
 		reasons["model_limit"] = true
 	}
 	// Only revisit titles actually entering the bounded shortlist. Keep paths
@@ -885,7 +885,7 @@ func discoverRefusing(items sampleHeap, reasons map[string]bool, refused map[str
 			if primary == nil || slices.Equal(primary.path, other.path) {
 				return
 			}
-			if counts[other.row.Template] > FrozenRouteLimit || !compatibleCaptures(primary, other) {
+			if counts[other.row.Template] > frozenRouteLimit || !compatibleCaptures(primary, other) {
 				reasons["ambiguous_title"] = true
 				return
 			}
@@ -1034,7 +1034,7 @@ func mergeRecountTitles(models []*model, matched map[string]*routeMeasures) []*m
 		pred := primary.row.Rule
 		for _, id := range ids[1:] {
 			other := models[id]
-			if !compatibleCaptures(primary, other) || len(pred.Alternatives)+len(other.row.Rule.Alternatives)+2 > FrozenRouteLimit {
+			if !compatibleCaptures(primary, other) || len(pred.Alternatives)+len(other.row.Rule.Alternatives)+2 > frozenRouteLimit {
 				continue
 			}
 			pred.Alternatives = append(pred.Alternatives, other.path)

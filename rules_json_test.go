@@ -267,13 +267,13 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		}
 		return `{"format":3,"algorithm_version":"sample-frozen-15","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	}
-	deep := strings.TrimSuffix(strings.Repeat(`{"literals":["a"]},`, TemplateDepthLimit), ",") + `,{"literals":["",""],"captures":["q"]}`
-	many := make([]string, FrozenRouteLimit+1)
+	deep := strings.TrimSuffix(strings.Repeat(`{"literals":["a"]},`, templateDepthLimit), ",") + `,{"literals":["",""],"captures":["q"]}`
+	many := make([]string, frozenRouteLimit+1)
 	for i := range many {
 		many[i] = file
 	}
-	manyFixedCaps := strings.TrimSuffix(strings.Repeat(`"q",`, TemplateMaxFields+1), ",")
-	manyFixedLits := strings.TrimSuffix(strings.Repeat(`"",`, TemplateMaxFields+2), ",")
+	manyFixedCaps := strings.TrimSuffix(strings.Repeat(`"q",`, templateMaxFields+1), ",")
+	manyFixedLits := strings.TrimSuffix(strings.Repeat(`"",`, templateMaxFields+2), ",")
 	for _, c := range []struct {
 		name           string
 		rows, baseline []string
@@ -302,7 +302,7 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		{"an alternative of another length", []string{row(seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, ""), `,"alternative_segments":[[`+seg(`"",".csv"`, `"q"`)+`]]`, 1)}, nil, false},
 		{"a category with captures of the scan", []string{row(`{"literals":["","",""],"captures":["q","q"],"category":"lower"},{"literals":["out.csv"]}`, "", 2)}, nil, false},
 		{"a negative hex width", []string{row(`{"literals":["",""],"captures":["s"],"hex_width":-1},{"literals":["out.csv"]}`, "", 1)}, nil, false},
-		{"more fixed values than a rule holds", []string{row(seg(manyFixedLits, manyFixedCaps), "", TemplateMaxFields+1)}, nil, false},
+		{"more fixed values than a rule holds", []string{row(seg(manyFixedLits, manyFixedCaps), "", templateMaxFields+1)}, nil, false},
 		{"deeper than a key may be", []string{row(deep, "", 1)}, nil, false},
 		{"a key the names do not spell", []string{folderRow(`{"parent":"","key":"day","names":["x","y"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, false},
 		{"a key with no value", []string{folderRow(`{"parent":"","key":"day","names":["day=","day=2"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, false},
@@ -323,15 +323,15 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		{"a relative shape the inner components do not begin", []string{folderRow(`{"parent":"","names":["x","y"],"inner":[{"literal":"wrong"}],"tails":[{"literals":["real/a.txt"]}]}`, `"",""`, 2)}, []string{file}, false},
 		{"a relative shape with nothing after the inner components", []string{folderRow(`{"parent":"","names":["x","y"],"inner":[{"literal":"in"}],"tails":[{"literals":["in/"]}]}`, `"",""`, 2)}, []string{file}, false},
 		{"a fixed value in a repeated folder", []string{folderRow(`{"parent":"","names":["x","y"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"x",""`, 2)}, []string{file}, false},
-		{"a repeated folder deeper than a key may be", []string{folderRow(`{"parent":"`+strings.Repeat("p/", TemplateDepthLimit)+`","names":["x","y"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, false},
+		{"a repeated folder deeper than a key may be", []string{folderRow(`{"parent":"`+strings.Repeat("p/", templateDepthLimit)+`","names":["x","y"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, false},
 		{"a repeated folder after a row of file names", []string{file, folder}, []string{file}, false},
 		{"a repeated folder in the baseline", []string{folder, file}, []string{folder}, false},
 		{"a repeated folder alone with no baseline", []string{folder}, nil, true},
 		{"a repeated folder and rows of file names with no baseline", []string{folder, file}, nil, false},
 		{"a repeated folder and rows of file names with an empty baseline", []string{folder, file}, []string{}, false},
 		{"a baseline with no repeated folder", []string{file}, []string{file}, false},
-		{"as many alternatives as a count keeps", []string{row(seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, ""), `,"alternative_segments":[`+strings.TrimSuffix(strings.Repeat(`[`+seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, "")+`],`, FrozenRouteLimit), ",")+`]`, 1)}, nil, true},
-		{"more alternatives than a count keeps", []string{row(seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, ""), `,"alternative_segments":[`+strings.TrimSuffix(strings.Repeat(`[`+seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, "")+`],`, FrozenRouteLimit+1), ",")+`]`, 1)}, nil, false},
+		{"as many alternatives as a count keeps", []string{row(seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, ""), `,"alternative_segments":[`+strings.TrimSuffix(strings.Repeat(`[`+seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, "")+`],`, frozenRouteLimit), ",")+`]`, 1)}, nil, true},
+		{"more alternatives than a count keeps", []string{row(seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, ""), `,"alternative_segments":[`+strings.TrimSuffix(strings.Repeat(`[`+seg(`"run-",""`, `"q"`)+`,`+seg(`"out.csv"`, "")+`],`, frozenRouteLimit+1), ",")+`]`, 1)}, nil, false},
 		{"a parent with an empty component, as a key may have", []string{folderRow(`{"parent":"a//b/","names":["x","y"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, true},
 		{"an empty member name, as a key may have", []string{folderRow(`{"parent":"reports/","names":["","live"],"inner":[],"tails":[{"literals":["a.txt"]}]}`, `"",""`, 2)}, []string{file}, true},
 		{"more rows than a count keeps", many, nil, false},

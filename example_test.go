@@ -56,19 +56,19 @@ func ExampleFromFS() {
 }
 
 func ExampleRules_Recount() {
-	entries := []pathshape.Example{
-		{Key: "align/HG00096.cram", Size: 1000},
-		{Key: "align/HG00096.cram.crai", Size: 10},
-		{Key: "align/HG00097.cram", Size: 1200},
-		{Key: "align/HG00097.cram.crai", Size: 12},
-		{Key: "align/HG00098.cram", Size: 1100},
-		{Key: "align/HG00098.cram.crai", Size: 11},
+	entries := []pathshape.Entry{
+		{Path: "align/HG00096.cram", Size: 1000},
+		{Path: "align/HG00096.cram.crai", Size: 10},
+		{Path: "align/HG00097.cram", Size: 1200},
+		{Path: "align/HG00097.cram.crai", Size: 12},
+		{Path: "align/HG00098.cram", Size: 1100},
+		{Path: "align/HG00098.cram.crai", Size: 11},
 	}
 
 	// Pass 1: sample and learn frozen rules.
 	sampler := pathshape.NewSampler(pathshape.InferenceSampleK)
 	for _, e := range entries {
-		if err := sampler.Add(e.Key, e.Size); err != nil {
+		if err := sampler.Add(e.Path, e.Size); err != nil {
 			panic(err)
 		}
 	}
@@ -107,23 +107,23 @@ func ExampleRules_Recount() {
 }
 
 func ExampleCount() {
-	shardA := []pathshape.Example{
-		{Key: "batch/part-0001.csv", Size: 100},
-		{Key: "batch/part-0002.csv", Size: 200},
+	shardA := []pathshape.Entry{
+		{Path: "batch/part-0001.csv", Size: 100},
+		{Path: "batch/part-0002.csv", Size: 200},
 	}
-	shardB := []pathshape.Example{
-		{Key: "batch/part-0003.csv", Size: 300},
-		{Key: "batch/part-0004.csv", Size: 400},
+	shardB := []pathshape.Entry{
+		{Path: "batch/part-0003.csv", Size: 300},
+		{Path: "batch/part-0004.csv", Size: 400},
 	}
 
 	// Pass 1: sample shards independently and merge.
 	sa := pathshape.NewSampler(pathshape.InferenceSampleK)
 	sb := pathshape.NewSampler(pathshape.InferenceSampleK)
 	for _, e := range shardA {
-		_ = sa.Add(e.Key, e.Size)
+		_ = sa.Add(e.Path, e.Size)
 	}
 	for _, e := range shardB {
-		_ = sb.Add(e.Key, e.Size)
+		_ = sb.Add(e.Path, e.Size)
 	}
 	sa.Merge(sb)
 
@@ -137,12 +137,12 @@ func ExampleCount() {
 	laneA, laneB := count.Lane(), count.Lane()
 	var tallyA, tallyB pathshape.ScopeTally
 	for _, e := range shardA {
-		_ = laneA.Add(e.Key, e.Size)
-		_ = tallyA.Add(e.Key, e.Size)
+		_ = laneA.Add(e.Path, e.Size)
+		_ = tallyA.Add(e.Path, e.Size)
 	}
 	for _, e := range shardB {
-		_ = laneB.Add(e.Key, e.Size)
-		_ = tallyB.Add(e.Key, e.Size)
+		_ = laneB.Add(e.Path, e.Size)
+		_ = tallyB.Add(e.Path, e.Size)
 	}
 	_ = count.Fold(laneA)
 	_ = count.Fold(laneB)
@@ -177,10 +177,10 @@ func TestFromHelpers(t *testing.T) {
 	})
 
 	t.Run("FromSlice", func(t *testing.T) {
-		entries := []pathshape.Example{
-			{Key: "logs/2026-01-01.log", Size: 100},
-			{Key: "logs/2026-01-02.log", Size: 200},
-			{Key: "logs/2026-01-03.log", Size: 300},
+		entries := []pathshape.Entry{
+			{Path: "logs/2026-01-01.log", Size: 100},
+			{Path: "logs/2026-01-02.log", Size: 200},
+			{Path: "logs/2026-01-03.log", Size: 300},
 		}
 		got, err := pathshape.Compute(ctx, pathshape.FromSlice(entries))
 		if err != nil {
@@ -192,15 +192,15 @@ func TestFromHelpers(t *testing.T) {
 	})
 
 	t.Run("FromSeq", func(t *testing.T) {
-		entries := []pathshape.Example{
-			{Key: "img/frame-001.png", Size: 10},
-			{Key: "img/frame-002.png", Size: 20},
-			{Key: "img/frame-003.png", Size: 30},
+		entries := []pathshape.Entry{
+			{Path: "img/frame-001.png", Size: 10},
+			{Path: "img/frame-002.png", Size: 20},
+			{Path: "img/frame-003.png", Size: 30},
 		}
 		seq := func() iter.Seq2[string, int64] {
 			return func(yield func(string, int64) bool) {
 				for _, e := range entries {
-					if !yield(e.Key, e.Size) {
+					if !yield(e.Path, e.Size) {
 						return
 					}
 				}

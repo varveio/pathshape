@@ -56,7 +56,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 | `format` | `int` | Wire format version. Must equal `RulesFormat` (`3`). |
 | `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-15"`). |
 | `prefix` | `string` | Scope folder prefix (`""` for root, or ending in `"/"` for a subdirectory). |
-| `rows` | `[]ruleJSON` | Frozen rules admitted to recount, at most `FrozenRouteLimit` (`50`). Each entry pairs a `rule` predicate with its `captures` names. |
+| `rows` | `[]ruleJSON` | Frozen rules admitted to recount (at most 50). Each entry pairs a `rule` predicate with its `captures` names. |
 | `baseline` | `*[]ruleJSON` | When `rows` includes repeated-folder rules, the leaf-only rules counted beside them; otherwise `null`. |
 | `cap_reasons` | `[]string` | Cap reasons recorded during discovery for `rows`. |
 | `baseline_cap_reasons` | `[]string` | Cap reasons recorded during discovery for `baseline`. |
@@ -81,7 +81,7 @@ Format 3 represents all segment tokens, folder inner elements, and tails as stru
 `Rules.UnmarshalJSON` treats JSON input as untrusted and validates every invariant before returning:
 
 - Rejects any `format` other than `RulesFormat` (`3`) or any `algorithm_version` other than `AlgorithmVersion`.
-- Rejects invalid `prefix` values (non-empty without a trailing `/`), more than `FrozenRouteLimit` routes, or any route exceeding `TemplateMaxFields` captures.
+- Rejects invalid `prefix` values (non-empty without a trailing `/`), more than 50 routes, or any route exceeding 16 captures.
 - Rejects unknown capture kinds, mismatched `literals`/`captures` lengths, inconsistent `id_widths`, malformed `folder` rules, or alternative paths whose template differs from the owning predicate.
 - Rejects duplicate or ambiguous predicates that would violate deterministic `claimOrder`.
 

@@ -634,7 +634,7 @@ func TestOneOwnerPerNameEverywhere(t *testing.T) {
 		folders++
 		if n := droppedRows(rules); n > 0 {
 			dropped++
-			if len(rules.models) == FrozenRouteLimit {
+			if len(rules.models) == frozenRouteLimit {
 				trimmed++
 			}
 		}
@@ -948,7 +948,7 @@ func repeatedFolders(r *rand.Rand, alphabet string) []file {
 		}
 	}
 	if r.IntN(3) == 0 {
-		for f := range FrozenRouteLimit + r.IntN(10) {
+		for f := range frozenRouteLimit + r.IntN(10) {
 			for n := range 2 + r.IntN(2) {
 				files = append(files, file{fmt.Sprintf("z/%s_%02d.dat", word(f), n+1), 10 + r.Int64N(10)})
 			}
@@ -1267,7 +1267,7 @@ func TestCrawlProductDirectoriesStaySeparate(t *testing.T) {
 		{Template: "segments/wet/file.warc.wet.gz", Measure: Measure{Count: 20}},
 		{Template: "segments/wet/file.warc.gz", Measure: Measure{Count: 2}},
 	}
-	groups := TableGroups(rows)
+	groups := rowGroups(rows)
 	if len(groups) != 3 || !slices.Equal(groups[0], []int{0}) || !slices.Equal(groups[1], []int{1}) || !slices.Equal(groups[2], []int{2}) {
 		t.Fatal(groups)
 	}
@@ -1780,7 +1780,7 @@ func TestMemberTextCannotForgeMeasure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Top) != 2 || len(TableGroups(s.Top)) != 2 {
+	if len(s.Top) != 2 || len(rowGroups(s.Top)) != 2 {
 		t.Fatalf("literal member text enters the table's measure list: %+v", s.Top)
 	}
 }
@@ -1855,7 +1855,7 @@ func FuzzFoldedInventory(f *testing.F) {
 				t.Fatalf("row.Group = %d outside [1, %d]", row.Group, TemplateMaxRows)
 			}
 		}
-		for _, groups := range [][][]int{shownGroups(wire.Top), TableGroups(wire.Top)} {
+		for _, groups := range [][][]int{shownGroups(wire.Top), rowGroups(wire.Top)} {
 			for _, group := range groups {
 				if len(group) < 2 {
 					continue

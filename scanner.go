@@ -236,7 +236,7 @@ func (l *laneState) sidebars(why string, x Example, m Measure) {
 				if nearest == "" {
 					base = strings.Clone(base)
 				}
-				l.descs.add(NamedMeasure{Name: base, Nearest: nearest, Kind: "descriptor", Measure: m}, DescriptorCap)
+				l.descs.add(NamedMeasure{Name: base, Nearest: nearest, Kind: "descriptor", Measure: m}, descriptorCap)
 			}
 		}
 	}
@@ -468,7 +468,7 @@ func publishRows(r *Summary, state *laneState, branches map[string]*branchTally,
 	for j, i := range indexes {
 		candidates[j] = models[i].row
 	}
-	groups := TableGroups(candidates)
+	groups := rowGroups(candidates)
 	if len(groups) > TemplateMaxRows {
 		reasons["model_limit"] = true
 	}

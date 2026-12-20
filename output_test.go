@@ -301,7 +301,7 @@ func TestNextIsWholeOrNone(t *testing.T) {
 	}
 	long := strings.Repeat("a", 40) + " " + strings.Repeat("b", 40)
 	keys = append(keys, Example{Key: long + "/x.txt", Size: 50}, Example{Key: long + "/y.csv", Size: 60})
-	command := "varve summary 'archive:runs/" + long + "/'"
+	command := "pathshape 'archive/runs/" + long + "/'"
 	options := TableOptions{Width: 80, FolderCommand: func(string) string { return command }}
 
 	_, lines := writeReport(t, keys, options)
@@ -630,7 +630,7 @@ func TestFullReportIncludesEveryBranchCommand(t *testing.T) {
 	options := TableOptions{
 		All: true,
 		FolderCommand: func(name string) string {
-			return "varve summary release:" + name + "/"
+			return "pathshape release/" + name + "/"
 		},
 	}
 	var out strings.Builder
@@ -869,7 +869,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 			{Template: "clips/part-{1}.mp4.srt", Measure: Measure{Count: 10, Size: 5000}},
 			{Template: "clips/part-{1}.mp4", Measure: Measure{Count: 10, Size: 1000}},
 		}
-		groups := TableGroups(rows)
+		groups := rowGroups(rows)
 		if len(groups) != 1 || len(groups[0]) != 2 {
 			t.Fatalf("groups = %v, want single 2-row group", groups)
 		}
@@ -884,7 +884,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 			{Template: "clips/part-{1}.mp4.srt", Measure: Measure{Count: 10, Size: 100}},
 			{Template: "clips/part-{1}.mkv", Measure: Measure{Count: 10, Size: 5000}},
 		}
-		groups := TableGroups(rows)
+		groups := rowGroups(rows)
 		if len(groups) != 2 {
 			t.Fatalf("groups = %v, want 2 separate groups without base .mp4", groups)
 		}
@@ -898,7 +898,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 			{Template: "a/part-{1}.bam.cram.crai", Measure: Measure{Count: 10, Size: 100}},
 			{Template: "a/part-{1}.bam.bas", Measure: Measure{Count: 10, Size: 10}},
 		}
-		groups := TableGroups(rows)
+		groups := rowGroups(rows)
 		if len(groups) != 2 {
 			t.Fatalf("groups = %v, want 2 groups (.bam family and .bam.cram family)", groups)
 		}
@@ -928,7 +928,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 			{Template: "a/part-{1}.a.idx", Measure: Measure{Count: 10, Size: 10}},
 			{Template: "a/part-{1}.b.idx", Measure: Measure{Count: 10, Size: 10}},
 		}
-		groups := TableGroups(rows)
+		groups := rowGroups(rows)
 		if len(groups) != 2 || len(groups[1]) != 2 {
 			t.Fatalf("groups = %v, want 2 groups with 2 overflow sidecars", groups)
 		}
@@ -954,12 +954,12 @@ func TestGenericSidecarFolding(t *testing.T) {
 		}
 	})
 
-	t.Run("duplicate display rows do not collide in TableGroups", func(t *testing.T) {
+	t.Run("duplicate display rows do not collide in rowGroups", func(t *testing.T) {
 		rows := []Row{
 			{Template: "a/part-{1}.txt", Measure: Measure{Count: 10}},
 			{Template: "a/part-{1}.txt", Measure: Measure{Count: 5}},
 		}
-		if groups := TableGroups(rows); len(groups) != 2 {
+		if groups := rowGroups(rows); len(groups) != 2 {
 			t.Fatalf("duplicate displays merged into %v, want 2 separate groups", groups)
 		}
 	})
@@ -1020,7 +1020,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 		// 4 sidecar families paired with 4 matching-stem bases of lower size.
 		// All 4 sidecars join group 0 (hitting the 4-member cap) while their 4
 		// bases overflow to group 15 and are evicted by selectGroups. Recomputing
-		// TableGroups(r.Top) post-eviction would shatter group 0 into 4 separate
+		// rowGroups(r.Top) post-eviction would shatter group 0 into 4 separate
 		// groups (18 > TemplateMaxRows).
 		for _, ext := range []string{".aa", ".bbb", ".cccc", ".ddddd"} {
 			for i := 1; i <= 40; i++ {
@@ -1053,10 +1053,10 @@ func TestGenericSidecarFolding(t *testing.T) {
 		if maxGroup > TemplateMaxRows {
 			t.Fatalf("published max Row.Group = %d, exceeds TemplateMaxRows (%d)", maxGroup, TemplateMaxRows)
 		}
-		// Without publishRows keeping selectGroups's assignments, TableGroups(s.Top)
+		// Without publishRows keeping selectGroups's assignments, rowGroups(s.Top)
 		// shatters the orphaned sidecars past TemplateMaxRows.
-		if got := len(TableGroups(s.Top)); got <= TemplateMaxRows {
-			t.Fatalf("expected post-eviction TableGroups(s.Top) to exceed %d (proving bases were evicted), got %d: %v", TemplateMaxRows, got, rowTitles(s))
+		if got := len(rowGroups(s.Top)); got <= TemplateMaxRows {
+			t.Fatalf("expected post-eviction rowGroups(s.Top) to exceed %d (proving bases were evicted), got %d: %v", TemplateMaxRows, got, rowTitles(s))
 		}
 		verifyOracle(t, rows)
 	})
@@ -1074,7 +1074,7 @@ func TestGenericSidecarFolding(t *testing.T) {
 		if s.Outside.Measure.Count != 0 {
 			t.Fatalf("loose count = %d, want 0", s.Outside.Measure.Count)
 		}
-		groups := TableGroups(s.Top)
+		groups := rowGroups(s.Top)
 		if len(groups) != 1 || len(groups[0]) != 2 {
 			t.Fatalf("got %d groups (%v), want 1 group of 2 rows", len(groups), rowTitles(s))
 		}
@@ -1477,7 +1477,7 @@ func TestSparseRangeParity(t *testing.T) {
 				}
 			}
 			r, err := Compute(context.Background(), fromRows(input))
-			if err != nil || len(r.Top) != 2 || len(TableGroups(r.Top)) != 1 {
+			if err != nil || len(r.Top) != 2 || len(rowGroups(r.Top)) != 1 {
 				t.Fatal(err, r.Top)
 			}
 			for _, row := range r.Top {

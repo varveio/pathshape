@@ -39,7 +39,7 @@ func TestDiscoveryBackfillsAfterTitleCollisions(t *testing.T) {
 
 	reasons := map[string]bool{}
 	models, _ := discoverRefusing(items, reasons, nil)
-	if len(models) != FrozenRouteLimit {
+	if len(models) != frozenRouteLimit {
 		t.Fatalf("got %d models, reasons %v", len(models), reasons)
 	}
 	if !slices.ContainsFunc(models, func(m *model) bool { return len(m.alternatives) > 0 }) {
@@ -1090,7 +1090,7 @@ func TestFourMembersPerSuffixGroup(t *testing.T) {
 	for _, ext := range []string{"bam", "csv", "tsv", "txt", "json"} {
 		rows = append(rows, Row{Template: "file-{1}." + ext, Measure: Measure{Count: 2}})
 	}
-	groups := TableGroups(rows)
+	groups := rowGroups(rows)
 	if len(groups) != 2 || !slices.Equal(groups[0], []int{0, 1, 2, 3}) || !slices.Equal(groups[1], []int{4}) {
 		t.Fatal(groups)
 	}
