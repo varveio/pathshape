@@ -113,6 +113,9 @@ func learnWithWork(ctx context.Context, s *Sampler, prefix string, workLimit int
 		return r, folderWorkStats{}, nil
 	}
 	work := &folderWork{ctx: ctx, limit: workLimit}
+	if eligible > 0 {
+		work.rate = float64(len(items)) / float64(eligible)
+	}
 	var excluded map[string]bool
 	for {
 		found := maps.Clone(leafReasons)

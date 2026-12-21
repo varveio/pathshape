@@ -37,6 +37,12 @@ const (
 	// hold the most first, so that rows of file names keep the rest of the
 	// frozenRouteLimit.
 	folderModelLimit = 12
+	// majorityFolders is the fewest folders that a majority core describes
+	// (majorityCluster).
+	majorityFolders = 5
+	// majorityShare is the share of a cluster's folders that a shape of a
+	// majority core is in, once the sampling rate is allowed for.
+	majorityShare = 0.8
 )
 
 // ownName stands for a member folder's own name inside a relative shape.
@@ -397,6 +403,10 @@ type folderWork struct {
 	nodeLimit   int // optional per-node ceiling (<= budget()); 0 uses budget()
 	exhausted   bool
 	exhaustedAt folderWorkStage
+
+	// rate is the share of the scope's eligible names that the sample
+	// holds; 0 stands for all of them.
+	rate float64
 }
 
 type folderWorkStats struct {
@@ -597,7 +607,25 @@ func (s *folderSearch) walk(found []*model, lo, hi, at int) []*model {
 			for _, k := range candidates {
 				k.read(items, cur.at)
 			}
-			for _, members := range s.clusters(candidates) {
+			// A majority core costs one pass over the files, where clusters
+			// compares folders in pairs, and holds where files are missing.
+			rest := candidates
+			if len(overflow) > 0 || uneven(candidates) {
+				if m := s.majorityCluster(slices.Concat(candidates, overflow), kids, cur.at); m != nil {
+					found = append(found, m)
+					markClaimed(admitted, m, kids)
+					rest = nil
+					for _, k := range candidates {
+						if !admitted[k] {
+							rest = append(rest, k)
+						}
+					}
+					for i, k := range overflow {
+						overflowTaken[i] = admitted[k]
+					}
+				}
+			}
+			for _, members := range s.clusters(rest) {
 				if !hasEnoughSharedTails(members) {
 					continue
 				}
@@ -642,6 +670,125 @@ func (s *folderSearch) walk(found []*model, lo, hi, at int) []*model {
 		}
 	}
 	return found
+}
+
+// uneven reports whether the folders do not all hold the same shapes.
+func uneven(folders []*sibling) bool {
+	for _, k := range folders[1:] {
+		if len(k.tails) != len(folders[0].tails) {
+			return true
+		}
+		for t := range k.tails {
+			if folders[0].tails[t] == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// markClaimed marks as admitted each of kids that m claims at least half of
+// the sampled files of. kids and the items of m are in key order.
+func markClaimed(admitted map[*sibling]bool, m *model, kids []*sibling) {
+	at := 0
+	for _, k := range kids {
+		n := 0
+		for ; at < len(m.items) && int(m.items[at]) < k.hi; at++ {
+			n++
+		}
+		if n > 0 && 2*n >= k.hi-k.lo {
+			admitted[k] = true
+		}
+	}
+}
+
+// majorityNeed is how many of n folders a shape of their majority core is in.
+// A sample that holds a share of the names holds a shape in about that share
+// of the folders that have it.
+func (s *folderSearch) majorityNeed(n int) int {
+	need := majorityShare * float64(n)
+	if s.rate > 0 && s.rate < 1 {
+		need *= s.rate
+	}
+	return max(2, int(math.Ceil(need)))
+}
+
+// majorityCluster looks for the one repeated folder that at least half of
+// folders are, where files are missing from some of them, in the listing or
+// only in the sample. clusters asks every member for every shape of the core,
+// which a few missing files spread over many folders leave with none; here a
+// shape of the core is in most members (majorityNeed). Each member still
+// holds two files or more, and at least half of its files, in the core, so
+// folders that share little are not put together through others.
+//
+// It returns the model, or nil where there is no such folder, the work left
+// does not allow it, or the rows of file names sum the folders up.
+func (s *folderSearch) majorityCluster(folders, kids []*sibling, at int) *model {
+	unread := 0
+	for _, k := range folders {
+		if k.tails == nil {
+			unread += k.hi - k.lo
+		}
+	}
+	if len(folders) < majorityFolders || !s.affordAt(workStageRead, unread) {
+		return nil
+	}
+	for _, k := range folders {
+		if k.tails == nil {
+			k.read(s.items, at)
+		}
+	}
+	members := folders
+	for {
+		cost := 0
+		for _, k := range members {
+			cost += 2 * len(k.tails)
+		}
+		if !s.affordAt(workStageSeed, cost) {
+			return nil
+		}
+		support := map[string]int{}
+		for _, k := range members {
+			for t := range k.tails {
+				support[t]++
+			}
+		}
+		need := s.majorityNeed(len(members))
+		core := 0
+		for _, n := range support {
+			if n >= need {
+				core++
+			}
+		}
+		if core <= folderLeafGroups {
+			return nil
+		}
+		var fit []*sibling
+		for _, k := range members {
+			in := 0
+			for t, n := range k.tails {
+				if support[t] >= need {
+					in += n
+				}
+			}
+			if in >= 2 && 2*in >= k.hi-k.lo {
+				fit = append(fit, k)
+			}
+		}
+		if len(fit) < majorityFolders || 2*len(fit) < len(folders) {
+			return nil
+		}
+		if len(fit) == len(members) {
+			break
+		}
+		members = fit
+	}
+	c := s.weigh(members, s.items[members[0].lo].x.Key[:at])
+	if c == nil {
+		return nil
+	}
+	c.majority = true
+	return s.admitWeighted(c, members, c.parent, kids, at)
 }
 
 // hasEnoughSharedTails reports whether members share more than folderLeafGroups
@@ -1102,6 +1249,10 @@ type clusterWeight struct {
 	sharedFiles, bytes int64
 	byBytes            bool
 	groups             []*leafGroup
+
+	// majority reports a cluster whose core is the shapes that most members
+	// have (majorityCluster), not those that every member has.
+	majority bool
 }
 
 // large reports whether a group holds a quarter of the cluster's shared
@@ -1227,9 +1378,11 @@ func (s *folderSearch) admitAs(c *clusterWeight, displace bool, kids []*sibling,
 		if len(fit) == len(c.members) {
 			return s.folderModel(c, tails, displaced, replaced, kids, at), displaceable
 		}
+		majority := c.majority
 		if c = s.weigh(fit, c.parent); c == nil {
 			return nil, displaceable
 		}
+		c.majority = majority
 	}
 }
 
@@ -1255,9 +1408,10 @@ func (c *clusterWeight) classify(displace bool) (keep map[int32]bool, displaced 
 }
 
 // fitMembers returns, in order, the relative shapes that two members or
-// more share and no row in keep holds, and the members in which the shapes
-// every member shares hold half of those, two at least; or false where the
-// work left does not allow it.
+// more share and no row in keep holds, and the members in which the shapes of
+// the core, which every member shares or most do (clusterWeight.majority),
+// hold half of those, two at least; or false where the work left does not
+// allow it.
 func (s *folderSearch) fitMembers(c *clusterWeight, keep map[int32]bool) ([]string, []*sibling, bool) {
 	removed := map[string]bool{}
 	for _, m := range c.members {
@@ -1286,6 +1440,10 @@ func (s *folderSearch) fitMembers(c *clusterWeight, keep map[int32]bool) ([]stri
 	if !s.affordAt(workStageFit, cost) {
 		return nil, nil, false
 	}
+	need := len(c.members)
+	if c.majority {
+		need = s.majorityNeed(need)
+	}
 	var fit []*sibling
 	for _, m := range c.members {
 		claimable, core := 0, 0
@@ -1294,7 +1452,7 @@ func (s *folderSearch) fitMembers(c *clusterWeight, keep map[int32]bool) ([]stri
 				continue
 			}
 			claimable += n
-			if c.support[t] == len(c.members) {
+			if c.support[t] >= need {
 				core += n
 			}
 		}
@@ -1346,7 +1504,18 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 			continue
 		}
 		collides := false
-		if len(k.tails) > 0 {
+		if c.majority {
+			// A folder that the sample holds few files of is no member, but
+			// it is one of the same kind unless most of its files say not.
+			in := 0
+			prefixLen := at + len(k.name) + 1
+			for i := k.lo; i < k.hi; i++ {
+				if shape, ok := tailShape(s.items[i].x.Key[prefixLen:], k.name); ok && tailSet[shape] {
+					in++
+				}
+			}
+			collides = in > 0 && 2*in < k.hi-k.lo
+		} else if len(k.tails) > 0 {
 			for t := range k.tails {
 				if tailSet[t] {
 					collides = true
@@ -1364,7 +1533,7 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 		}
 		if collides {
 			exclude = append(exclude, k.name)
-			if s.sampled || len(exclude) > folderSiblingLimit {
+			if s.sampled && !c.majority || len(exclude) > folderSiblingLimit {
 				canOpen = false
 				break
 			}
@@ -1386,7 +1555,11 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 
 	var g tally
 	var claimed []int32
-	for _, m := range c.members {
+	folders := c.members
+	if c.majority {
+		folders = kids
+	}
+	for _, m := range folders {
 		for i := m.lo; i < m.hi; i++ {
 			it := s.items[i]
 			member, tail, ok := f.match(it.x.Key)

@@ -1030,8 +1030,9 @@ func TestReplacedRowDoesNotHideAnOverlap(t *testing.T) {
 // The check of the names in repeated folders, which a row of file names
 // beside them must not accept, is made whatever work the search left.
 // Here the search admits runs/, whose row holds 24,000 files, and spends
-// the rest of the work on the 512 snapshots; the answer keeps runs/, and
-// a count gives its rows what the check of the sample gave them.
+// the rest of the work on the 512 snapshots, of two kinds so that no
+// majority of them is alike; the answer keeps runs/, and a count gives its
+// rows what the check of the sample gave them.
 func TestSampleCheckIsMadePastTheBudget(t *testing.T) {
 	var keys []Example
 	for _, member := range []string{"replicate_beta", "run-alpha"} {
@@ -1040,8 +1041,8 @@ func TestSampleCheckIsMadePastTheBudget(t *testing.T) {
 		}
 	}
 	for n := range 512 {
-		for i := range 40 {
-			keys = append(keys, Example{Key: fmt.Sprintf("snapshots/snapshot-%04d/quality-%s.txt", n, word(i)), Size: 1})
+		for i := range 80 {
+			keys = append(keys, Example{Key: fmt.Sprintf("snapshots/snapshot-%04d/quality-%s.txt", n, word(n%2*80+i)), Size: 1})
 		}
 		// Give each snapshot one distinct literal shape so the 512 snapshots do
 		// not collapse into one identical signature group and still exhaust the
@@ -2748,4 +2749,123 @@ func TestVisibleFolderCapsAndFairWorkBudget(t *testing.T) {
 	if !foundZZZ || !stats.Exhausted || !slices.Contains(fairSum.Inference.Reasons, "folder_work_limit") {
 		t.Fatalf("fair budget failed: foundZZZ=%v work=%+v reasons=%v top=%v", foundZZZ, stats, fairSum.Inference.Reasons, templates(fairSum.Top))
 	}
+}
+
+// reportFolders is folders under parent, named by prefix and a word, that
+// each hold the same 24 reports in a folder named for prefix, less those that
+// missing names.
+func reportFolders(parent, prefix string, folders int, missing func(folder, report int) bool) []Example {
+	var in []Example
+	for i := range folders {
+		for r := range 24 {
+			if missing != nil && missing(i, r) {
+				continue
+			}
+			in = append(in, Example{Key: parent + prefix + word(i) + "/qc-" + prefix + "/report-" + word(r) + ".txt", Size: 10})
+		}
+	}
+	return in
+}
+
+// scattered leaves out about one report in every, never the same ones of
+// two folders beside each other.
+func scattered(every int) func(int, int) bool {
+	return func(folder, report int) bool { return (folder*7919+report*104729)%(every*97)%every == 0 }
+}
+
+func folderFiles(s Summary, parent string) int64 {
+	var n int64
+	for _, row := range folderRows(s) {
+		if row.Rule.Folder.Parent == parent {
+			n += row.Measure.Count
+		}
+	}
+	return n
+}
+
+// Files missing here and there leave no report in every folder, and the
+// folders are still one repeated folder.
+func TestRepeatedFoldersWithScatteredFilesMissing(t *testing.T) {
+	for _, every := range []int{100, 20, 10} {
+		for _, folders := range []int{20, 200, 1000} {
+			t.Run(fmt.Sprintf("%d_folders_1_in_%d", folders, every), func(t *testing.T) {
+				keys := reportFolders("data/", "a", folders, scattered(every))
+				if len(keys) == folders*24 {
+					t.Fatal("the fixture leaves out no file")
+				}
+				slices.SortFunc(keys, func(a, b Example) int { return strings.Compare(a.Key, b.Key) })
+				s, err := Compute(t.Context(), fromRows(keys))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(s.Top) != 1 || folderFiles(s, "data/") != int64(len(keys)) {
+					t.Fatalf("%d of %d files in rows %v", folderFiles(s, "data/"), len(keys), templates(s.Top))
+				}
+				checkFolderSummary(t, keys, s)
+				checkDiscoveryIsCount(t, keys)
+			})
+		}
+	}
+}
+
+// A sample holds some of the files of each folder, so that whole folders
+// look like folders with files missing. The answer does not change where a
+// listing outgrows the sample.
+func TestRepeatedFoldersPastTheSample(t *testing.T) {
+	const whole = InferenceSampleK / 24
+	for _, folders := range []int{whole, whole + 1, whole + 70, 4000, 12000} {
+		t.Run(fmt.Sprintf("%d_folders", folders), func(t *testing.T) {
+			keys := reportFolders("data/", "a", folders, nil)
+			s, err := Compute(t.Context(), fromRows(keys))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Top) != 1 || folderFiles(s, "data/") != int64(len(keys)) {
+				t.Fatalf("%d of %d files in rows %v, reasons %v", folderFiles(s, "data/"), len(keys), templates(s.Top), s.Inference.Reasons)
+			}
+			if err := auditFolderSummary(s, fromRows(keys)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A majority core takes in only the folders that hold it. Those of another
+// kind beside them keep a row of their own, folders under an unlike sibling
+// are still looked at, and no core is made of two kinds in equal number.
+func TestMajorityCoreKeepsUnlikeFoldersApart(t *testing.T) {
+	compute := func(t *testing.T, keys []Example) Summary {
+		t.Helper()
+		slices.SortFunc(keys, func(a, b Example) int { return strings.Compare(a.Key, b.Key) })
+		s, err := Compute(t.Context(), fromRows(keys))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkFolderSummary(t, keys, s)
+		return s
+	}
+	many := reportFolders("data/", "a", 300, scattered(20))
+
+	t.Run("another_kind", func(t *testing.T) {
+		few := reportFolders("data/", "b", 40, nil)
+		s := compute(t, slices.Concat(many, few))
+		if rows := folderRows(s); len(rows) != 2 || rows[0].Measure.Count != int64(len(many)) || rows[1].Measure.Count != int64(len(few)) {
+			t.Fatalf("rows %v", templates(s.Top))
+		}
+	})
+	t.Run("below_an_unlike_folder", func(t *testing.T) {
+		inside := reportFolders("data/archive/", "b", 40, nil)
+		s := compute(t, slices.Concat(many, inside))
+		if folderFiles(s, "data/") != int64(len(many)) || folderFiles(s, "data/archive/") != int64(len(inside)) {
+			t.Fatalf("rows %v", templates(s.Top))
+		}
+	})
+	t.Run("equal_kinds", func(t *testing.T) {
+		s := compute(t, slices.Concat(reportFolders("data/", "a", 200, scattered(20)), reportFolders("data/", "b", 200, scattered(20))))
+		for _, row := range folderRows(s) {
+			if row.Measure.Count > 200*24 {
+				t.Fatalf("one row of both kinds: %v", templates(s.Top))
+			}
+		}
+	})
 }

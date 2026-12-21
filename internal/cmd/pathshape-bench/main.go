@@ -327,7 +327,8 @@ func cmdSweep(args []string) error {
 
 	// A4: global 65,536 sample_limit cliff (K-1, K, K+1, 70k) plus a sampled
 	// repeated-folder case with equal small sizes (no heavy-slot protection)
-	// illustrating p^S core collapse under sampling.
+	// whose folders have no shape in common once sampled, so that only a
+	// majority core finds them.
 	for _, total := range []int{65535, 65536, 65537, 70000} {
 		if err := eval("A4", fmt.Sprintf("word-folders-N=%d", total), synthSampleLimitCliff(total), pathshape.ExperimentConfig{}); err != nil {
 			return err

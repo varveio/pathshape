@@ -12,6 +12,7 @@ All notable changes to pathshape are documented in this file.
 ### Changed
 
 - **Name separators (`tokens.go`):** Read `=`, `@`, `+`, `~`, `,` and `#` as separators inside names, beside space, `_`, `-` and `.`, so counters after them vary (Airflow's `attempt=1.log` … `attempt=3.log` → `attempt={1,2,3}.log`, `build+01.zip` … → `build+{01..40}.zip`).
+- **Repeated folders (`folders.go`):** Find a repeated folder whose files are missing here and there, or only from the sample, by a core of shapes that most folders hold (80%, scaled by the sampling rate) instead of shapes that every folder holds. 2,800 identical 24-file folders past the 65,536-name sample give one row over all files instead of 15 rows over 62.5%.
 - **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-17` and `EstimateVersion` to `sample-estimate-10`; rules saved under `sample-frozen-16` are rejected and must be re-learned.
 
 ## [0.2.1] - 2026-12-21
