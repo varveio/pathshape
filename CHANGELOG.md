@@ -4,11 +4,14 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
 ### Changed
 
 - **Numeric Hive `key=value` partitions (`estimate.go`, `count.go`, `render.go`):** Recognize decimal integer Hive partition values (such as `hour=00..23` and `month=01..12`) as `COUNTER` fields with exact range/gap statistics and range rendering (`hour={00..23}`, `month={01..12}`), widening back to `VAR` (`{N values}`) on mixed non-numeric values while keeping ISO and compact dates as `DATE_ISO` / `DATE_COMPACT`.
 - **Saved-rules replay header (`TableOptions.Replayed`, `output.go`, `cmd/pathshape`):** Label the sample count in table headers as `rules learned from N sampled names` when replaying `--rules`, distinguishing the learning sample size from the replayed listing's file count.
-- **Python package version (`python/pathshape`):** Expose `pathshape.__version__` via `importlib.metadata`.
+- **Python package & PyPI presentation (`python/pathshape`, `python/scripts/build_wheel.py`, `README.md`, `docs/install.md`):** Expose `pathshape.__version__` via `importlib.metadata`; add PyPI `Keywords`, Trove classifiers, and relative Markdown image/badge URL rewriting (`raw.githubusercontent.com` / `blob/<tag>`); refresh `README.md` with a real colored PTY terminal hero capture (`docs/images/pathshape-hero.png`, reproducible via `scripts/render-hero.py`) and a dedicated `docs/install.md`.
+- **Release workflow dependencies (`.github/workflows/release.yml`):** Updated `actions/upload-artifact` to `v7.0.2`, `actions/attest-build-provenance` to `v4.2.2`, and `pypa/gh-action-pypi-publish` to `v1.14.3`.
 
 ## [0.2.0] - 2026-12-21
 

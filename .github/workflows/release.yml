@@ -260,7 +260,7 @@ jobs:
           done
       - name: Build Python platform wheels from the packaged binaries
         env:
-          RELEASE_VERSION: ${{ needs.qualify.outputs.version || '0.2.0.dev0' }}
+          RELEASE_VERSION: ${{ needs.qualify.outputs.version || '0.2.1.dev0' }}
           DOC_REF: ${{ github.event_name == 'push' && github.ref_name || inputs.commit || 'main' }}
         run: |
           python3 python/scripts/build_wheel.py \
