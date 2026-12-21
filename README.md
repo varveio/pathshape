@@ -64,7 +64,7 @@ pathshape --rules rules.json --select 1 listing.tsv
 pathshape --rules rules.json --outside listing.tsv
 ```
 
-Saved rules also match new sibling folders with the same internal structure. See [CLI reference](docs/cli.md) for `--estimate`, `--explain`, `--json`, input formats, and exit codes, and [Rules JSON format](docs/rules-format.md) for the schema.
+Saved rules also match new sibling folders with the same internal structure. If a new file fits both a repeated-folder and a file-name pattern, the report leaves repeated folders out and says so on stderr; learn the rules again to get them back. See [CLI reference](docs/cli.md) for `--estimate`, `--explain`, `--json`, input formats, and exit codes, and [Rules JSON format](docs/rules-format.md) for the schema.
 
 ## Go library
 
