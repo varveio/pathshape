@@ -45,15 +45,18 @@ def default_doc_ref(raw_version: str) -> str:
     return f"v{v}"
 
 
-# Matches plain Markdown links [text](relative) but not images ![alt](relative)
-# or absolute/anchor/root URLs.
+# Matches plain Markdown links [text](relative) and Markdown images ![alt](relative),
+# ignoring absolute, anchor, or root-relative URLs.
 _REL_LINK_RE = re.compile(r"((?<!!)\[[^\]]+\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))")
+_REL_IMG_RE = re.compile(r"(!\[[^\]]*\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))")
 
 
 def _rewrite_readme_links(markdown: str, doc_ref: str) -> str:
-    """Rewrite relative Markdown links to pinned GitHub blob URLs for PyPI rendering."""
-    base = f"https://github.com/varveio/pathshape/blob/{doc_ref}/"
-    return _REL_LINK_RE.sub(lambda m: f"{m.group(1)}{base}{m.group(2)}{m.group(3)}", markdown)
+    """Rewrite relative Markdown links and images to pinned GitHub URLs for PyPI rendering."""
+    blob_base = f"https://github.com/varveio/pathshape/blob/{doc_ref}/"
+    raw_base = f"https://raw.githubusercontent.com/varveio/pathshape/{doc_ref}/"
+    rewritten = _REL_IMG_RE.sub(lambda m: f"{m.group(1)}{raw_base}{m.group(2)}{m.group(3)}", markdown)
+    return _REL_LINK_RE.sub(lambda m: f"{m.group(1)}{blob_base}{m.group(2)}{m.group(3)}", rewritten)
 
 
 def add_bytes(
@@ -100,6 +103,22 @@ def build_wheel(
             "Summary: Summarize large path listings into a few layout patterns, with exact file counts and bytes.",
             "Author: Varve Systems Ltd",
             "License: Apache-2.0",
+            "Keywords: filesystem,s3,storage,patterns,filenames,inventory,cli",
+            "Classifier: Environment :: Console",
+            "Classifier: Intended Audience :: Developers",
+            "Classifier: License :: OSI Approved :: Apache Software License",
+            "Classifier: Operating System :: MacOS",
+            "Classifier: Operating System :: Microsoft :: Windows",
+            "Classifier: Operating System :: POSIX :: Linux",
+            "Classifier: Programming Language :: Go",
+            "Classifier: Programming Language :: Python :: 3",
+            "Classifier: Programming Language :: Python :: 3.9",
+            "Classifier: Programming Language :: Python :: 3.10",
+            "Classifier: Programming Language :: Python :: 3.11",
+            "Classifier: Programming Language :: Python :: 3.12",
+            "Classifier: Programming Language :: Python :: 3.13",
+            "Classifier: Topic :: System :: Filesystems",
+            "Classifier: Topic :: Utilities",
             "Project-URL: Homepage, https://varve.io/pathshape",
             "Project-URL: Repository, https://github.com/varveio/pathshape",
             f"Project-URL: Documentation, https://github.com/varveio/pathshape/tree/{doc_ref}/docs",
