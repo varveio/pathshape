@@ -4,6 +4,7 @@ pathshape summarizes large path listings into a small set of repeating layout pa
 
 ## Pages
 
+- [Installation](install.md) — Homebrew, PyPI / `uvx`, signed release archives, and building from source with Go.
 - [CLI reference](cli.md) — inputs, single-pass vs. two-pass modes, flags, output formats, and exit codes.
 - [Go library guide](library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`, and `WriteTable`.
 - [Python guide](python.md) — `summarize`, `summarize_dir`, streaming iterators, and bundled wheel behavior.
