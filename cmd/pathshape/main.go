@@ -606,6 +606,11 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 type scanNotes struct {
 	seenEntries int64
 	nullNewline bool
+	// comments is the leading "#" lines that format detection skipped.
+	comments int
+	// dotSlash reports keys kept as written that begin with "./", which no
+	// --prefix matches.
+	dotSlash bool
 }
 
 func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, usedSavedRules bool, notes *scanNotes) {
@@ -615,8 +620,15 @@ func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, u
 	if notes != nil && notes.nullNewline {
 		fmt.Fprintln(stderr, "note: --null read 1 entry containing newlines; omit -0 for newline-delimited listings")
 	}
+	if notes != nil && notes.comments > 0 {
+		fmt.Fprintf(stderr, "note: skipped %d leading comment line(s) starting with #; pass --input to choose the format yourself\n", notes.comments)
+	}
 	if cfg.prefix != "" && summary.Total.Count == 0 && notes != nil && notes.seenEntries > 0 {
-		fmt.Fprintf(stderr, "note: --prefix %q matched no entries\n", cfg.prefix)
+		hint := ""
+		if notes.dotSlash {
+			hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+		}
+		fmt.Fprintf(stderr, "note: --prefix %q matched no entries%s\n", cfg.prefix, hint)
 	}
 	if usedSavedRules && summary.Total.Count > 0 && summary.Outside.Measure.Count*2 > summary.Total.Count {
 		pct := (summary.Outside.Measure.Count*100 + summary.Total.Count/2) / summary.Total.Count
@@ -1148,6 +1160,35 @@ const maxWalkWarnings = 5
 
 const maxListingLineBytes = 4 * 1024 * 1024
 
+// autoDetectLines is how many leading lines that look like plain paths
+// --input=auto holds while it looks for a line that shows another format.
+const autoDetectLines = 32
+
+// heldLine is a leading line that --input=auto has not yet settled.
+type heldLine struct {
+	text string
+	no   int
+}
+
+// settleLeading decides what the lines held before the first line of format
+// mode, line no, were: a TSV header or "#" comments, which it skips, returning
+// the number of comments. Anything else is an error, since reading either the
+// held lines or the rest of the listing in the wrong format would miscount it.
+func settleLeading(held []heldLine, mode string, no int) (comments int, err error) {
+	rest := held
+	for len(rest) > 0 && strings.HasPrefix(rest[0].text, "#") {
+		rest = rest[1:]
+	}
+	comments = len(held) - len(rest)
+	if len(rest) == 1 && mode != "s3-ls" && strings.Contains(rest[0].text, "\t") {
+		rest = nil
+	}
+	if len(rest) == 0 {
+		return comments, nil
+	}
+	return 0, fmt.Errorf("line %d looks like %s but line %d does not; remove the lines before the listing, or pass --input to choose a format", no, mode, rest[0].no)
+}
+
 func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, notes *scanNotes) pathshape.Scan {
 	warned := make(map[string]struct{})
 	pass := 0
@@ -1234,7 +1275,7 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 	scanner.Buffer(make([]byte, 64*1024), maxListingLineBytes)
 	mode := format
 	lineNo := 0
-	var pendingLine string
+	var held []heldLine
 	emitLine := func(m, l string, ln int) error {
 		key, size, skip, err := parseLine(m, l)
 		if err != nil {
@@ -1251,11 +1292,22 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		}
 		if notes != nil {
 			notes.seenEntries++
+			notes.dotSlash = notes.dotSlash || strings.HasPrefix(key, "./")
 		}
 		if prefix != "" && !strings.HasPrefix(key, prefix) {
 			return nil
 		}
 		return yield(key, size)
+	}
+	emitHeld := func() error {
+		mode = "paths"
+		for _, h := range held {
+			if err := emitLine(mode, h.text, h.no); err != nil {
+				return err
+			}
+		}
+		held = nil
+		return nil
 	}
 	for scanner.Scan() {
 		lineNo++
@@ -1270,26 +1322,24 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 			if isS3HumanReadableLine(line) {
 				return fmt.Errorf("line %d: aws s3 ls --human-readable output is not supported (re-run without --human-readable)", lineNo)
 			}
-			if pendingLine != "" {
-				nextMode := detectLineFormat(line)
-				if nextMode == "size-key" || nextMode == "key-size" {
-					mode = nextMode
-					pendingLine = ""
-				} else {
-					mode = "paths"
-					if err := emitLine(mode, pendingLine, lineNo-1); err != nil {
+			detected := detectLineFormat(line)
+			if detected == "paths" {
+				held = append(held, heldLine{line, lineNo})
+				if len(held) == autoDetectLines {
+					if err := emitHeld(); err != nil {
 						return err
 					}
-					pendingLine = ""
 				}
-			} else {
-				detected := detectLineFormat(line)
-				if detected == "paths" && strings.Contains(line, "\t") {
-					pendingLine = line
-					continue
-				}
-				mode = detected
+				continue
 			}
+			comments, err := settleLeading(held, detected, lineNo)
+			if err != nil {
+				return err
+			}
+			if notes != nil {
+				notes.comments = comments
+			}
+			mode, held = detected, nil
 		}
 		if err := emitLine(mode, line, lineNo); err != nil {
 			return err
@@ -1301,10 +1351,7 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		}
 		return err
 	}
-	if pendingLine != "" {
-		return emitLine("paths", pendingLine, lineNo)
-	}
-	return nil
+	return emitHeld()
 }
 
 func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func(string, int64) error) error {

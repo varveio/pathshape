@@ -14,11 +14,13 @@ When reading from a file or standard input, gzip-compressed listings (`.gz` file
 
 | Value | Line format | Example |
 | --- | --- | --- |
-| `auto` | Detects `s3-ls`, tab-separated `size-key` or `key-size` (delaying one ambiguous tabbed first record and discarding it as a header only when the next nonempty record establishes numeric TSV data), or plain `paths` from the first records (use an explicit `--input` for automated scripts) | Any of the rows below |
+| `auto` | Detects `s3-ls`, tab-separated `size-key` or `key-size`, or plain `paths` from the first 32 nonempty lines (use an explicit `--input` for automated scripts) | Any of the rows below |
 | `paths` | One path per line (sizes unknown) | `runs/2026-01-01/part-0001.parquet` |
 | `size-key` | `<size>\t<path>` | `4096\truns/2026-01-01/part-0001.parquet` |
 | `key-size` | `<path>\t<size>` | `runs/2026-01-01/part-0001.parquet\t4096` |
 | `s3-ls` | `aws s3 ls --recursive` output (`YYYY-MM-DD HH:MM:SS <size> <key>`); skips `PRE ` lines and `--summarize` totals, and rejects `--human-readable` sizes | `2026-03-01 12:00:00 1024 align/HG00096.cram` |
+
+Before a listing with sizes, `auto` skips leading `#` comment lines (with a note on stderr) and one tab-separated header row. Any other line there is an error rather than a silent switch to plain `paths`.
 
 Pass `-0` (or `--null`) to read NUL-delimited path names such as `find . -type f -print0`. A leading UTF-8 BOM is stripped from the first newline-delimited record (including explicit formats) and from the first NUL-delimited record. Plain `paths` and NUL-delimited inputs strip one leading `./`, while explicit TSV (`size-key`, `key-size`) and `s3-ls` inputs preserve keys as written.
 
