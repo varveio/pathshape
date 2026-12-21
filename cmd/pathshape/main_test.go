@@ -307,6 +307,16 @@ func TestCLIPassFingerprintDetectsChangedInput(t *testing.T) {
 	if fp1 == fp2 {
 		t.Fatal("passFingerprint failed to detect added entry")
 	}
+
+	// Entries that repeat an even number of times still count.
+	var old, changed passFingerprint
+	for range 2 {
+		old.add("runs/old.csv", 100)
+		changed.add("runs/new.csv", 100)
+	}
+	if old == changed {
+		t.Fatal("passFingerprint failed to detect a change among repeated entries")
+	}
 }
 
 func TestCLIInterruptUnblocksStdin(t *testing.T) {
