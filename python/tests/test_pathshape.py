@@ -177,7 +177,12 @@ class TestPathshapePythonWrapper(unittest.TestCase):
                 self.assertIn("Project-URL: Homepage, https://varve.io/pathshape", meta_text)
                 self.assertIn("Project-URL: Documentation, https://github.com/varveio/pathshape/tree/v0.2.0-rc.1/docs", meta_text)
                 self.assertIn("https://github.com/varveio/pathshape/blob/v0.2.0-rc.1/docs/cli.md", meta_text)
+                self.assertIn("https://raw.githubusercontent.com/varveio/pathshape/v0.2.0-rc.1/docs/images/pathshape-hero.png", meta_text)
+                self.assertIn("https://github.com/varveio/pathshape/blob/v0.2.0-rc.1/LICENSE", meta_text)
+                self.assertIn("Keywords: filesystem,s3,storage,patterns,filenames,inventory,cli", meta_text)
+                self.assertIn("Classifier: Topic :: System :: Filesystems", meta_text)
                 self.assertNotIn("](docs/", meta_text)
+                self.assertNotIn("](LICENSE)", meta_text)
                 wheel_text = zf.read("pathshape-0.2.0rc1.dist-info/WHEEL").decode("utf-8")
                 self.assertIn("Tag: py3-none-manylinux_2_17_x86_64\n", wheel_text)
                 self.assertIn("Tag: py3-none-manylinux2014_x86_64\n", wheel_text)
@@ -206,19 +211,26 @@ class TestPathshapePythonWrapper(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
-    def test_rewrite_readme_links_skips_images_and_pins_ref(self) -> None:
+    def test_rewrite_readme_links_and_images_pins_ref(self) -> None:
         sys.path.insert(0, str(ROOT / "python" / "scripts"))
         import build_wheel  # noqa: E402
 
         sample = (
             "See [CLI](docs/cli.md#flags), [Abs](https://example.com/x), "
-            "[Anchor](#top), and ![Chart](assets/chart.png)."
+            "[Anchor](#top), ![Chart](docs/images/chart.png), "
+            "[![Apache-2.0](https://img.shields.io/badge/a-b-c)](LICENSE), and "
+            "![Badge](https://img.shields.io/badge/a-b-c)."
         )
         got = build_wheel._rewrite_readme_links(sample, "v0.2.0")
         self.assertIn("[CLI](https://github.com/varveio/pathshape/blob/v0.2.0/docs/cli.md#flags)", got)
         self.assertIn("[Abs](https://example.com/x)", got)
         self.assertIn("[Anchor](#top)", got)
-        self.assertIn("![Chart](assets/chart.png)", got)
+        self.assertIn("![Chart](https://raw.githubusercontent.com/varveio/pathshape/v0.2.0/docs/images/chart.png)", got)
+        self.assertIn(
+            "[![Apache-2.0](https://img.shields.io/badge/a-b-c)](https://github.com/varveio/pathshape/blob/v0.2.0/LICENSE)",
+            got,
+        )
+        self.assertIn("![Badge](https://img.shields.io/badge/a-b-c)", got)
         self.assertEqual(build_wheel.default_doc_ref("0.2.0.dev0"), "main")
         self.assertEqual(build_wheel.default_doc_ref("v0.2.0"), "v0.2.0")
 
