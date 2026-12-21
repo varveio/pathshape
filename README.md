@@ -19,6 +19,12 @@
 
 ## Install
 
+**Homebrew (macOS and Linux)**
+
+```bash
+brew install varveio/tap/pathshape
+```
+
 **Python + CLI (Linux, macOS, Windows — bundles the static binary, zero dependencies)**
 
 ```bash
