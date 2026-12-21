@@ -194,7 +194,9 @@ class TestPathshapePythonWrapper(unittest.TestCase):
                     [
                         sys.executable,
                         "-c",
-                        "import pathshape; s = pathshape.summarize(['a/1.txt','a/2.txt','a/3.txt']); "
+                        "import pathshape; "
+                        "assert pathshape.__version__ == '0.2.0rc1', pathshape.__version__; "
+                        "s = pathshape.summarize(['a/1.txt','a/2.txt','a/3.txt']); "
                         "assert s['descriptive_totals']['file_count'] == 3, s",
                     ],
                     env=env,

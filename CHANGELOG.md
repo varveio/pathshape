@@ -4,6 +4,12 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Numeric Hive `key=value` partitions (`estimate.go`, `count.go`, `render.go`):** Recognize decimal integer Hive partition values (such as `hour=00..23` and `month=01..12`) as `COUNTER` fields with exact range/gap statistics and range rendering (`hour={00..23}`, `month={01..12}`), widening back to `VAR` (`{N values}`) on mixed non-numeric values while keeping ISO and compact dates as `DATE_ISO` / `DATE_COMPACT`.
+- **Saved-rules replay header (`TableOptions.Replayed`, `output.go`, `cmd/pathshape`):** Label the sample count in table headers as `rules learned from N sampled names` when replaying `--rules`, distinguishing the learning sample size from the replayed listing's file count.
+- **Python package version (`python/pathshape`):** Expose `pathshape.__version__` via `importlib.metadata`.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

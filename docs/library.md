@@ -114,6 +114,7 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 - `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
 - `TableOptions.All` disables folding of smaller rows.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
+- `TableOptions.Replayed` labels the header sample count as `rules learned from N sampled names` when replaying saved rules.
 
 `WriteExplain(w, summary, label)` renders a diagnostic breakdown of algorithm version, cap reasons, abstention thresholds, admitted rule types (leaf vs. open/closed repeated-folder), per-field profiles, omitted rules, and top uncovered branches.
 

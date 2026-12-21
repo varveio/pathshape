@@ -1025,7 +1025,7 @@ func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames ui
 			i := strings.IndexByte(shape, 0)
 			if fixed[idx] == "" {
 				kind := shape[i+1]
-				numeric := kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D' || (kind == 'p' && len(v) == 8 && validDate(v))
+				numeric := kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D' || (kind == 'p' && len(v) <= TemplateValueBytes && digits(v))
 				t.stats[idx].add(v, numeric, scopeNames, count)
 			}
 			idx++

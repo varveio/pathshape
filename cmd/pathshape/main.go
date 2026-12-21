@@ -555,10 +555,11 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	}
 
 	opts := pathshape.TableOptions{
-		Width:  cfg.width,
-		Color:  stdoutColor(stdout, cfg.noColor),
-		All:    cfg.all,
-		Fields: cfg.fields,
+		Width:    cfg.width,
+		Color:    stdoutColor(stdout, cfg.noColor),
+		All:      cfg.all,
+		Fields:   cfg.fields,
+		Replayed: loadedRules != nil,
 	}
 	if cfg.folders {
 		opts.View = pathshape.ViewFolders

@@ -75,6 +75,11 @@ type TableOptions struct {
 	// FolderSizes is the command that lists the folders of TARGET by size,
 	// printed where the answer cannot rank them.
 	FolderSizes string
+
+	// Replayed marks that the summary came from replaying saved rules rather
+	// than learning from the counted listing, labeling the header's sample
+	// count as "rules learned from N sampled names".
+	Replayed bool
 }
 
 // group is the rows of one line of the report: a row alone, or the rows
@@ -296,7 +301,7 @@ const abstentionLine = "  No pattern sums this prefix up. Default shows 0 patter
 // layouts prints the groups selected, one line each, and the lines after
 // them.
 func (p *page) layouts(s Summary, groups, selected, rest []group, options TableOptions) {
-	p.coverage(s, len(groups), options.All)
+	p.coverage(s, len(groups), options.All, options.Replayed)
 	if s.Abstain {
 		p.put(abstentionLine)
 	}
@@ -432,7 +437,7 @@ func (p *page) members(g group) {
 // coverage prints the line of what every layout of the answer holds, the
 // files and the bytes of covered, with the count of names the layouts
 // were learned from.
-func (p *page) coverage(s Summary, layouts int, full bool) {
+func (p *page) coverage(s Summary, layouts int, full, replayed bool) {
 	verb := "hold"
 	if layouts == 1 {
 		verb = "holds"
@@ -459,7 +464,11 @@ func (p *page) coverage(s Summary, layouts int, full bool) {
 	}
 	parts := []string{bytes}
 	if s.Inference.SampleSize != nil {
-		parts = append(parts, "from "+count(*s.Inference.SampleSize)+" sampled names")
+		label := "from " + count(*s.Inference.SampleSize) + " sampled names"
+		if replayed {
+			label = "rules learned " + label
+		}
+		parts = append(parts, label)
 	}
 	p.wrapDim(head, parts)
 }

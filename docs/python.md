@@ -27,10 +27,11 @@ Summarizes any Python iterable of path strings or `(path, size)` tuples and retu
 
 Walks regular files under a local directory without following symbolic links and returns the Summary dictionary. Paths starting with `-` are passed safely after `--`.
 
-### `main(argv=None)` and `binary_path()`
+### `main(argv=None)`, `binary_path()`, and `__version__`
 
 - `main(argv)` invokes the bundled `pathshape` CLI and returns its exit code (useful when you want the formatted human-readable table or `--select` / `--explain`). Running `python -m pathshape` forwards directly to `main()`.
 - `binary_path()` returns the resolved `pathlib.Path` to the `pathshape` executable.
+- `__version__` holds the installed package version string (from `importlib.metadata`, or `"0.0.0.dev0"` in an uninstalled source checkout).
 
 ### Errors
 

@@ -1460,7 +1460,7 @@ func TestMixedFieldExtrema(t *testing.T) {
 		{"hex", "part-%s.bin", "HEX_ID", "0000000a", "99999999", []string{"99999999", "0000000a", "0000000b", "00000100"}},
 		{"short and hex", "part-%s.bin", "HEX_ID", "0000000a", "99", []string{"99", "0000000a", "0000000b", "01"}},
 		{"partition", "id=%s/file.bin", "VAR", "00098", "9999", []string{"01", "9999", "000ab", "00098"}},
-		{"digits only", "id=%s/file.bin", "VAR", "01", "9999", []string{"01", "9999", "00098"}},
+		{"digits only", "id=%s/file.bin", "COUNTER", "01", "9999", []string{"01", "9999", "00098"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rows []Example

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version as _package_version
 import json
 import os
 import shutil
@@ -13,7 +14,12 @@ import threading
 from pathlib import Path
 from typing import Any, Iterable, Union
 
-__all__ = ["PathshapeError", "binary_path", "main", "summarize", "summarize_dir"]
+try:
+    __version__ = _package_version("pathshape")
+except PackageNotFoundError:
+    __version__ = "0.0.0.dev0"
+
+__all__ = ["PathshapeError", "__version__", "binary_path", "main", "summarize", "summarize_dir"]
 
 Entry = Union[str, tuple[str, int]]
 

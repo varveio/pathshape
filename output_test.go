@@ -2213,6 +2213,85 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 		verifyOracle(t, rows)
 	})
 
+	t.Run("numeric_partition_shows_complete_and_incomplete_ranges", func(t *testing.T) {
+		var complete []Example
+		for h := 0; h < 24; h++ {
+			complete = append(complete, Example{Key: fmt.Sprintf("events/hour=%02d/part-0001.parquet", h), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(complete))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sum.Top) != 1 {
+			t.Fatalf("top=%d, want 1", len(sum.Top))
+		}
+		if got := sum.Top[0].Display(); got != "events/hour={00..23}/part-0001.parquet" {
+			t.Fatalf("complete display=%q", got)
+		}
+		f := sum.Top[0].Fields[0]
+		if f.Type != "COUNTER" || f.Statistics == nil || f.Statistics.Range != "complete" || f.Statistics.Missing == nil || *f.Statistics.Missing != 0 {
+			t.Fatalf("complete field=%+v stats=%+v", f, f.Statistics)
+		}
+		verifyOracle(t, complete)
+
+		var withGap []Example
+		for h := 0; h < 24; h++ {
+			if h == 13 {
+				continue
+			}
+			withGap = append(withGap, Example{Key: fmt.Sprintf("events/hour=%02d/part-0001.parquet", h), Size: 100})
+		}
+		sumGap, err := Compute(ctx, fromRows(withGap))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sumGap.Top[0].Display(); got != "events/hour={00..23 · 23 values}/part-0001.parquet" {
+			t.Fatalf("gap display=%q", got)
+		}
+		fg := sumGap.Top[0].Fields[0]
+		if fg.Type != "COUNTER" || fg.Statistics == nil || fg.Statistics.Range != "incomplete" || fg.Statistics.Missing == nil || *fg.Statistics.Missing != 1 {
+			t.Fatalf("gap field=%+v stats=%+v", fg, fg.Statistics)
+		}
+		verifyOracle(t, withGap)
+
+		mixed := append(slices.Clone(complete), Example{Key: "events/hour=unknown/part-0001.parquet", Size: 100})
+		sumMixed, err := Compute(ctx, fromRows(mixed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sumMixed.Top[0].Display(); got != "events/hour={25 values}/part-0001.parquet" {
+			t.Fatalf("mixed display=%q", got)
+		}
+		if got := sumMixed.Top[0].Fields[0].Type; got != "VAR" {
+			t.Fatalf("mixed field type=%q, want VAR", got)
+		}
+		verifyOracle(t, mixed)
+	})
+
+	t.Run("replayed_header_labels_learned_sample_size", func(t *testing.T) {
+		var rows []Example
+		for i := 1; i <= 8; i++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("runs/part-%04d.parquet", i), Size: 100})
+		}
+		sum, err := Compute(ctx, fromRows(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var normal, replayed strings.Builder
+		if err := WriteTable(&normal, sum, "runs", "", TableOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteTable(&replayed, sum, "runs", "", TableOptions{Replayed: true}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(normal.String(), "· from 8 sampled names") {
+			t.Fatalf("normal header unexpected:\n%s", normal.String())
+		}
+		if !strings.Contains(replayed.String(), "· rules learned from 8 sampled names") {
+			t.Fatalf("replayed header unexpected:\n%s", replayed.String())
+		}
+	})
+
 	t.Run("legend_wraps_without_truncation_at_narrow_widths", func(t *testing.T) {
 		rows := []Example{
 			{Key: "logs/part-0001.log", Size: 100},

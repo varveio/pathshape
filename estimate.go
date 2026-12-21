@@ -494,14 +494,17 @@ func idValueType(v string) string {
 }
 
 // partitionValueType types a Hive key=value partition's value: an ISO date
-// (YYYY-MM-DD) or compact date (YYYYMMDD) when every observed value is a valid
-// calendar date in that format, widening back to VAR on any mixed value.
+// (YYYY-MM-DD), compact date (YYYYMMDD), or decimal integer counter when every
+// observed value matches that format, widening back to VAR on any mixed value.
 func partitionValueType(v string) string {
 	if validDate(v) {
 		if len(v) == 10 {
 			return "DATE_ISO"
 		}
 		return "DATE_COMPACT"
+	}
+	if len(v) <= TemplateValueBytes && digits(v) {
+		return "COUNTER"
 	}
 	return "VAR"
 }
