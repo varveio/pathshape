@@ -1764,3 +1764,48 @@ func TestSampleLimitBoundaryHasNoCliff(t *testing.T) {
 		}
 	}
 }
+
+// Writers put counters after punctuation other than a space, underscore,
+// hyphen or period: Airflow names its task logs attempt=1.log by default.
+func TestCountersAfterEverySeparator(t *testing.T) {
+	for _, sep := range []string{" ", "_", "-", ".", "=", "@", "+", "~", ",", "#"} {
+		t.Run(sep, func(t *testing.T) {
+			for _, tc := range []struct {
+				format string
+				n      int
+				want   string
+			}{
+				{"logs/item%s%d.log", 3, "3 logs/item%s{1,2,3}.log"},
+				{"logs/item%s%02d.log", 40, "40 logs/item%s{01..40}.log"},
+				// Five digits after a separator take the leafRun fast path.
+				{"logs/item%s%05d.log", 40, "40 logs/item%s{00001..00040}.log"},
+			} {
+				var in []Example
+				for i := range tc.n {
+					in = append(in, Example{Key: fmt.Sprintf(tc.format, sep, i+1), Size: 10})
+				}
+				checkRows(t, checkedSummary(t, in), fmt.Sprintf(tc.want, sep))
+				verifyOracle(t, in)
+			}
+		})
+	}
+
+	var logs []Example
+	for _, task := range []string{"extract", "load", "transform"} {
+		for _, day := range []string{"01", "02", "03"} {
+			for attempt := range 3 {
+				logs = append(logs, Example{Key: fmt.Sprintf("dag_id=etl/run_id=scheduled__2026-02-%sT00:00:00+00:00/task_id=%s/attempt=%d.log", day, task, attempt+1), Size: 10})
+			}
+		}
+	}
+	if s := checkedSummary(t, logs); len(s.Top) != 1 || s.Top[0].Measure.Count != 27 {
+		t.Fatalf("Airflow task logs: rows %v", rowTitles(s))
+	}
+	verifyOracle(t, logs)
+
+	// Two one-digit values with no wider one stay apart, as after any separator.
+	pair := keysOf("a/mode=1.log", "b/mode=1.log", "a/mode=2.log")
+	if s := checkedSummary(t, pair); len(s.Top) != 0 && strings.Contains(s.Top[0].Template, "mode={") {
+		t.Fatalf("two digits opened a counter: %v", rowTitles(s))
+	}
+}

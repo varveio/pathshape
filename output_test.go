@@ -1260,7 +1260,7 @@ func TestSummarizeFromSample(t *testing.T) {
 // show, and whose JSON, encoded, has only what a sample can prove.
 func checkEstimate(t *testing.T, s Summary, encoded string) {
 	t.Helper()
-	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-9" {
+	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-10" {
 		t.Fatalf("unlabeled estimate: %+v", s.Inference)
 	}
 	var sum float64

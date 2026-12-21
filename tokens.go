@@ -268,7 +268,16 @@ func trailingDirectoryCounter(s string, start, end int, dir bool) bool {
 	return dir && start > 1 && end == len(s) && (s[start-1] == '_' || s[start-1] == '-')
 }
 
-func delimiter(c byte) bool { return c == ' ' || c == '_' || c == '-' || c == '.' }
+// delimiter reports whether c separates the tokens of a name. Besides the usual
+// separators it takes the ASCII punctuation that writers put before a counter,
+// as in attempt=1.log or build+12.zip.
+func delimiter(c byte) bool {
+	switch c {
+	case ' ', '_', '-', '.', '=', '@', '+', '~', ',', '#':
+		return true
+	}
+	return false
+}
 
 func asciiLetters(s string) bool {
 	for i := range len(s) {

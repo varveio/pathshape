@@ -9,6 +9,11 @@ All notable changes to pathshape are documented in this file.
 - **CLI input handling (`cmd/pathshape`):** Treat `/dev/stdin` on Unix as stdin instead of refusing it as a symbolic link, and include `(auto-detected <format>; pass --input to override)` when an auto-detected listing format fails on a subsequent line.
 - **Python wrapper (`python/pathshape`):** Normalize `summarize_dir("-")` to `./-` so it never reads stdin, and raise `ValueError` instead of `UnicodeEncodeError` on non-UTF-8 surrogate path strings.
 
+### Changed
+
+- **Name separators (`tokens.go`):** Read `=`, `@`, `+`, `~`, `,` and `#` as separators inside names, beside space, `_`, `-` and `.`, so counters after them vary (Airflow's `attempt=1.log` … `attempt=3.log` → `attempt={1,2,3}.log`, `build+01.zip` … → `build+{01..40}.zip`).
+- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-17` and `EstimateVersion` to `sample-estimate-10`; rules saved under `sample-frozen-16` are rejected and must be re-learned.
+
 ## [0.2.1] - 2026-12-21
 
 ### Changed
