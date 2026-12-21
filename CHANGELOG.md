@@ -4,11 +4,18 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 
 - **Ownership-aware path selection (`Summary.Matcher`, `--select N`, `--outside`):** Extract the exact paths owned by any displayed pattern group `1..N` or falling into `Outside`, matching claim priority, omitted rules, merged sidecar groups, and repeated-folder fallback (supports `-0` NUL-delimited output and `--rules` replay).
 - **Diagnostic observability (`WriteExplain`, `--explain`):** Render a zero-overhead diagnostic breakdown of algorithm version, cap reasons, abstention thresholds, admitted rule types (leaf vs. open/closed repeated-folder), per-field profiles, omitted patterns, and top uncovered branches.
 - **Reproducible benchmarks (`docs/benchmarks.md`):** Publish wall-time, throughput, and peak-RSS measurements for 1M partitioned Parquet paths and 40k wide immediate-folder trees alongside memory scaling notes.
+- **Python guide and musl wheels (`docs/python.md`, `python/scripts/build_wheel.py`):** Document the Python wrapper (`summarize`, `summarize_dir`, streaming iterators, binary resolution), add `musllinux_1_1` platform tags alongside `manylinux_2_17` with PEP 427 expanded `Tag:` entries, and rewrite relative README links to pinned GitHub release URLs in wheel `METADATA`.
+
+### Fixed
+
+- **Canonical Apache-2.0 `LICENSE` text for `pkg.go.dev`:** Restored the missing word `thereof` in Section 1 (`"Contribution"`), raising `google/licensecheck` coverage from 6.30% (`UNKNOWN`) to 100.00% (`Apache-2.0`) so `pkg.go.dev` displays package and CLI documentation.
 
 ### Changed
 

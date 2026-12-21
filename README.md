@@ -53,6 +53,14 @@ brew install varveio/tap/pathshape
 
 Or download a signed archive and `SHA256SUMS` from [GitHub Releases](https://github.com/varveio/pathshape/releases) (static single binary for Linux, macOS, and Windows on `amd64` and `arm64`, with Apple notarization, Windows Authenticode signatures, and GitHub Artifact Attestations).
 
+### Python (CLI + library)
+
+Prebuilt wheels bundle the signed `pathshape` binary for Linux (`manylinux`/`musllinux`), macOS, and Windows with zero third-party Python dependencies (Python 3.9+):
+
+```bash
+pip install pathshape
+```
+
 ### From source / Go library
 
 Requires Go 1.26.3 or newer:
@@ -141,6 +149,25 @@ For large or sharded inventories, separate sampling, rule learning, and parallel
 3. Create a [`Count`](https://pkg.go.dev/github.com/varveio/pathshape#Rules.Count), spawn one [`CountLane`](https://pkg.go.dev/github.com/varveio/pathshape#Count.Lane) and [`ScopeTally`](https://pkg.go.dev/github.com/varveio/pathshape#ScopeTally) per worker goroutine, fold them with `Count.Fold` and `ScopeTally.Merge`, and finish with `Count.Summary`.
 
 See [Go library guide](docs/library.md) and the runnable examples in [example_test.go](example_test.go).
+
+## Python quickstart
+
+```python
+import pathshape
+
+entries = [
+    ("runs/2026-01-01/part-0001.parquet", 4096),
+    ("runs/2026-01-01/part-0002.parquet", 4096),
+    ("runs/2026-01-02/part-0001.parquet", 4096),
+    ("runs/2026-01-02/part-0002.parquet", 4096),
+    ("README.md", 512),
+]
+
+summary = pathshape.summarize(entries)
+print(summary["top"][0]["template"], summary["outside"]["measure"])
+```
+
+`summarize()` accepts any iterable of paths or `(path, size)` tuples (including streaming iterators such as a `boto3` S3 paginator or `sqlite3.Cursor`). See [Python guide](docs/python.md) for `summarize_dir()`, `estimate=True`, and saved-rules replay.
 
 ## Related work
 
