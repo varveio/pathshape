@@ -1,4 +1,4 @@
-.PHONY: build build-bench test test-bench race vet fmt-check docs-check check bench sweep clean
+.PHONY: build build-bench test test-bench race vet fmt-check docs-check check bench sweep quality clean
 
 VERSION ?= $(shell git describe --tags --match 'v*' --exact-match HEAD 2>/dev/null || echo 0.1.0-dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -41,6 +41,9 @@ bench:
 
 sweep:
 	go run -tags pathshapebench ./internal/cmd/pathshape-bench sweep
+
+quality:
+	go test -count=1 -run TestQuality -v ./internal/quality
 
 check: fmt-check vet test test-bench docs-check
 

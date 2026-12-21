@@ -36,6 +36,26 @@ To regenerate synthetic layout listings (rarely needed; listings are committed f
 PATHSHAPE_GENERATE_LAYOUTS=1 go test -count=1 -run TestGenerateLayoutFixtures .
 ```
 
+## Layout quality
+
+The checks above prove that counts are right and show when output moves. `internal/quality` measures whether the reported patterns are the ones a person would choose. It holds 36 generated listings, mostly not scientific, whose files are labeled by kind: data lakes, logs, training runs, backups, package caches, media and personal folders, some of which should have no pattern at all.
+
+```bash
+make quality
+```
+
+Each listing gets a B-cubed F1. *Precision* falls when a row joins unlike files, and *recall* falls when like files are split over rows or left out. An abstaining summary has no rows, so it scores 1 on unrelated files. *Thinned* is the worse score of two draws of nine files in ten.
+
+File and byte coverage are printed beside the scores because they do not measure quality: one row that takes everything covers 100%.
+
+`TestQuality` fails when a score falls below the one in `internal/quality/testdata/scores.tsv`. After an improvement, record the new scores and review the difference:
+
+```bash
+PATHSHAPE_UPDATE_QUALITY=1 make quality
+```
+
+Change a label only where it is wrong, never because discovery misses it.
+
 ## Fuzzing
 
 Fuzz targets cover key scanning, JSON rule decoding (`FuzzRulesJSON`), field range bitmaps, folder clustering, and differential parity. Run one target at a time with Go's native fuzzer:
