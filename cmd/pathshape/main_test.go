@@ -978,4 +978,28 @@ func TestCLISnapshotDiagnosticsAndFingerprint(t *testing.T) {
 			t.Fatalf("Summary JSON missing %s:\n%s", good, js)
 		}
 	}
+
+	// 9. /dev/stdin on Unix reads stdin instead of being refused as a symlink.
+	if runtime.GOOS != "windows" {
+		out.Reset()
+		errBuf.Reset()
+		in := "10\truns/part-01.csv\n20\truns/part-02.csv\n30\truns/part-03.csv\n"
+		if code := run(ctx, []string{"--json", "/dev/stdin"}, strings.NewReader(in), &out, &errBuf); code != exitOK {
+			t.Fatalf("/dev/stdin exit=%d stderr=%s", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `"file_count": 3`) {
+			t.Fatalf("/dev/stdin unexpected json:\n%s", out.String())
+		}
+	}
+
+	// 10. Auto-detected format parse failure hints --input override.
+	out.Reset()
+	errBuf.Reset()
+	bad := "100\ta/part-01.csv\nnot-a-size\ta/part-02.csv\n"
+	if code := run(ctx, nil, strings.NewReader(bad), &out, &errBuf); code != exitError {
+		t.Fatalf("auto-detect mismatch exit=%d, want %d", code, exitError)
+	}
+	if !strings.Contains(errBuf.String(), "auto-detected size-key; pass --input to override") {
+		t.Fatalf("expected --input override hint in error, got: %q", errBuf.String())
+	}
 }

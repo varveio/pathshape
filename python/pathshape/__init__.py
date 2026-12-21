@@ -151,8 +151,11 @@ def summarize_dir(
     rules: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Summarize regular files under a local directory (without following symlinks)."""
+    target = os.fspath(path)
+    if target == "-":
+        target = os.path.join(".", "-")
     args = _common_args(prefix=prefix, estimate=False, workers=workers, rules=rules)
-    args.extend(["--", os.fspath(path)])
+    args.extend(["--", target])
     return _run_json(args, None)
 
 
@@ -183,6 +186,13 @@ def _common_args(
     return args
 
 
+def _encode_utf8(text: str) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("pathshape entries must be valid UTF-8 strings") from exc
+
+
 def _encode_entry(item: Entry, weighted: bool) -> bytes:
     if weighted:
         if not isinstance(item, tuple) or len(item) != 2:
@@ -196,12 +206,12 @@ def _encode_entry(item: Entry, weighted: bool) -> bytes:
             raise ValueError("weighted pathshape entries cannot contain newline or NUL bytes")
         if path.startswith("./"):
             path = path[2:]
-        return f"{int(size)}\t{path}\n".encode("utf-8")
+        return _encode_utf8(f"{int(size)}\t{path}\n")
     if not isinstance(item, str):
         raise TypeError(f"expected str path, got {type(item).__name__}")
     if "\x00" in item:
         raise ValueError("pathshape entries cannot contain NUL bytes")
-    return item.encode("utf-8") + b"\x00"
+    return _encode_utf8(item) + b"\x00"
 
 
 def _write_bytes(stream: Any, payload: bytes) -> bool:

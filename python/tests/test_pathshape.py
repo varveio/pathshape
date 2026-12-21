@@ -139,6 +139,29 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
             self.assertEqual(summary["descriptive_totals"]["size_bytes"], 12)
 
+    def test_summarize_dir_dash_does_not_read_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prev = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with self.assertRaises(pathshape.PathshapeError):
+                    pathshape.summarize_dir("-")
+                dash = Path(tmp) / "-"
+                dash.mkdir()
+                for i in range(1, 5):
+                    (dash / f"item-{i:02d}.dat").write_bytes(b"xy")
+                summary = pathshape.summarize_dir("-")
+            finally:
+                os.chdir(prev)
+            self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
+            self.assertEqual(summary["descriptive_totals"]["size_bytes"], 8)
+
+    def test_summarize_rejects_surrogate_non_utf8(self) -> None:
+        with self.assertRaisesRegex(ValueError, "valid UTF-8"):
+            pathshape.summarize(["bad/\udcff.bin"])
+        with self.assertRaisesRegex(ValueError, "valid UTF-8"):
+            pathshape.summarize([("bad/\udcff.bin", 10)])
+
     def test_build_wheel_and_run_bundled_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "packages" / "linux_amd64"

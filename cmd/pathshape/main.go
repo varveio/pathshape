@@ -125,7 +125,7 @@ func main() {
 }
 
 func checkEmitRulesTarget(emitRules, target string) error {
-	if emitRules == "" || emitRules == "-" || target == "" || target == "-" {
+	if emitRules == "" || emitRules == "-" || isStdinTarget(target) {
 		return nil
 	}
 	if filepath.Clean(emitRules) == filepath.Clean(target) {
@@ -566,7 +566,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	} else if cfg.patterns {
 		opts.View = pathshape.ViewLayouts
 	}
-	if cfg.target != "" && cfg.target != "-" {
+	if !isStdinTarget(cfg.target) {
 		target := cfg.target
 		basePrefix := cfg.prefix
 		opts.FolderCommand = func(folder string) string {
@@ -798,9 +798,13 @@ func isProcessSubstitutionPipe(target string) bool {
 	return st.Mode()&os.ModeNamedPipe != 0
 }
 
+func isStdinTarget(target string) bool {
+	return target == "" || target == "-" || (runtime.GOOS != "windows" && target == "/dev/stdin")
+}
+
 func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.Writer, singlePass bool, notes *scanNotes) (pathshape.Scan, string, bool, func(), error) {
 	noop := func() {}
-	if cfg.target != "" && cfg.target != "-" {
+	if !isStdinTarget(cfg.target) {
 		lstatTarget := cfg.target
 		if trimmed := strings.TrimRight(lstatTarget, "/\\"); trimmed != "" {
 			lstatTarget = trimmed
@@ -1234,6 +1238,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 	emitLine := func(m, l string, ln int) error {
 		key, size, skip, err := parseLine(m, l)
 		if err != nil {
+			if format == "auto" {
+				return fmt.Errorf("line %d (auto-detected %s; pass --input to override): %w", ln, m, err)
+			}
 			return fmt.Errorf("line %d (%s): %w", ln, m, err)
 		}
 		if skip {
