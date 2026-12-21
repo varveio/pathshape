@@ -153,6 +153,7 @@ The approach draws on log template mining, string profiling, and sequence detect
 - [Documentation index](docs/README.md)
 - [CLI reference](docs/cli.md) — input formats, stdin spill vs. single-pass modes, flags, exit codes
 - [Go library guide](docs/library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`, `WriteExplain`
+- [Python guide](docs/python.md) — `summarize`, `summarize_dir`, streaming iterators, and CLI invocation from Python
 - [Architecture](docs/architecture.md) — the 4-layer engine, algorithmic properties, sibling corroboration gates, memory costs, and limits
 - [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
 - [Rules JSON format](docs/rules-format.md) — `RulesFormat` 4 schema and validation rules

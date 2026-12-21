@@ -15,7 +15,7 @@ Configure these in `org-infra` / GitHub repository settings before the first sig
    - Azure Artifact Signing secrets: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`.
 3. **Optional PyPI publishing:**
    - Register `varveio/pathshape` (workflow `release.yml`, environment `pypi`) as a PyPI Trusted Publisher.
-   - Create GitHub environment `pypi` and set repository variable `PYPI_PUBLISH=true`.
+   - Create GitHub environment `pypi` with a required reviewer (so PyPI upload waits until you approve it after reviewing the draft GitHub release), and set repository variable `PYPI_PUBLISH=true`.
 
 ## Dry run (unsigned)
 

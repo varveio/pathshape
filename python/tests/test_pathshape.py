@@ -152,7 +152,7 @@ class TestPathshapePythonWrapper(unittest.TestCase):
                     "--packages",
                     str(Path(tmp) / "packages"),
                     "--version",
-                    "v0.1.0-rc.1",
+                    "v0.2.0-rc.1",
                     "--platform",
                     "linux_amd64",
                     "--out",
@@ -162,14 +162,26 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             )
             wheels = list(out.glob("*.whl"))
             self.assertEqual(len(wheels), 1)
-            self.assertIn("0.1.0rc1-py3-none-manylinux_2_17_x86_64", wheels[0].name)
+            self.assertIn(
+                "0.2.0rc1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",
+                wheels[0].name,
+            )
             extract = Path(tmp) / "site"
             with zipfile.ZipFile(wheels[0]) as zf:
                 names = set(zf.namelist())
                 self.assertIn("pathshape/__init__.py", names)
                 self.assertIn("pathshape/_bin/pathshape", names)
-                self.assertIn("pathshape-0.1.0rc1.dist-info/RECORD", names)
-                self.assertIn("pathshape-0.1.0rc1.dist-info/entry_points.txt", names)
+                self.assertIn("pathshape-0.2.0rc1.dist-info/RECORD", names)
+                self.assertIn("pathshape-0.2.0rc1.dist-info/entry_points.txt", names)
+                meta_text = zf.read("pathshape-0.2.0rc1.dist-info/METADATA").decode("utf-8")
+                self.assertIn("Project-URL: Homepage, https://varve.io/pathshape", meta_text)
+                self.assertIn("Project-URL: Documentation, https://github.com/varveio/pathshape/tree/v0.2.0-rc.1/docs", meta_text)
+                self.assertIn("https://github.com/varveio/pathshape/blob/v0.2.0-rc.1/docs/cli.md", meta_text)
+                self.assertNotIn("](docs/", meta_text)
+                wheel_text = zf.read("pathshape-0.2.0rc1.dist-info/WHEEL").decode("utf-8")
+                self.assertIn("Tag: py3-none-manylinux_2_17_x86_64\n", wheel_text)
+                self.assertIn("Tag: py3-none-manylinux2014_x86_64\n", wheel_text)
+                self.assertIn("Tag: py3-none-musllinux_1_1_x86_64\n", wheel_text)
                 zf.extractall(extract)
             bundled = extract / "pathshape" / "_bin" / "pathshape"
             bundled.chmod(bundled.stat().st_mode | stat.S_IXUSR)
@@ -191,6 +203,22 @@ class TestPathshapePythonWrapper(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_rewrite_readme_links_skips_images_and_pins_ref(self) -> None:
+        sys.path.insert(0, str(ROOT / "python" / "scripts"))
+        import build_wheel  # noqa: E402
+
+        sample = (
+            "See [CLI](docs/cli.md#flags), [Abs](https://example.com/x), "
+            "[Anchor](#top), and ![Chart](assets/chart.png)."
+        )
+        got = build_wheel._rewrite_readme_links(sample, "v0.2.0")
+        self.assertIn("[CLI](https://github.com/varveio/pathshape/blob/v0.2.0/docs/cli.md#flags)", got)
+        self.assertIn("[Abs](https://example.com/x)", got)
+        self.assertIn("[Anchor](#top)", got)
+        self.assertIn("![Chart](assets/chart.png)", got)
+        self.assertEqual(build_wheel.default_doc_ref("0.2.0.dev0"), "main")
+        self.assertEqual(build_wheel.default_doc_ref("v0.2.0"), "v0.2.0")
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ import zipfile
 from pathlib import Path
 
 PLATFORM_TAGS = {
-    "linux_amd64": ("pathshape", "manylinux_2_17_x86_64.manylinux2014_x86_64"),
-    "linux_arm64": ("pathshape", "manylinux_2_17_aarch64.manylinux2014_aarch64"),
+    "linux_amd64": ("pathshape", "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64"),
+    "linux_arm64": ("pathshape", "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64"),
     "darwin_amd64": ("pathshape", "macosx_10_15_x86_64"),
     "darwin_arm64": ("pathshape", "macosx_11_0_arm64"),
     "windows_amd64": ("pathshape.exe", "win_amd64"),
@@ -35,6 +35,25 @@ def pep440_version(raw: str) -> str:
     if re.fullmatch(r"\d+\.\d+\.\d+(?:\.dev\d+|rc\d+)?", v):
         return v
     raise ValueError(f"unsupported release version for PEP 440: {raw!r}")
+
+
+def default_doc_ref(raw_version: str) -> str:
+    """Return the GitHub ref (release tag or main) used for PyPI README links."""
+    v = raw_version.lstrip("v")
+    if ".dev" in v:
+        return "main"
+    return f"v{v}"
+
+
+# Matches plain Markdown links [text](relative) but not images ![alt](relative)
+# or absolute/anchor/root URLs.
+_REL_LINK_RE = re.compile(r"((?<!!)\[[^\]]+\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))")
+
+
+def _rewrite_readme_links(markdown: str, doc_ref: str) -> str:
+    """Rewrite relative Markdown links to pinned GitHub blob URLs for PyPI rendering."""
+    base = f"https://github.com/varveio/pathshape/blob/{doc_ref}/"
+    return _REL_LINK_RE.sub(lambda m: f"{m.group(1)}{base}{m.group(2)}{m.group(3)}", markdown)
 
 
 def add_bytes(
@@ -60,6 +79,8 @@ def build_wheel(
     platform_name: str,
     version: str,
     out_dir: Path,
+    *,
+    doc_ref: str = "main",
 ) -> Path:
     exe_name, plat_tag = PLATFORM_TAGS[platform_name]
     binary = pkg_dir / platform_name / exe_name
@@ -70,18 +91,18 @@ def build_wheel(
     wheel_name = f"pathshape-{version}-py3-none-{plat_tag}.whl"
     wheel_path = out_dir / wheel_name
 
-    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    readme = _rewrite_readme_links((repo_root / "README.md").read_text(encoding="utf-8"), doc_ref)
     metadata = "\n".join(
         [
             "Metadata-Version: 2.1",
             "Name: pathshape",
             f"Version: {version}",
             "Summary: Summarize large path listings into a few layout patterns, with exact file counts and bytes.",
-            "Home-page: https://varve.io/pathshape",
             "Author: Varve Systems Ltd",
             "License: Apache-2.0",
+            "Project-URL: Homepage, https://varve.io/pathshape",
             "Project-URL: Repository, https://github.com/varveio/pathshape",
-            "Project-URL: Documentation, https://github.com/varveio/pathshape/tree/main/docs",
+            f"Project-URL: Documentation, https://github.com/varveio/pathshape/tree/{doc_ref}/docs",
             "Project-URL: Issues, https://github.com/varveio/pathshape/issues",
             "Requires-Python: >=3.9",
             "Description-Content-Type: text/markdown",
@@ -90,12 +111,14 @@ def build_wheel(
         ]
     ).encode("utf-8")
 
+    # PEP 427 requires each compressed platform tag to appear on its own Tag: line in WHEEL.
+    expanded_tags = [f"Tag: py3-none-{tag}" for tag in plat_tag.split(".")]
     wheel_meta = "\n".join(
         [
             "Wheel-Version: 1.0",
             "Generator: pathshape-build-wheel",
             "Root-Is-Purelib: false",
-            f"Tag: py3-none-{plat_tag}",
+            *expanded_tags,
             "",
         ]
     ).encode("utf-8")
@@ -132,17 +155,19 @@ def build_wheel(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build pathshape platform wheels from packaged binaries.")
     parser.add_argument("--packages", required=True, type=Path, help="Packages dir from scripts/release/build.sh --packages")
-    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v0.1.0)")
+    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v0.2.0)")
+    parser.add_argument("--doc-ref", help="Git ref (tag or commit SHA) for PyPI README links (default: tag or main)")
     parser.add_argument("--out", required=True, type=Path, help="Output directory for .whl files")
     parser.add_argument("--platform", action="append", help="Optional subset of platform keys (default: all 6)")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[2]
     version = pep440_version(args.version)
+    doc_ref = args.doc_ref or default_doc_ref(args.version)
     args.out.mkdir(parents=True, exist_ok=True)
     targets = args.platform or list(PLATFORM_TAGS.keys())
     for plat in targets:
-        wheel = build_wheel(repo_root, args.packages, plat, version, args.out)
+        wheel = build_wheel(repo_root, args.packages, plat, version, args.out, doc_ref=doc_ref)
         print(wheel)
     return 0
 

@@ -260,11 +260,13 @@ jobs:
           done
       - name: Build Python platform wheels from the packaged binaries
         env:
-          RELEASE_VERSION: ${{ needs.qualify.outputs.version || '0.1.0.dev0' }}
+          RELEASE_VERSION: ${{ needs.qualify.outputs.version || '0.2.0.dev0' }}
+          DOC_REF: ${{ github.event_name == 'push' && github.ref_name || inputs.commit || 'main' }}
         run: |
           python3 python/scripts/build_wheel.py \
             --packages "$RUNNER_TEMP/packages" \
             --version "$RELEASE_VERSION" \
+            --doc-ref "$DOC_REF" \
             --out "$RUNNER_TEMP/wheels"
           ls -lh "$RUNNER_TEMP/wheels"
       - name: Attest release archives and checksums
