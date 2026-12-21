@@ -45,9 +45,12 @@ def default_doc_ref(raw_version: str) -> str:
     return f"v{v}"
 
 
-# Matches plain Markdown links [text](relative) and Markdown images ![alt](relative),
-# ignoring absolute, anchor, or root-relative URLs.
-_REL_LINK_RE = re.compile(r"((?<!!)\[[^\]]+\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))")
+# Matches plain Markdown links [text](relative) (including linked image badges
+# [![alt](img)](relative)) and Markdown images ![alt](relative), ignoring
+# absolute, anchor, or root-relative URLs.
+_REL_LINK_RE = re.compile(
+    r"((?<!!)\[(?:!\[[^\]]*\]\([^)]*\)|[^\]])+\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))"
+)
 _REL_IMG_RE = re.compile(r"(!\[[^\]]*\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)(\))")
 
 
