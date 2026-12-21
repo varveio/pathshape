@@ -1073,3 +1073,49 @@ func TestCLIPrefixHintsAtLeadingDotSlash(t *testing.T) {
 		t.Fatalf("stderr=%q", errBuf.String())
 	}
 }
+
+// NUL-delimited records carry sizes beside names that hold any other
+// character, on both passes and in selection.
+func TestCLINullDelimitedSizes(t *testing.T) {
+	names := []string{"a/f-001.txt", "a/f-002.txt", "a/f-003.txt", "odd\nname\there.txt"}
+	records := func(format string) string {
+		var b strings.Builder
+		for i, n := range names {
+			if format == "size-key" {
+				fmt.Fprintf(&b, "%d\t%s\x00", 100*(i+1), n)
+			} else {
+				fmt.Fprintf(&b, "%s\t%d\x00", n, 100*(i+1))
+			}
+		}
+		return b.String()
+	}
+	for _, format := range []string{"size-key", "key-size"} {
+		for _, extra := range [][]string{nil, {"--workers", "4"}, {"--buffer", "0"}, {"--estimate"}} {
+			var out, errBuf bytes.Buffer
+			args := append([]string{"-0", "--input", format, "--json"}, extra...)
+			if code := run(context.Background(), args, strings.NewReader(records(format)), &out, &errBuf); code != exitOK {
+				t.Fatalf("%v exit=%d stderr=%s", args, code, errBuf.String())
+			}
+			var s pathshape.Summary
+			if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+				t.Fatal(err)
+			}
+			if s.Total.Count != 4 || s.Total.Size != 1000 || s.Total.Unsized != 0 {
+				t.Fatalf("%v total %+v", args, s.Total)
+			}
+		}
+		var out, errBuf bytes.Buffer
+		if code := run(context.Background(), []string{"-0", "--input", format, "--outside"}, strings.NewReader(records(format)), &out, &errBuf); code != exitOK || out.String() != names[3]+"\x00" {
+			t.Fatalf("%s --outside exit=%d out=%q stderr=%s", format, code, out.String(), errBuf.String())
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"-0", "--input", "size-key"}, strings.NewReader("1\ta\x00b\x00"), &out, &errBuf); code != exitError || !strings.Contains(errBuf.String(), "record 2 (size-key)") {
+		t.Fatalf("bad record exit=%d stderr=%s", code, errBuf.String())
+	}
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--input", "s3-ls"}, strings.NewReader(""), &out, &errBuf); code != exitUsage {
+		t.Fatalf("-0 s3-ls exit=%d stderr=%s", code, errBuf.String())
+	}
+}

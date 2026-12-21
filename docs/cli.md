@@ -22,7 +22,7 @@ When reading from a file or standard input, gzip-compressed listings (`.gz` file
 
 Before a listing with sizes, `auto` skips leading `#` comment lines (with a note on stderr) and one tab-separated header row. Any other line there is an error rather than a silent switch to plain `paths`.
 
-Pass `-0` (or `--null`) to read NUL-delimited path names such as `find . -type f -print0`. A leading UTF-8 BOM is stripped from the first newline-delimited record (including explicit formats) and from the first NUL-delimited record. Plain `paths` and NUL-delimited inputs strip one leading `./`, while explicit TSV (`size-key`, `key-size`) and `s3-ls` inputs preserve keys as written.
+Pass `-0` (or `--null`) to read NUL-delimited records: path names such as `find . -type f -print0` writes, or sizes and paths with `--input size-key` or `key-size`, such as `find . -type f -printf '%s\t%P\0'` (GNU find). A path in a NUL-delimited record may hold tabs and newlines. A leading UTF-8 BOM is stripped from the first newline-delimited record (including explicit formats) and from the first NUL-delimited record. Plain `paths` strip one leading `./`, while TSV (`size-key`, `key-size`) and `s3-ls` inputs preserve keys as written.
 
 ## Execution modes
 
@@ -42,7 +42,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--input FORMAT` | `auto` | Listing format: `auto`, `paths`, `size-key`, `key-size`, or `s3-ls`. |
-| `-0`, `--null` | `false` | Read NUL-delimited paths instead of newline-delimited lines. |
+| `-0`, `--null` | `false` | Read NUL-delimited records instead of newline-delimited lines. |
 | `--prefix PREFIX` | `""` | Restrict the summary to paths under `PREFIX` (normalized with a trailing `/`). |
 | `--json` | `false` | Write the `Summary` object as indented JSON. |
 | `--explain` | `false` | Print a diagnostic report explaining caps, abstention thresholds, admitted rules, field profiles, and uncovered branches. |
@@ -67,7 +67,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 - `--folders` and `--patterns` are mutually exclusive.
 - `--estimate` and `--rules` are mutually exclusive.
 - `--explain` and `--json` are mutually exclusive.
-- `-0` / `--null` requires `--input=auto` (default) or `--input=paths`.
+- `-0` / `--null` works with every `--input` except `s3-ls`; with `auto` (default) it reads plain paths.
 - When combining `--prefix` with `--rules`, a nonempty `--prefix` must match the prefix stored in the rules file.
 - `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--all`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
 - `--emit-rules -` cannot be combined with `--json`, `--explain`, `--all`, `--fields`, `--folders`, or `--patterns`.

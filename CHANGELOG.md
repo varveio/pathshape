@@ -10,6 +10,7 @@ All notable changes to pathshape are documented in this file.
 - **CLI input handling (`cmd/pathshape`):** Treat `/dev/stdin` on Unix as stdin instead of refusing it as a symbolic link, and include `(auto-detected <format>; pass --input to override)` when an auto-detected listing format fails on a subsequent line.
 - **CLI pass check (`cmd/pathshape`):** Sum entry fingerprints instead of XORing them, so a change among entries that repeat an even number of times no longer goes undetected between passes.
 - **Python wrapper (`python/pathshape`):** Normalize `summarize_dir("-")` to `./-` so it never reads stdin, and raise `ValueError` instead of `UnicodeEncodeError` on non-UTF-8 surrogate path strings.
+- **Sizes with NUL-delimited input (`cmd/pathshape`, `python/pathshape`):** Accept `--input size-key` and `key-size` with `-0`, so names that hold tabs or newlines can carry sizes. Python `(path, size)` entries use it and no longer reject newlines, and `key-size` splits at the last tab.
 
 ## [0.2.1] - 2026-12-21
 
