@@ -26,8 +26,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/varveio/pathshape"
+	"github.com/varveio/pathshape/internal/termtext"
 )
 
 var (
@@ -139,9 +141,33 @@ func checkEmitRulesTarget(emitRules, target string) error {
 	return nil
 }
 
+// shellQuoteArg quotes s as one shell argument that is also safe to print: a
+// name with control or format characters, or bytes that are not UTF-8, is
+// written as $'...', which bash, zsh and ksh read back exactly.
 func shellQuoteArg(s string) string {
 	if s == "" {
 		return "''"
+	}
+	if !termtext.Clean(s) {
+		var b strings.Builder
+		b.WriteString("$'")
+		for i := 0; i < len(s); {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			switch {
+			case r == '\'' || r == '\\':
+				b.WriteByte('\\')
+				b.WriteRune(r)
+			case r == utf8.RuneError && size == 1 || termtext.Unsafe(r):
+				for _, c := range []byte(s[i : i+size]) {
+					fmt.Fprintf(&b, `\x%02x`, c)
+				}
+			default:
+				b.WriteRune(r)
+			}
+			i += size
+		}
+		b.WriteString("'")
+		return b.String()
 	}
 	safe := true
 	for _, r := range s {
@@ -157,8 +183,10 @@ func shellQuoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// formatCLIError is err's message made safe for a terminal, since it may hold
+// a file name.
 func formatCLIError(err error) string {
-	return strings.TrimPrefix(err.Error(), "pathshape: ")
+	return termtext.Escape(strings.TrimPrefix(err.Error(), "pathshape: "))
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -512,6 +540,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if cfg.nullDelim {
 			delim = 0
 		}
+		// Names are written as they are, for another program to read, except
+		// to a terminal, which would act on their control characters.
+		escape := delim != 0 && isCharDevice(stdout)
+		var withNewline int64
 		bw := bufio.NewWriterSize(stdout, 64*1024)
 		var selectFP passFingerprint
 		err := src(func(key string, size int64) error {
@@ -524,6 +556,12 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 			want := (cfg.selectOutside && group == 0) || (cfg.selectGroup > 0 && group == cfg.selectGroup)
 			if !want {
 				return nil
+			}
+			if delim == '\n' && strings.Contains(key, "\n") {
+				withNewline++
+			}
+			if escape {
+				key = termtext.Escape(key)
 			}
 			if _, err := bw.WriteString(key); err != nil {
 				return err
@@ -538,6 +576,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		}
 		if hasFP && selectFP != baseFP {
 			return errors.New("input changed while selecting paths")
+		}
+		if withNewline > 0 && !escape {
+			fmt.Fprintf(stderr, "note: %d selected path(s) contain newlines and span several lines; use -0 for NUL-delimited output\n", withNewline)
 		}
 		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
 		return nil
@@ -630,15 +671,7 @@ func stdoutColor(w io.Writer, noColor bool) bool {
 	if noColor || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isCharDevice(w)
 }
 
 type passFingerprint struct {
@@ -867,8 +900,12 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 	return scan, label, false, cleanup, err
 }
 
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
+func isTerminal(r io.Reader) bool { return isCharDevice(r) }
+
+// isCharDevice reports whether stream is an open character device, as a
+// terminal is.
+func isCharDevice(stream any) bool {
+	f, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}
@@ -1157,7 +1194,7 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, no
 		}
 		warned[p] = struct{}{}
 		if len(warned) <= maxWalkWarnings {
-			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %v\n", p, err)
+			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %s\n", termtext.Escape(p), termtext.Escape(err.Error()))
 		}
 	}
 	return func(yield func(string, int64) error) error {

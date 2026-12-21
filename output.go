@@ -69,7 +69,8 @@ type TableOptions struct {
 	View View
 
 	// FolderCommand formats the command that summarizes the named
-	// immediate folder.
+	// immediate folder. It gets the name as it is and its result is printed
+	// as it is, so it must quote control characters for the terminal.
 	FolderCommand func(string) string
 
 	// FolderSizes is the command that lists the folders of TARGET by size,

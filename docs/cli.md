@@ -67,6 +67,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 - `--explain` and `--json` are mutually exclusive.
 - `-0` / `--null` requires `--input=auto` (default) or `--input=paths`.
 - When combining `--prefix` with `--rules`, a nonempty `--prefix` must match the prefix stored in the rules file.
+- `--select` and `--outside` write names unchanged to a file or pipe, with a stderr note when a newline-delimited name holds a newline (use `-0`). On a terminal they escape control characters.
 - `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--all`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
 - `--emit-rules -` cannot be combined with `--json`, `--explain`, `--all`, `--fields`, `--folders`, or `--patterns`.
 

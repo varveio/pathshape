@@ -4,7 +4,6 @@
 package pathshape
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
 	"sort"
@@ -13,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/varveio/pathshape/internal/termtext"
 	"golang.org/x/text/width"
 )
 
@@ -440,17 +440,7 @@ func (s Summary) EqualityLegend() string {
 	return ""
 }
 
-func terminal(s string) string {
-	var escaped strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
-			fmt.Fprintf(&escaped, `\u{%X}`, r)
-		} else {
-			escaped.WriteRune(r)
-		}
-	}
-	return escaped.String()
-}
+func terminal(s string) string { return termtext.Escape(s) }
 
 // terminalPath is a path, or a template of one, made safe for a terminal
 // as terminal makes text, and with a space that is the first or the last
