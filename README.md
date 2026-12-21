@@ -31,7 +31,7 @@ brew install varveio/tap/pathshape
 pip install pathshape
 ```
 
-Or run without installing via `uvx pathshape /path/to/data`. See [Installation](docs/install.md) for signed [GitHub Releases](https://github.com/varveio/pathshape/releases) archives, verification, and building from source (`go install`). `pathshape` is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
+Or run without installing via `uvx pathshape /path/to/data`. See [Installation](docs/install.md) for [GitHub Releases](https://github.com/varveio/pathshape/releases) archives, verification, and building from source (`go install`). `pathshape` is pre-1.0; flags, JSON fields, and Go APIs may change between minor releases.
 
 ## CLI quickstart
 
@@ -134,7 +134,7 @@ for group in summary["top"]:
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Installation](docs/install.md) — Homebrew, PyPI / `uvx`, signed release archives, and Go source installs
+- [Installation](docs/install.md) — Homebrew, PyPI / `uvx`, release archives, and Go source installs
 - [CLI reference](docs/cli.md) — input formats, stdin spill vs. single-pass modes, flags, exit codes
 - [Go library guide](docs/library.md) — `Compute`, `From*` adapters, `Sampler`, `Learn`, `Rules`, parallel `CountLane`, `WriteExplain`
 - [Python guide](docs/python.md) — `summarize`, `summarize_dir`, streaming iterators, and CLI invocation from Python
