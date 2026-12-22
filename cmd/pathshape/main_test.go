@@ -1028,6 +1028,7 @@ func TestCLIAutoDetectLeadingLines(t *testing.T) {
 		fails       bool
 	}{
 		{name: "comment", in: "# exported 2026-12-21\n" + tsv, count: 3, size: 300, stderr: "skipped 1 leading comment"},
+		{name: "comment_with_tab_number", in: "# total_files\t3\n" + tsv, count: 3, size: 300, stderr: "skipped 1 leading comment"},
 		{name: "comments_and_header", in: "# a\n#b\nsize\tpath\n" + tsv, count: 3, size: 300, stderr: "skipped 2 leading comment"},
 		{name: "comment_before_s3", in: "# a\n" + s3, count: 2, size: 300, stderr: "skipped 1 leading comment"},
 		{name: "banner", in: "Listing for bucket foo\n" + tsv, fails: true, stderr: "line 2 looks like size-key but line 1 does not"},

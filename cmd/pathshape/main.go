@@ -1302,6 +1302,9 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		return yield(key, size)
 	}
 	emitHeld := func() error {
+		if len(held) == 0 {
+			return nil
+		}
 		mode = "paths"
 		for _, h := range held {
 			if err := emitLine(mode, h.text, h.no); err != nil {
@@ -1436,6 +1439,9 @@ func normalizeKey(key string) string {
 }
 
 func detectLineFormat(line string) string {
+	if line == "#" || strings.HasPrefix(line, "# ") {
+		return "paths"
+	}
 	if strings.HasPrefix(strings.TrimLeft(line, " "), "PRE ") {
 		return "s3-ls"
 	}
