@@ -627,7 +627,11 @@ func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, u
 	if cfg.prefix != "" && summary.Total.Count == 0 && notes != nil && notes.seenEntries > 0 {
 		hint := ""
 		if notes.dotSlash {
-			hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+			if cfg.nullDelim {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\0')`
+			} else {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+			}
 		}
 		fmt.Fprintf(stderr, "note: --prefix %q matched no entries%s\n", cfg.prefix, hint)
 	}
@@ -1371,6 +1375,7 @@ func parseNullDelimited(r io.Reader, format, prefix string, notes *scanNotes, yi
 	for {
 		rec, err := br.ReadString(0)
 		if len(rec) > 0 {
+			terminated := strings.HasSuffix(rec, "\x00")
 			key := strings.TrimSuffix(rec, "\x00")
 			if first {
 				key = strings.TrimPrefix(key, "\uFEFF")
@@ -1378,7 +1383,7 @@ func parseNullDelimited(r io.Reader, format, prefix string, notes *scanNotes, yi
 			}
 			if key != "" {
 				records++
-				if records == 1 && strings.ContainsRune(key, '\n') {
+				if records == 1 && !terminated && strings.ContainsRune(key, '\n') {
 					singleHasNewline = true
 				}
 				size := pathshape.UnknownLength
@@ -1461,12 +1466,14 @@ func detectLineFormat(line string) string {
 	if _, _, ok := parseS3LSLine(line); ok {
 		return "s3-ls"
 	}
-	if left, right, ok := strings.Cut(line, "\t"); ok {
-		if _, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64); err == nil {
+	if left, _, ok := strings.Cut(line, "\t"); ok {
+		if _, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64); err == nil {
 			return "size-key"
 		}
-		if _, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64); err == nil {
-			return "key-size"
+		if i := strings.LastIndexByte(line, '\t'); i >= 0 {
+			if _, err := strconv.ParseInt(strings.Trim(line[i+1:], " "), 10, 64); err == nil {
+				return "key-size"
+			}
 		}
 	}
 	return "paths"
@@ -1481,7 +1488,7 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 		if !ok {
 			return "", 0, false, errors.New("expected <size>\\t<key>")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+		n, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", left, err)
 		}
@@ -1493,7 +1500,7 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 			return "", 0, false, errors.New("expected <key>\\t<size>")
 		}
 		left, right := line[:i], line[i+1:]
-		n, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64)
+		n, err := strconv.ParseInt(strings.Trim(right, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", right, err)
 		}

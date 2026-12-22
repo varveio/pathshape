@@ -1118,4 +1118,38 @@ func TestCLINullDelimitedSizes(t *testing.T) {
 	if code := run(context.Background(), []string{"-0", "--input", "s3-ls"}, strings.NewReader(""), &out, &errBuf); code != exitUsage {
 		t.Fatalf("-0 s3-ls exit=%d stderr=%s", code, errBuf.String())
 	}
+
+	// A single NUL-terminated entry containing a newline must not emit the
+	// "omit -0" warning.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--input", "size-key", "--json"}, strings.NewReader("100\todd\nname.txt\x00"), &out, &errBuf); code != exitOK {
+		t.Fatalf("single NUL record with newline exit=%d stderr=%s", code, errBuf.String())
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("unexpected stderr on valid NUL-terminated single record: %q", errBuf.String())
+	}
+
+	// Passing a newline-delimited key-size listing to -0 --input key-size must
+	// fail rather than silently trimming trailing newlines off the last size.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--input", "key-size"}, strings.NewReader("a.txt\t100\nb.txt\t200\n"), &out, &errBuf); code != exitError {
+		t.Fatalf("newline key-size under -0 exit=%d, want %d (stderr=%s)", code, exitError, errBuf.String())
+	}
+
+	// Auto-detecting key-size must check the last tab so a tab in line 1's key
+	// does not cause settleLeading to discard line 1 as a header.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--json"}, strings.NewReader("weird\tname.txt\t100\nnormal.txt\t200\n"), &out, &errBuf); code != exitOK {
+		t.Fatalf("key-size with tab in first key exit=%d stderr=%s", code, errBuf.String())
+	}
+	var ks pathshape.Summary
+	if err := json.Unmarshal(out.Bytes(), &ks); err != nil {
+		t.Fatal(err)
+	}
+	if ks.Total.Count != 2 || ks.Total.Size != 300 {
+		t.Fatalf("key-size with tab in first key total=%+v, want 2 files of 300 bytes", ks.Total)
+	}
 }
