@@ -1013,3 +1013,63 @@ func TestCLISnapshotDiagnosticsAndFingerprint(t *testing.T) {
 		t.Fatalf("expected --input override hint in error, got: %q", errBuf.String())
 	}
 }
+
+// Lines before a listing must never turn it into plain paths, which would
+// count sizes as names and report no bytes.
+func TestCLIAutoDetectLeadingLines(t *testing.T) {
+	const tsv = "100\ta/f-001.txt\n100\ta/f-002.txt\n100\ta/f-003.txt\n"
+	const s3 = "2026-01-01 00:00:00        100 a/f-001.txt\n2026-01-01 00:00:00        200 a/f-002.txt\n"
+	paths := strings.Repeat("a/plain.txt\n", autoDetectLines)
+
+	for _, tc := range []struct {
+		name, in    string
+		count, size int64
+		stderr      string // in stderr, whatever the exit code
+		fails       bool
+	}{
+		{name: "comment", in: "# exported 2026-12-21\n" + tsv, count: 3, size: 300, stderr: "skipped 1 leading comment"},
+		{name: "comment_with_tab_number", in: "# total_files\t3\n" + tsv, count: 3, size: 300, stderr: "skipped 1 leading comment"},
+		{name: "comments_and_header", in: "# a\n#b\nsize\tpath\n" + tsv, count: 3, size: 300, stderr: "skipped 2 leading comment"},
+		{name: "comment_before_s3", in: "# a\n" + s3, count: 2, size: 300, stderr: "skipped 1 leading comment"},
+		{name: "banner", in: "Listing for bucket foo\n" + tsv, fails: true, stderr: "line 2 looks like size-key but line 1 does not"},
+		{name: "warning_before_s3", in: "warning: skipping\n\n" + s3, fails: true, stderr: "line 3 looks like s3-ls but line 1 does not"},
+		{name: "two_headers", in: "a\tb\nsize\tpath\n" + tsv, fails: true, stderr: "line 3 looks like size-key"},
+		{name: "last_held_line", in: strings.Repeat("a/plain.txt\n", autoDetectLines-1) + tsv, fails: true, stderr: "pass --input"},
+		// Past the window a listing of plain paths may hold any name.
+		{name: "past_the_window", in: paths + "100\tb\n", count: autoDetectLines + 1},
+		{name: "names_with_a_hash", in: "#notes.txt\n#todo.txt\n", count: 2},
+		{name: "short_list", in: "one.txt\ntwo.txt\n", count: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := run(context.Background(), []string{"--json"}, strings.NewReader(tc.in), &out, &errBuf)
+			if want := map[bool]int{false: exitOK, true: exitError}[tc.fails]; code != want {
+				t.Fatalf("exit=%d, want %d (stderr=%s)", code, want, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.stderr) || tc.stderr == "" && errBuf.Len() > 0 {
+				t.Fatalf("stderr=%q, want %q in it", errBuf.String(), tc.stderr)
+			}
+			if tc.fails {
+				return
+			}
+			var s pathshape.Summary
+			if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+				t.Fatal(err)
+			}
+			if s.Total.Count != tc.count || s.Total.Size != tc.size {
+				t.Fatalf("total %+v, want %d files of %d bytes", s.Total, tc.count, tc.size)
+			}
+		})
+	}
+}
+
+func TestCLIPrefixHintsAtLeadingDotSlash(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	in := "10\t./a/f-001.txt\n10\t./a/f-002.txt\n"
+	if code := run(context.Background(), []string{"--prefix", "a/"}, strings.NewReader(in), &out, &errBuf); code != exitOK {
+		t.Fatalf("exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), `keys here start with "./"`) {
+		t.Fatalf("stderr=%q", errBuf.String())
+	}
+}

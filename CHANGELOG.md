@@ -6,6 +6,7 @@ All notable changes to pathshape are documented in this file.
 
 ### Fixed
 
+- **Format detection (`cmd/pathshape`):** Stop a leading comment or banner line from making `--input=auto` read a whole sized listing as plain paths with no sizes. Leading `#` lines are skipped with a note, and any other line that disagrees with the listing below it is an error. A `--prefix` that matches nothing because keys start with `./` now says so.
 - **CLI input handling (`cmd/pathshape`):** Treat `/dev/stdin` on Unix as stdin instead of refusing it as a symbolic link, and include `(auto-detected <format>; pass --input to override)` when an auto-detected listing format fails on a subsequent line.
 - **CLI pass check (`cmd/pathshape`):** Sum entry fingerprints instead of XORing them, so a change among entries that repeat an even number of times no longer goes undetected between passes.
 - **Python wrapper (`python/pathshape`):** Normalize `summarize_dir("-")` to `./-` so it never reads stdin, and raise `ValueError` instead of `UnicodeEncodeError` on non-UTF-8 surrogate path strings.
