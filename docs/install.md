@@ -10,7 +10,7 @@ brew install varveio/tap/pathshape
 
 ## Python and CLI (Linux, macOS, Windows)
 
-Platform wheels bundle the signed `pathshape` executable with zero third-party Python dependencies (Python 3.9+):
+Platform wheels bundle the released `pathshape` executable with zero third-party Python dependencies (Python 3.9+):
 
 ```bash
 pip install pathshape
@@ -26,10 +26,11 @@ See [Python guide](python.md) for the Python API (`pathshape.summarize`, `pathsh
 
 ## Prebuilt release archives
 
-Signed static binaries for Linux, macOS, and Windows (`amd64` and `arm64`) are published on [GitHub Releases](https://github.com/varveio/pathshape/releases) alongside `SHA256SUMS`.
+Static binaries for Linux, macOS, and Windows (`amd64` and `arm64`) are published on [GitHub Releases](https://github.com/varveio/pathshape/releases) alongside `SHA256SUMS`.
 
 - macOS executables are signed and Apple-notarized.
 - Windows executables carry an Authenticode signature.
+- Linux executables are not code-signed; verify the release archive with its GitHub Artifact Attestation (see [RELEASING.md](../RELEASING.md#verify-public-downloads)).
 - Release archives and `SHA256SUMS` include GitHub Artifact Attestations.
 
 ## From source (Go 1.26.3+)

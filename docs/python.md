@@ -4,7 +4,7 @@ The `pathshape` Python package wraps the static `pathshape` binary with zero thi
 
 ## Installation and binary resolution
 
-Platform wheels bundle the signed `pathshape` executable for Linux (`manylinux_2_17` and `musllinux_1_1` on `x86_64` and `aarch64`), macOS (`x86_64` and `arm64`), and Windows (`amd64` and `arm64`).
+Platform wheels bundle the released `pathshape` executable (code-signed on macOS and Windows) for Linux (`manylinux_2_17` and `musllinux_1_1` on `x86_64` and `aarch64`), macOS (`x86_64` and `arm64`), and Windows (`amd64` and `arm64`).
 
 When running directly from a source checkout (with `PYTHONPATH=python`), `binary_path()` resolves the executable in this order:
 
