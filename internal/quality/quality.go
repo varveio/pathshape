@@ -30,12 +30,13 @@ type Case struct {
 
 // Score is how well the rows of a summary match a case's labels.
 //
-// Precision and Recall are B-cubed: for each file, the share of its row that
-// has its label, and the share of its label that is in its row, averaged over
-// the files. Joining unlike files lowers Precision and splitting like files
-// lowers Recall. A file in no row, or of no label, counts as a group of its
-// own, so abstaining on a listing of unrelated files scores 1. A summary that
-// abstains shows no rows.
+// Precision and Recall are B-cubed over row membership (not template
+// specificity): for each file, the share of its row that has its label, and
+// the share of its label that is in its row, averaged over the files. Joining
+// unlike files lowers Precision and splitting like files lowers Recall. A file
+// in no row, or of no label, counts as a group of its own, so abstaining on a
+// listing of unrelated files scores 1, while putting an unlabeled file into a
+// pattern row scores 0. A summary that abstains shows no rows.
 type Score struct {
 	Precision, Recall float64
 	Rows              int
@@ -85,10 +86,14 @@ func Evaluate(ctx context.Context, files []File) (Score, error) {
 		both[cell{r, f.Want}]++
 		rows[r]++
 		labels[f.Want]++
-		bytes += f.Size
+		if f.Size > 0 {
+			bytes += f.Size
+		}
 		if r >= 0 {
 			inRows++
-			bytesInRows += f.Size
+			if f.Size > 0 {
+				bytesInRows += f.Size
+			}
 		}
 	}
 	for c, n := range both {
@@ -99,7 +104,12 @@ func Evaluate(ctx context.Context, files []File) (Score, error) {
 			together, inRow = 1, 1
 		}
 		if c.want == "" {
-			together, inLabel = 1, 1
+			inLabel = 1
+			if c.row < 0 {
+				together = 1
+			} else {
+				together = 0
+			}
 		}
 		score.Precision += float64(n) * float64(together) / float64(inRow)
 		score.Recall += float64(n) * float64(together) / float64(inLabel)

@@ -5,6 +5,7 @@ package quality
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math/rand/v2"
 	"strings"
 )
@@ -95,7 +96,9 @@ func (b *builder) reports(folders int) {
 func Cases() []Case {
 	var cases []Case
 	add := func(name string, build func(b *builder)) {
-		b := &builder{Rand: rand.New(rand.NewPCG(uint64(len(name)), 2026)), seen: map[string]bool{}}
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(name))
+		b := &builder{Rand: rand.New(rand.NewPCG(h.Sum64(), 2026)), seen: map[string]bool{}}
 		build(b)
 		cases = append(cases, Case{name, b.files})
 	}
@@ -423,7 +426,7 @@ func Cases() []Case {
 				dir := fmt.Sprintf("wp-content/uploads/%d/%02d", 2024+m/12, m%12+1)
 				b.add("original", 1<<20, "%s/%s.jpg", dir, name)
 				for _, size := range words("150x150 300x200 1024x683") {
-					b.add("resized "+size, 50<<10, "%s/%s-%s.jpg", dir, name, size)
+					b.add("resized", 50<<10, "%s/%s-%s.jpg", dir, name, size)
 				}
 			}
 		}

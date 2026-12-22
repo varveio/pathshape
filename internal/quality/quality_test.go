@@ -43,6 +43,9 @@ func readRecords(t *testing.T, path string) map[string]record {
 		if err1 != nil || err2 != nil {
 			t.Fatalf("%s: %q", path, lines.Text())
 		}
+		if _, dup := records[fields[0]]; dup {
+			t.Fatalf("%s: duplicate case %q", path, fields[0])
+		}
 		records[fields[0]] = record{f1, thinned}
 	}
 	if err := lines.Err(); err != nil {
@@ -136,8 +139,8 @@ func TestCasesAreFixedAndWellFormed(t *testing.T) {
 			paths[f.Path] = true
 			labels[f.Want] = true
 		}
-		// A table has at most 15 rows, so a case with more labels could not
-		// score 1.
+		// A default table has at most 15 groups, so a case with more labels could
+		// not score 1 without suffix grouping.
 		if delete(labels, ""); len(labels) > 15 || len(paths) != len(c.Files) {
 			t.Errorf("%s: %d labels, %d paths of %d files", c.Name, len(labels), len(paths), len(c.Files))
 		}
