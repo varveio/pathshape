@@ -1,6 +1,6 @@
-.PHONY: build build-bench test test-bench race vet fmt-check docs-check check bench sweep clean
+.PHONY: build build-bench test test-bench race vet fmt-check docs-check check bench sweep quality clean
 
-VERSION ?= $(shell git describe --tags --match 'v*' --exact-match HEAD 2>/dev/null || echo 0.1.0-dev)
+VERSION ?= $(shell git describe --tags --match 'v*' --exact-match HEAD 2>/dev/null || echo 0.2.1-dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 DATE    ?= $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(DATE)
@@ -41,6 +41,9 @@ bench:
 
 sweep:
 	go run -tags pathshapebench ./internal/cmd/pathshape-bench sweep
+
+quality:
+	go test -count=1 -run TestQuality -v ./internal/quality
 
 check: fmt-check vet test test-bench docs-check
 

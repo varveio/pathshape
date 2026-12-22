@@ -665,8 +665,8 @@ func fnv1a128Step(hi, lo uint64, c byte) (uint64, uint64) {
 	return s0, s1
 }
 
-// add folds (key, size) into an order-independent 128-bit FNV-1a XOR
-// fingerprint with zero heap allocations.
+// add folds (key, size) into an order-independent 128-bit sum of FNV-1a
+// hashes with zero heap allocations.
 func (f *passFingerprint) add(key string, size int64) {
 	const (
 		offset128Higher = 0x6c62272e07bb0142
@@ -683,8 +683,10 @@ func (f *passFingerprint) add(key string, size int64) {
 		hi, lo = fnv1a128Step(hi, lo, key[i])
 	}
 	f.entries++
-	f.lo ^= lo
-	f.hi ^= hi
+	// Sum rather than XOR, so that a repeated entry does not cancel itself out.
+	var carry uint64
+	f.lo, carry = bits.Add64(f.lo, lo, 0)
+	f.hi, _ = bits.Add64(f.hi, hi, carry)
 }
 
 func writeRules(w io.Writer, rules *pathshape.Rules) error {
