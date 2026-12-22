@@ -148,14 +148,18 @@ File counts and byte totals often diverge sharply in object stores and build tre
 
 ### Coverage-based abstention
 
-pathshape defines repeated files as `matched_files - 1` for a leaf row and `matched_files - largest_member_files` for a repeated-folder row ([folders.go](../folders.go)). `abstains` in [scanner.go](../scanner.go) sets `Summary.Abstain = true` on an empty scope, or whenever:
+pathshape defines repeated files as `matched_files - 1` for a leaf row and `matched_files - largest_member_files` for a repeated-folder row ([folders.go](../folders.go)). `abstains` in [publish.go](../publish.go) sets `Summary.Abstain = true` on a scope with zero non-marker files, or whenever:
 
-- repeated files are below `ceil(Total.Count / 2)` (`50%`), or
+- repeated files are below `ceil((Total.Count - Outside.FolderMarkers) / 2)` (`50%` of non-marker entries), or
 - files carry bytes (`filesHoldBytes`, with neither scope nor covered total sizeless) and covered bytes are below `ceil(Total.Size / 4)` (`25%`).
+
+Zero-byte trailing-slash object-store folder markers (such as `"logs/"` with size `0`) are excluded from the abstention file denominator so placeholder keys created by cloud consoles do not trigger false abstention. They remain in `Total`, `Outside.Measure`, `Outside.Unnamed`, and `Outside.FolderMarkers`, preserving exact `Total == Matched + Outside` accounting.
+
+Both thresholds are required together: a scope whose patterns hold most bytes across a small minority of files (such as `testdata/inputs/release.tsv` at 72% bytes / 24% files) intentionally abstains so the default view shows the folder breakdown and largest files instead of fragmented patterns that leave most of the tree unexplained. Similarly, heterogeneous build directories (`*/node_modules/`, `*/target/`) are not rolled up via hardcoded directory-name lists; they fold only when their contents actually repeat structurally.
 
 `UncoveredBranches` can report up to 5 immediate folders with unexplained file bytes reaching 5% of scope bytes, ranked by unexplained bytes ([discover.go](../discover.go)). Object listings with any unknown size get no hints. On a filesystem, each reported branch must have complete sizes. When the summary abstains, only a standalone family, if present, counts as displayed for this calculation.
 
-The default table can switch to folders even when `Summary.Abstain` is false if the groups that fit its display policy cover too few files or bytes ([output.go](../output.go)).
+The default table can switch to folders even when `Summary.Abstain` is false if the groups that fit its display policy cover too few non-marker files or bytes ([output.go](../output.go)).
 
 ## Complexity and memory bounds
 
@@ -188,8 +192,9 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 
 ## Known limits
 
-- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing `{`, `}`, or NUL, keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
+- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing `{`, `}`, or NUL (excluded so literal braces never collide with `{1}` template markers), keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
 - **Unseen layouts:** Discovery samples up to *k* paths. A layout absent from the sample receives no dedicated rule; its entries still participate in recount and may match a broader rule or contribute to `Outside`.
+- **Repeated-folder core under sampling or missing files:** Repeated-folder clustering currently requires a cluster's core relative shapes to appear in every sampled member folder. Past the 65,536-path sample limit (where path-hash sampling drops different files from different folders), or when even a small fraction of files is randomly missing across many folders, the strict intersection shrinks and repeated-folder detection falls back to per-file leaf rows.
 - **Open repeated-folder matching:** Repeated-folder rules generalize past 512 sibling folders using open sibling matching (`open: true` with explicit `exclude` for colliding non-members seen at discovery time) and fall back to a closed `names` allowlist when colliding non-member siblings exceed 512—or on an incomplete sample (`sample_limit`) whenever any colliding non-member appears in the sample ([folders.go](../folders.go)). Pairwise clustering still caps seed candidates at 512 per parent and reports `folder_sibling_limit` when unclustered heavy overflow siblings remain.
 - **Scope-folder and parallel memory:** Discovery, per-row field evidence, and retained examples have fixed caps, but `ScopeTally` stores one record per distinct immediate folder (`O(C)`), single-lane recount tracks matched immediate folders uncapped, and parallel recount allocates separate row tallies per active worker (plus a leaf-only baseline when present).
 - **Metadata only:** pathshape inspects path names and optional sizes only; it leaves the contents of the listed files untouched.

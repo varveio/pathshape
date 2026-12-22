@@ -34,7 +34,7 @@ func renderRow(path []rule, g *tally) Row {
 			title.WriteString(s[:pos])
 			f := g.fields[idx]
 			idx++
-			if f.Complete && !f.Multiple && s[pos+1] != 'p' {
+			if f.Complete && !f.Multiple && s[pos+1] != kindPartition {
 				title.WriteString(f.Min)
 			} else {
 				if len(g.stats) > 0 {

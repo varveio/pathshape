@@ -2146,3 +2146,133 @@ func TestCappedFolderKeepsItsLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroByteFolderMarkersDoNotTriggerAbstention(t *testing.T) {
+	scanOf := func(xs []Example) Scan {
+		return func(yield func(string, int64) error) error {
+			for _, x := range xs {
+				if err := yield(x.Key, x.Size); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	var in []Example
+	for i := range 100 {
+		in = append(in, Example{Key: fmt.Sprintf("data/part-%03d.parquet", i), Size: 1024})
+	}
+	for i := range 250 {
+		in = append(in, Example{Key: fmt.Sprintf("dir-%03d/", i), Size: 0})
+	}
+
+	s, err := Compute(t.Context(), scanOf(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Abstain {
+		t.Fatalf("abstained despite 100/100 non-marker files matching: %+v", s)
+	}
+	if s.Total.Count != 350 || s.Matched.Count != 100 || s.Outside.Measure.Count != 250 || s.Outside.Unnamed != 250 || s.Outside.FolderMarkers != 250 {
+		t.Fatalf("accounting mismatch: total=%+v matched=%+v outside=%+v", s.Total, s.Matched, s.Outside)
+	}
+	if s.Total.Size != 102400 || s.Matched.Size != 102400 || s.Outside.Measure.Size != 0 {
+		t.Fatalf("byte accounting mismatch: total=%+v matched=%+v outside=%+v", s.Total, s.Matched, s.Outside)
+	}
+
+	var table strings.Builder
+	if err := WriteTable(&table, s, "bucket", "", TableOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(table.String(), "data/part-{000..099}.parquet") || strings.Contains(table.String(), "No pattern sums") {
+		t.Fatalf("expected pattern table without abstention, got:\n%s", table.String())
+	}
+
+	var explain strings.Builder
+	if err := WriteExplain(&explain, s, "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(explain.String(), "excluding 250 zero-byte folder markers") {
+		t.Fatalf("expected folder marker note in explain, got:\n%s", explain.String())
+	}
+
+	// Parallel CountLane + ScopeTally must produce the exact same FolderMarkers and Abstain.
+	smp := NewSampler(InferenceSampleK)
+	for _, x := range in {
+		if err := smp.Add(x.Key, x.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := Learn(t.Context(), smp, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnt := rules.Count(int64(len(in)))
+	laneA, laneB := cnt.Lane(), cnt.Lane()
+	var tallyA, tallyB ScopeTally
+	for i, x := range in {
+		if i%2 == 0 {
+			if err := laneA.Add(x.Key, x.Size); err != nil {
+				t.Fatal(err)
+			}
+			if err := tallyA.Add(x.Key, x.Size); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := laneB.Add(x.Key, x.Size); err != nil {
+				t.Fatal(err)
+			}
+			if err := tallyB.Add(x.Key, x.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := cnt.Fold(laneA); err != nil {
+		t.Fatal(err)
+	}
+	if err := cnt.Fold(laneB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tallyA.Merge(&tallyB); err != nil {
+		t.Fatal(err)
+	}
+	par, err := cnt.Summary(t.Context(), tallyA.Figures())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if par.Abstain != s.Abstain || par.Outside.FolderMarkers != 250 || par.Total != s.Total || par.Matched != s.Matched {
+		t.Fatalf("parallel summary diverged: par=%+v single=%+v", par, s)
+	}
+
+	// Differential oracle cross-check.
+	verifyOracle(t, in)
+
+	// A bucket containing only zero-byte folder markers must still abstain.
+	onlyMarkers := make([]Example, 50)
+	for i := range onlyMarkers {
+		onlyMarkers[i] = Example{Key: fmt.Sprintf("empty-%02d/", i), Size: 0}
+	}
+	sm, err := Compute(t.Context(), scanOf(onlyMarkers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sm.Abstain || sm.Total.Count != 50 || sm.Outside.FolderMarkers != 50 {
+		t.Fatalf("markers-only bucket should abstain: abstain=%v total=%+v outside=%+v", sm.Abstain, sm.Total, sm.Outside)
+	}
+
+	// Non-zero-byte trailing-slash objects are NOT zero-byte folder markers.
+	var nonZero []Example
+	for i := range 10 {
+		nonZero = append(nonZero, Example{Key: fmt.Sprintf("data/part-%02d.parquet", i), Size: 100})
+	}
+	for i := range 20 {
+		nonZero = append(nonZero, Example{Key: fmt.Sprintf("weird-%02d/", i), Size: 50})
+	}
+	snz, err := Compute(t.Context(), scanOf(nonZero))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snz.Abstain || snz.Outside.FolderMarkers != 0 {
+		t.Fatalf("non-zero trailing-slash keys must stay in abstention denominator: abstain=%v markers=%d", snz.Abstain, snz.Outside.FolderMarkers)
+	}
+}

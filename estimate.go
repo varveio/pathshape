@@ -250,7 +250,7 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 	}
 	summary.EntriesRead = 0
 	summary.Covered, summary.Matched = Shares{}, Measure{}
-	summary.Outside = OutsideSummary{Unnamed: s.unnamed}
+	summary.Outside = OutsideSummary{Unnamed: s.unnamed, FolderMarkers: s.folderMarkers}
 	summary.Folders, summary.FoldersCapped, summary.FolderLayouts, summary.UncoveredBranches = nil, false, nil, nil
 	summary.Descriptors, summary.DescriptorFiles = Measure{}, nil
 	summary.SharedIdentities = false
@@ -477,7 +477,29 @@ func (t *tally) merge(b *tally) {
 	}
 }
 
-var types = [256]string{'e': "SHORT_CODE", 'i': "COUNTER", oneDigit: "COUNTER", 'c': "SHORT_CODE", prefixCode: "SHORT_CODE", upperCode: "SHORT_CODE", 't': "ISO_TIMESTAMP", 'l': "LOCAL_TIMESTAMP", 'n': "COUNTER", 's': "HEX_SHARD", 'h': "HEX_ID", 'g': "HEX_ID", 'u': "UUID", 'y': "YEAR", 'd': "DATE_ISO", 'D': "DATE_COMPACT", 'p': "VAR", 'w': "CATEGORICAL", 'f': "VAR", 'r': "RELATIVE_PATH", idKind: "VAR"}
+var types = [256]string{
+	kindHyphenCode:     "SHORT_CODE",
+	kindIsolatedDigit:  "COUNTER",
+	oneDigit:           "COUNTER",
+	kindShortCode:      "SHORT_CODE",
+	prefixCode:         "SHORT_CODE",
+	upperCode:          "SHORT_CODE",
+	kindISOTimestamp:   "ISO_TIMESTAMP",
+	kindLocalTimestamp: "LOCAL_TIMESTAMP",
+	kindCounter:        "COUNTER",
+	kindHexShard:       "HEX_SHARD",
+	kindHexID:          "HEX_ID",
+	kindCommitHex:      "HEX_ID",
+	kindUUID:           "UUID",
+	kindYear:           "YEAR",
+	kindDateISO:        "DATE_ISO",
+	kindDateCompact:    "DATE_COMPACT",
+	kindPartition:      "VAR",
+	kindCategory:       "CATEGORICAL",
+	kindFolderMember:   "VAR",
+	kindRelativePath:   "RELATIVE_PATH",
+	idKind:             "VAR",
+}
 
 // idValueType is the type of a value of an id capture, as the scan would
 // type it whole: a hex id where it is one (hexID), a word where it has no
@@ -518,10 +540,10 @@ func observeFields(t *tally, parts []part, idx int) {
 			switch shape[i+1] {
 			case idKind:
 				typ = idValueType(v)
-			case 'p':
+			case kindPartition:
 				typ = partitionValueType(v)
 			}
-			if idx < len(t.fields) && shape[i+1] == 'n' && (t.stats == nil || t.stats[idx].byteMin == nil) {
+			if idx < len(t.fields) && shape[i+1] == kindCounter && (t.stats == nil || t.stats[idx].byteMin == nil) {
 				f := &t.fields[idx]
 				if f.Complete && typ == f.Type && len(v) == len(f.Min) && len(v) == len(f.Max) {
 					f.Multiple = f.Multiple || v != f.Min
@@ -540,7 +562,7 @@ func observeFields(t *tally, parts []part, idx int) {
 			if t.stats != nil && typ == "COUNTER" && !f.Complete {
 				f = Evidence{Type: typ, Complete: true, Min: v, Max: v}
 			}
-			if shape[i+1] == 'p' {
+			if shape[i+1] == kindPartition {
 				n := strings.TrimSuffix(shape[:i], "=")
 				f.Name = &n
 			}

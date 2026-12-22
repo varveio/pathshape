@@ -87,10 +87,10 @@ type Sampler struct {
 	rest    []sampleItem
 	partial bool
 
-	files, eligible Measure
-	unnamed         int64
-	reasons         map[string]bool
-	largest         []largestEntry
+	files, eligible        Measure
+	unnamed, folderMarkers int64
+	reasons                map[string]bool
+	largest                []largestEntry
 }
 
 // NewSampler returns an empty Sampler whose uniform sample holds at most
@@ -183,6 +183,9 @@ func (s *Sampler) add(key string, m Measure) error {
 	switch why {
 	case "unnamed":
 		s.unnamed++
+		if isFolderMarker(key, x.Size) {
+			s.folderMarkers++
+		}
 	case "literal":
 	default:
 		s.reason(why)
@@ -337,6 +340,7 @@ func (s *Sampler) Merge(other *Sampler) error {
 	addM(&s.files, other.files)
 	addM(&s.eligible, other.eligible)
 	s.unnamed += other.unnamed
+	s.folderMarkers += other.folderMarkers
 	for why := range other.reasons {
 		s.reason(why)
 	}

@@ -64,7 +64,9 @@ type captureSpan struct {
 
 // numberKind reports whether a capture of the scan is a plain number,
 // which the id reading takes into a token.
-func numberKind(kind byte) bool { return kind == 'n' || kind == 'i' || kind == oneDigit }
+func numberKind(kind byte) bool {
+	return kind == kindCounter || kind == kindIsolatedDigit || kind == oneDigit
+}
 
 // tokenReader reads names in the id reading (read) and projects them on
 // rules (project), reusing its buffers from one name to the next. A part
@@ -163,7 +165,7 @@ func (r *tokenReader) read(s string, p part, dir bool) part {
 		kept := len(inner) > 0
 		covered := i
 		for _, sp := range inner {
-			kept = kept && sp.at == covered && sp.kind != 'e' && sp.kind != upperCode && sp.kind != prefixCode && !numberKind(sp.kind)
+			kept = kept && sp.at == covered && sp.kind != kindHyphenCode && sp.kind != upperCode && sp.kind != prefixCode && !numberKind(sp.kind)
 			covered = sp.end
 		}
 		if kept && covered == j {
@@ -822,10 +824,10 @@ func (g *idGroup) taken(scans map[branchKey]*scanKey, pathFields int) bool {
 // a family of numbered folders does not turn their numbers into hex.
 func routeKind(c byte) byte {
 	switch c {
-	case 'i', oneDigit, 'n', 'y', 'D', 'h':
-		return 'q'
+	case kindIsolatedDigit, oneDigit, kindCounter, kindYear, kindDateCompact, kindHexID:
+		return kindNumberRoute
 	case prefixCode, upperCode:
-		return 'c'
+		return kindShortCode
 	}
 	return c
 }
@@ -994,10 +996,10 @@ func scannedShortHex(s string) bool {
 // digits ("A\x00q", "ab\x00q"). Such rules carry HexMask so they stay
 // disjoint from a sibling hex-shard width rule.
 func shortHexRoute(shape string) bool {
-	if shape == mark+"q" {
+	if shape == markNumberRoute {
 		return true
 	}
-	prefix, ok := strings.CutSuffix(shape, mark+"q")
+	prefix, ok := strings.CutSuffix(shape, markNumberRoute)
 	if !ok || len(prefix) == 0 || len(prefix) > 2 {
 		return false
 	}

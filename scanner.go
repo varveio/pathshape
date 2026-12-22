@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"hash/maphash"
-	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -70,17 +69,17 @@ func (v names) list(limit int, by rankOrder) []NamedMeasure {
 // each route matched under each immediate folder that has a name to show,
 // and routes those of the folder child, the last one read.
 type laneState struct {
-	matched           map[string]*routeMeasures
-	routes            *routeMeasures
-	directory         dirCache
-	loose             tally
-	reasons           map[string]bool
-	descriptor        Measure
-	recorded, unnamed int64
-	descs             names
-	child             string
-	largest           []largestEntry
-	models            []tally
+	matched                          map[string]*routeMeasures
+	routes                           *routeMeasures
+	directory                        dirCache
+	loose                            tally
+	reasons                          map[string]bool
+	descriptor                       Measure
+	recorded, unnamed, folderMarkers int64
+	descs                            names
+	child                            string
+	largest                          []largestEntry
+	models                           []tally
 
 	// A recount with repeated-folder rows counts a second answer in the
 	// same read: baseline, the rows of file names alone (baselineModels),
@@ -201,6 +200,9 @@ func (l *laneState) record(ctx context.Context, k string, m Measure, models []*m
 func (l *laneState) count(k, why string, ok bool, x Example, m Measure, models []*model, child string, hasChild bool) {
 	if !ok && why == "unnamed" {
 		l.unnamed++
+		if isFolderMarker(k, x.Size) {
+			l.folderMarkers++
+		}
 		addM(&l.loose.m, m)
 		return
 	}
@@ -421,206 +423,4 @@ func frozen(models []*model) []*model {
 		}
 	}
 	return cloneModels(models)
-}
-
-// immediateFolders sets the folders of the scope's children that
-// have a name to show, the first folderCap names, and returns those that
-// hold a twentieth of the scope's bytes or more, wherever their names
-// sort, each with the files that each route matched under it.
-func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, reasons map[string]bool) map[string]*branchTally {
-	folders := names{}
-	branches := map[string]*branchTally{}
-	var soleObject bool
-	for _, child := range children {
-		name := strings.TrimSuffix(child.Label, "/")
-		if len(name) > TemplateKeyBytes || !utf8.ValidString(name) {
-			continue
-		}
-		soleObject = soleObject || child.SoleObject
-		m := child.Measure
-		r.FoldersCapped = folders.add(NamedMeasure{Name: name, Nearest: name, Kind: "folder", Measure: m}, folderCap) || r.FoldersCapped
-		branch := &branchTally{total: m, nonFiles: child.NonFiles.Size}
-		routes := state.matched[name]
-		if routes != nil {
-			branch.matched = *routes
-		}
-		// A folder whose routes a capped count left out is no branch to
-		// name: nothing says what its rows hold.
-		if branch.notable(r.Total.Size) && (routes != nil || !state.matchedCapped) {
-			branches[name] = branch
-		}
-	}
-	r.Folders = folders.list(folderCap, rankByCountThenBytes)
-	r.FoldersCapped = r.FoldersCapped || state.matchedCapped
-
-	// Direct counts the object of a folder that holds only the object at
-	// its own key. Where folders are capped, a remainder that subtracts
-	// direct and the folders shown would count it twice.
-	if r.FoldersCapped && soleObject {
-		reasons[folderOverlap] = true
-	}
-	return branches
-}
-
-func publishRows(r *Summary, state *laneState, branches map[string]*branchTally, models []*model, reasons map[string]bool) error {
-	order := rankRows(models, r.Total)
-	var indexes, dropped []int
-	seen := map[string]bool{}
-	for _, i := range order {
-		title := models[i].row.Template
-		if seen[title] {
-			reasons["ambiguous_title"] = true
-			dropped = append(dropped, i)
-		} else {
-			seen[title] = true
-			indexes = append(indexes, i)
-		}
-	}
-	if len(dropped) > 0 {
-		// Rank the rows left again: one left out before the last slots
-		// by files moves their boundary with the slots by share. The
-		// rows are published in that order, those left out last.
-		kept := make([]*model, len(indexes))
-		for j, i := range indexes {
-			kept[j] = models[i]
-		}
-		previous := indexes
-		indexes = make([]int, len(previous))
-		for j, k := range rankRows(kept, r.Total) {
-			indexes[j] = previous[k]
-		}
-		order = slices.Concat(indexes, dropped)
-	}
-	candidates := make([]Row, len(indexes))
-	for j, i := range indexes {
-		candidates[j] = models[i].row
-	}
-	groups := rowGroups(candidates)
-	if len(groups) > TemplateMaxRows {
-		reasons["model_limit"] = true
-	}
-	groupOf := make([]int, len(models))
-	for i := range groupOf {
-		groupOf[i] = -1
-	}
-	selected := selectGroups(groups, candidates, indexes, branches, r.Total)
-	for g, group := range selected {
-		for _, j := range group {
-			groupOf[indexes[j]] = g
-		}
-	}
-
-	candidate := make([]bool, len(models))
-	for _, i := range indexes {
-		candidate[i] = true
-	}
-
-	var covered Measure
-	var shown []int
-	groupNum := make([]int, len(selected))
-	nextGroup := 0
-	for _, i := range order {
-		m := models[i]
-		if m.row.Measure.bad {
-			return errors.New("row measure overflow")
-		}
-		if groupOf[i] < 0 {
-			r.hidden = append(r.hidden, m.row.Rule)
-			addM(&state.loose.m, m.group.m)
-			state.loose.bag.merge(m.group.bag)
-			if candidate[i] {
-				r.Omitted = append(r.Omitted, m.row)
-			}
-			continue
-		}
-		g := groupOf[i]
-		if groupNum[g] == 0 {
-			nextGroup++
-			groupNum[g] = nextGroup
-		}
-		row := m.row
-		row.Group = groupNum[g]
-		shown = append(shown, i)
-		r.Top = append(r.Top, row)
-		addM(&covered, row.Measure)
-	}
-	if state.loose.m.bad {
-		return errors.New("outside measure overflow")
-	}
-	finishSummary(r, state, covered, reasons)
-	displayed := shown
-	if r.Abstain {
-		displayed = nil
-		if i := r.StandaloneFamily(); i >= 0 {
-			displayed = shown[i : i+1]
-		}
-	}
-	r.UncoveredBranches = branchHints(r.Total, branches, displayed, r.OnDisk)
-	if r.Abstain {
-		r.FolderLayouts = map[string]bool{}
-		for _, f := range r.Folders {
-			var saved int64
-			if routes := state.matched[f.Name]; routes != nil {
-				for _, i := range shown {
-					row := models[i].row
-					switch {
-					case row.instance == 0:
-						saved += max(0, routes.of(i).Count-1)
-					case row.Rule.Folder.Parent != "":
-						// A repeated folder below the scope is in one folder of it.
-						saved += max(0, routes.of(i).Count-row.instance)
-					}
-				}
-			}
-			r.FolderLayouts[f.Name] = saved > 0 && saved >= f.Measure.Count/2+f.Measure.Count%2
-		}
-	}
-	return nil
-}
-
-// abstains reports whether rows that cover covered and repeat repeated
-// (repeats) leave the scope unsummed: they repeat fewer than half of its
-// files, or cover less than a quarter of its known bytes. Where its files
-// hold no bytes (filesHoldBytes), the files alone decide.
-func abstains(total, others, covered Measure, repeated int64) bool {
-	return total.Count == 0 || repeated < total.Count/2+total.Count%2 ||
-		filesHoldBytes(total, others) && !total.Sizeless() && !covered.Sizeless() && covered.Size < total.Size/4+min(total.Size%4, 1)
-}
-
-func finishSummary(r *Summary, state *laneState, covered Measure, reasons map[string]bool) {
-	r.Matched = covered
-	r.Outside = OutsideSummary{state.loose.m, state.unnamed, state.loose.bag.list()}
-
-	// Each name has one owner. Filesystem identities can have names in
-	// several rows or in both a row and the remainder.
-	unassigned := r.Total.Count - r.Outside.Measure.Count
-	for _, row := range r.Top {
-		if row.Measure.Count > unassigned {
-			r.SharedIdentities = true
-			break
-		}
-		unassigned -= row.Measure.Count
-	}
-
-	r.Descriptors = state.descriptor
-	r.DescriptorFiles = state.descs.list(8, rankByName)
-	r.Largest = largestExamples(state.largest)
-	if r.Total.Count > 0 {
-		r.Covered.Count = float64(covered.Count) / float64(r.Total.Count)
-	}
-	if r.Total.Size > 0 {
-		r.Covered.Size = float64(covered.Size) / float64(r.Total.Size)
-	}
-	r.Covered.unknown = r.Total.Partial()
-	var repeated int64
-	for _, row := range r.Top {
-		repeated += repeats(row)
-	}
-	r.Abstain = abstains(r.Total, r.Others, covered, repeated)
-	r.Inference.Reasons = []string{}
-	for why := range reasons {
-		r.Inference.Reasons = append(r.Inference.Reasons, why)
-	}
-	slices.Sort(r.Inference.Reasons)
-	r.Inference.Capped = len(reasons) > 0
 }

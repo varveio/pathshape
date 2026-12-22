@@ -61,7 +61,7 @@ func (parents siblingCodes) corroborated(kind byte) bool {
 					if n < pairEvidenceMin {
 						return false
 					}
-				case 'i':
+				case kindIsolatedDigit:
 					if n < 2 && len(values) < 3 {
 						return false
 					}
@@ -501,7 +501,7 @@ func (w *sampleWalk) siblings(set []cursor) *siblings {
 							if i+1 < len(p.values) {
 								sb.prefixes.see(position{route, i, 'd'}, p.values[i], p.values[i+1])
 							}
-						case 'n':
+						case kindCounter:
 							if len(p.values[i]) > 1 {
 								sb.wide[place{route, i}] = true
 							}
@@ -553,7 +553,7 @@ func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, 
 	for i, cp := range captures(p.shape) {
 		v := p.values[i]
 		switch cp.kind {
-		case 'n', 'y', 'D', 'h':
+		case kindCounter, kindYear, kindDateCompact, kindHexID:
 			// The ordinary numeric route already admits this position.
 			sb.leafWide[place{shape, i}] = true
 		case prefixCode:
@@ -562,7 +562,7 @@ func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, 
 			}
 		case oneDigit:
 			sb.oneDigits.see(position{shape, i, 'i'}, v)
-		case 'i':
+		case kindIsolatedDigit:
 			sb.oneDigits.see(position{shape, i, 'i'}, v)
 			// Only open a one-digit counter at the end of the basename.
 			if cp.rest == suffix(s) {
@@ -571,7 +571,7 @@ func (w *sampleWalk) observeFile(sb *siblings, enums map[position]siblingCodes, 
 		case upperCode:
 			sb.codes.see(place{shape, i}, v)
 			recordEnum(i, cp.kind, v)
-		case 'e':
+		case kindHyphenCode:
 			sb.codes.seeHyphen(place{shape, i}, v)
 			recordEnum(i, cp.kind, v)
 		}
@@ -648,7 +648,7 @@ func (sb *siblings) finish(enums map[position]siblingCodes) {
 func (sb *siblings) dirRule(s, route string, fanout int) rule {
 	r := rule{Shape: route}
 	if shortHex(s) && sb.mask&(1<<len(s)) != 0 {
-		return rule{Shape: mark + "s", Width: len(s)}
+		return rule{Shape: markHexShard, Width: len(s)}
 	}
 	if shortHexRoute(r.Shape) {
 		r.HexMask = sb.mask
@@ -658,7 +658,7 @@ func (sb *siblings) dirRule(s, route string, fanout int) rule {
 	}
 	class := classify(s)
 	if sb.counts[class] > templateFanoutK || sb.counts[class] > fanout && sb.counts[class] == sb.repeated[class] {
-		return rule{Shape: mark + "w", Category: class, HexMask: sb.mask}
+		return rule{Shape: markCategory, Category: class, HexMask: sb.mask}
 	}
 	return r
 }
@@ -779,10 +779,10 @@ func (sb *siblings) leafKey(l *leafEntry) {
 	hasAnchor := false
 	for i, c := range captures(p.shape) {
 		switch c.kind {
-		case upperCode, 'e', prefixCode:
+		case upperCode, kindHyphenCode, prefixCode:
 			continue
-		case 'i', oneDigit:
-			if (c.kind == 'i' && sb.openEnum[position{route, i, 'i'}]) || sb.leafWide[place{route, i}] || sb.oneDigits.varied(position{route, i, 'i'}) {
+		case kindIsolatedDigit, oneDigit:
+			if (c.kind == kindIsolatedDigit && sb.openEnum[position{route, i, kindIsolatedDigit}]) || sb.leafWide[place{route, i}] || sb.oneDigits.varied(position{route, i, 'i'}) {
 				hasAnchor = true
 			}
 		default:
@@ -808,10 +808,10 @@ func (sb *siblings) leafKey(l *leafEntry) {
 		case oneDigit:
 			pin = !sb.leafWide[place{route, i}] && !sb.oneDigits.varied(position{route, i, 'i'})
 			spell = pin
-		case 'e':
-			pin = !sb.openEnum[position{route, i, 'e'}] && !(hasAnchor && sb.codes.varied(place{route, i}))
-		case 'i':
-			pin = !sb.openEnum[position{route, i, 'i'}] && !sb.leafWide[place{route, i}] && !sb.oneDigits.varied(position{route, i, 'i'})
+		case kindHyphenCode:
+			pin = !sb.openEnum[position{route, i, kindHyphenCode}] && !(hasAnchor && sb.codes.varied(place{route, i}))
+		case kindIsolatedDigit:
+			pin = !sb.openEnum[position{route, i, kindIsolatedDigit}] && !sb.leafWide[place{route, i}] && !sb.oneDigits.varied(position{route, i, 'i'})
 		}
 		if spell {
 			shape.WriteString(v)
@@ -838,7 +838,7 @@ func (w *sampleWalk) emitLeaves(rules []rule, rows []cursor, mask uint16, pathFi
 	nfields := pathFields + strings.Count(rules[len(rules)-1].Shape, mark)
 	partition := false
 	for _, r := range rules {
-		partition = partition || strings.Contains(r.Shape, mark+"p")
+		partition = partition || strings.Contains(r.Shape, markPartition)
 	}
 	if nfields > templateMaxFields {
 		w.reasons["field_limit"] = true
@@ -1054,7 +1054,7 @@ func (r *leafRun) scan(name string) part {
 		return p
 	}
 	i := strings.LastIndexByte(p.shape, 0)
-	if p.shape[i+1] != 'n' {
+	if p.shape[i+1] != kindCounter {
 		return p
 	}
 	last := len(p.values) - 1

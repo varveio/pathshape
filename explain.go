@@ -70,19 +70,27 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		b.WriteString("empty scope (0 files)\n")
 	case s.Abstain:
 		filePct := share(s.Matched.Count, s.Total.Count)
+		markerNote := ""
+		if s.Outside.FolderMarkers > 0 {
+			markerNote = fmt.Sprintf(", excluding %s zero-byte folder markers", count(s.Outside.FolderMarkers))
+		}
 		if !s.Total.Sizeless() && s.Total.Size > 0 {
 			bytePct := byteShare(s.Matched, s.Total)
-			fmt.Fprintf(&b, "abstained (matched %s of files [need >=50%%] and %s of bytes [need >=25%%]; showing folders by default)\n", filePct, bytePct)
+			fmt.Fprintf(&b, "abstained (matched %s of files [need >=50%%%s] and %s of bytes [need >=25%%]; showing folders by default)\n", filePct, markerNote, bytePct)
 		} else {
-			fmt.Fprintf(&b, "abstained (matched %s of files [need >=50%%]; showing folders by default)\n", filePct)
+			fmt.Fprintf(&b, "abstained (matched %s of files [need >=50%%%s]; showing folders by default)\n", filePct, markerNote)
 		}
 	default:
 		filePct := share(s.Matched.Count, s.Total.Count)
+		markerNote := ""
+		if s.Outside.FolderMarkers > 0 {
+			markerNote = fmt.Sprintf(" (excluding %s zero-byte folder markers from abstention)", count(s.Outside.FolderMarkers))
+		}
 		if !s.Total.Sizeless() && s.Total.Size > 0 {
-			fmt.Fprintf(&b, "summarized (%d groups cover %s of files and %s of bytes)\n",
-				len(tableGroups(s.Top)), filePct, byteShare(s.Matched, s.Total))
+			fmt.Fprintf(&b, "summarized (%d groups cover %s of files and %s of bytes)%s\n",
+				len(tableGroups(s.Top)), filePct, byteShare(s.Matched, s.Total), markerNote)
 		} else {
-			fmt.Fprintf(&b, "summarized (%d groups cover %s of files)\n", len(tableGroups(s.Top)), filePct)
+			fmt.Fprintf(&b, "summarized (%d groups cover %s of files)%s\n", len(tableGroups(s.Top)), filePct, markerNote)
 		}
 	}
 

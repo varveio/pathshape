@@ -1130,7 +1130,7 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 	var loose []Example
 
 	var total, covered, descriptors Measure
-	var unnamed int64
+	var unnamed, folderMarkers int64
 	desc := map[string][]Example{}
 	folders := map[string][]Example{}
 	type refLargest struct {
@@ -1157,6 +1157,9 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 		}
 		if why == "unnamed" {
 			unnamed++
+			if isFolderMarker(x.Key, x.Size) {
+				folderMarkers++
+			}
 			continue
 		}
 		if len(x.Key) > TemplateKeyBytes {
@@ -1205,7 +1208,7 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 			sample = append(sample, x)
 		}
 	}
-	if !slices.Equal(sample, r.Outside.Sample) || !slices.Equal(largest, r.Largest) || r.Outside.Unnamed != unnamed || total != r.Total || descriptors != r.Descriptors {
+	if !slices.Equal(sample, r.Outside.Sample) || !slices.Equal(largest, r.Largest) || r.Outside.Unnamed != unnamed || r.Outside.FolderMarkers != folderMarkers || total != r.Total || descriptors != r.Descriptors {
 		t.Fatal("oracle loose samples, descriptors, largest files or totals disagree", r)
 	}
 	group := func(m map[string][]Example, kind string) []NamedMeasure {
@@ -1243,7 +1246,8 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 	if !reflect.DeepEqual(group(desc, "descriptor"), r.DescriptorFiles) || !reflect.DeepEqual(group(folders, "folder"), r.Folders) {
 		t.Fatal("oracle descriptor or immediate folder rows disagree")
 	}
-	if total.Count > 0 && float64(covered.Count)/float64(total.Count) != r.Covered.Count || total.Size > 0 && float64(covered.Size)/float64(total.Size) != r.Covered.Size || r.Abstain != (total.Count == 0 || 2*(covered.Count-int64(len(r.Top))) < total.Count || float64(covered.Size) < float64(total.Size)*0.25) {
+	effective := total.Count - folderMarkers
+	if total.Count > 0 && float64(covered.Count)/float64(total.Count) != r.Covered.Count || total.Size > 0 && float64(covered.Size)/float64(total.Size) != r.Covered.Size || r.Abstain != (effective <= 0 || 2*(covered.Count-int64(len(r.Top))) < effective || float64(covered.Size) < float64(total.Size)*0.25) {
 		t.Fatal("oracle coverage disagrees")
 	}
 }

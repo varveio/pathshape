@@ -236,9 +236,10 @@ type Example struct {
 
 // OutsideSummary accounts for entries outside the selected rows, including ineligible names.
 type OutsideSummary struct {
-	Measure Measure   `json:"measure"`
-	Unnamed int64     `json:"unnamed_count"`
-	Sample  []Example `json:"sample"`
+	Measure       Measure   `json:"measure"`
+	Unnamed       int64     `json:"unnamed_count"`
+	FolderMarkers int64     `json:"folder_marker_count,omitempty"`
+	Sample        []Example `json:"sample"`
 }
 
 // Inference records discovery sample size and the limits reached during a

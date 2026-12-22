@@ -22,6 +22,16 @@ if err != nil {
 
 For POSIX filesystems that report allocated disk blocks, device/inode hard-link identities, and directory entries, use `ComputeFilesystem` with a `FilesystemScan`.
 
+### `FilesystemScan` and hard-link accounting
+
+`ComputeFilesystem(ctx, scan)` summarizes a POSIX filesystem using allocated disk space (`allocated`) alongside logical file lengths (`length`). The `FilesystemScan` callback is invoked twice (with `recount == false` for sampling and `recount == true` for recounting) and returns `ScopeFigures` for the scope:
+
+- **Additive vs. deduplicated totals:** Standard `Compute` / `Scan` listings are strictly additive (`sum(top[].Measure.Count) + Outside.Measure.Count == Total.Count`). A custom `FilesystemScan` adapter may deduplicate hard-linked regular files by `(device, inode)` in its returned `ScopeFigures` (`Total`, `Direct`, `Children`) while emitting each directory link path to `emit(key, allocated, length)` for pattern matching.
+- **When an inode spans rows (`Summary.SharedIdentities`):** If hard links to the same inode fall into different pattern rows (or into both a row and `Outside`), the sum of row counts plus `Outside.Measure.Count` can exceed the deduplicated `Total.Count`. `pathshape` detects this during publication and sets `Summary.SharedIdentities = true` (`"shared_file_identities": true` in JSON).
+- **Non-file blocks (`ScopeFigures.Others`):** Directory and symlink block allocations belong in `ScopeFigures.Others` (and `ScopeFolder.NonFiles`), so byte-coverage abstention checks compare matched file bytes against file bytes rather than directory metadata overhead.
+
+For reading the marshaled `Summary` JSON produced by `Compute`, `ComputeFilesystem`, `Recount`, or `Summarize`, see the [Summary JSON consumer guide](json.md).
+
 ## Streaming and parallel pipeline
 
 For listings too large to keep in memory—or stored across parallel shards such as Parquet files or S3 key ranges—use the three-stage API directly:

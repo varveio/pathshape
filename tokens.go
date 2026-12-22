@@ -44,6 +44,22 @@ const (
 	kindNumberRoute byte = 'q' // normalized route placeholder for numeric kinds
 )
 
+// Compile-time mark+kind strings for shape construction and matching.
+const (
+	markCounter      = mark + string(kindCounter)
+	markYear         = mark + string(kindYear)
+	markDateISO      = mark + string(kindDateISO)
+	markDateCompact  = mark + string(kindDateCompact)
+	markHexShard     = mark + string(kindHexShard)
+	markHexID        = mark + string(kindHexID)
+	markUUID         = mark + string(kindUUID)
+	markPartition    = mark + string(kindPartition)
+	markCategory     = mark + string(kindCategory)
+	markFolderMember = mark + string(kindFolderMember)
+	markRelativePath = mark + string(kindRelativePath)
+	markNumberRoute  = mark + string(kindNumberRoute)
+)
+
 // capture is one capture of a shape: the literal text before it, its
 // kind, and the shape after it.
 type capture struct {
@@ -313,13 +329,13 @@ func bracketCounter(s string, i, end int) (numStart, numEnd, next int, kind byte
 	tok := s[i+1 : j]
 	switch {
 	case validDate(tok):
-		return i + 1, j, after, 'D'
+		return i + 1, j, after, kindDateCompact
 	case validYear(tok):
-		return i + 1, j, after, 'y'
+		return i + 1, j, after, kindYear
 	case len(tok) >= 2:
-		return i + 1, j, after, 'n'
+		return i + 1, j, after, kindCounter
 	default:
-		return i + 1, j, after, 'i'
+		return i + 1, j, after, kindIsolatedDigit
 	}
 }
 
@@ -363,7 +379,7 @@ func partition(s string) (part, bool) {
 	if v == "" {
 		return part{shape: s}, true
 	}
-	return part{k + "=" + mark + "p", []string{v}}, true
+	return part{k + "=" + markPartition, []string{v}}, true
 }
 
 // Calendar prefixes, crawl coordinates and content-addressed directories.
@@ -371,24 +387,24 @@ func wholeDirectory(s string) (part, bool) {
 	if p, ok := partition(s); ok {
 		return p, true
 	}
-	kind := ""
+	var shape string
 	switch {
 	case len(s) == 36 && uuid(s):
-		kind = "u"
+		shape = markUUID
 	case len(s) == 10 && validDate(s):
-		kind = "d"
+		shape = markDateISO
 	case validDate(s):
-		kind = "D"
+		shape = markDateCompact
 	case validYear(s):
-		kind = "y"
+		shape = markYear
 	case digits(s):
-		kind = "n"
+		shape = markCounter
 	case hexIDWithDigit(s) && prefixedCounter(s) == 0:
-		kind = "h"
+		shape = markHexID
 	default:
 		return part{}, false
 	}
-	return part{mark + kind, []string{s}}, true
+	return part{shape, []string{s}}, true
 }
 
 func (buf *tokenBuffer) scan(s string, dir bool) part {
@@ -451,7 +467,7 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits, dirOneDigit bool) (p 
 			continue
 		}
 		if uuidToken(s, i, end) {
-			emit(i, i+36, 'u')
+			emit(i, i+36, kindUUID)
 			i += 36
 			continue
 		}
@@ -497,18 +513,18 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits, dirOneDigit bool) (p 
 		hasCommit = hasCommit || commit
 		switch {
 		case !dir && asciiOnly && hexIDWithDigit(tok) && prefixedCounter(tok) == 0:
-			emit(i, j, 'h')
+			emit(i, j, kindHexID)
 		case commit && commits:
-			emit(i, j, 'g')
+			emit(i, j, kindCommitHex)
 		case !dir && asciiOnly && i > 0 && s[i-1] == '-' && (j == end || s[j] == '-') && len(tok) <= 3 && asciiLetters(tok):
-			emit(i, j, 'e')
+			emit(i, j, kindHyphenCode)
 		case !dir && asciiOnly && (i > 0 || j < end) && len(tok) == 3 && uppercase(tok):
 			emit(i, j, upperCode)
 		default:
 			if asciiOnly {
 				if prefix := prefixedCounter(tok); prefix > 0 {
 					emit(i, i+prefix, prefixCode)
-					emit(i+prefix, j, 'n')
+					emit(i+prefix, j, kindCounter)
 					break
 				}
 			}
@@ -531,7 +547,7 @@ func (buf *tokenBuffer) scanTokens(s string, dir, commits, dirOneDigit bool) (p 
 func calendarToken(s string, i, end int) (int, byte) {
 	if i+15 <= end && s[i+8] == '-' && digits(s[i:i+8]) && digits(s[i+9:i+15]) && (i+15 == end || delimiter(s[i+15])) {
 		if _, ok := parsedTimestamp(s[i : i+15]); ok {
-			return i + 15, 'l'
+			return i + 15, kindLocalTimestamp
 		}
 	}
 	if i+14 <= end && s[i+8] == 'T' && digits(s[i:i+8]) {
@@ -539,7 +555,7 @@ func calendarToken(s string, i, end int) (int, byte) {
 			j := i + width
 			if j <= end && s[j-1] == 'Z' && (j == end || delimiter(s[j])) {
 				if _, ok := parsedTimestamp(s[i:j]); ok {
-					return j, 't'
+					return j, kindISOTimestamp
 				}
 			}
 		}
@@ -564,10 +580,10 @@ func calendarToken(s string, i, end int) (int, byte) {
 			}
 		}
 		if j == end || delimiter(s[j]) {
-			kind := byte('d')
+			kind := kindDateISO
 			if j-i >= 20 {
 				if _, err := time.Parse(time.RFC3339, s[i:j]); err == nil {
-					kind = 't'
+					kind = kindISOTimestamp
 				}
 			}
 			return j, kind
@@ -587,13 +603,13 @@ func decimalToken(s string, i, end int, dir bool) (int, byte) {
 			tok := s[i:j]
 			switch {
 			case !dir && validDate(tok):
-				return j, 'D'
+				return j, kindDateCompact
 			case !dir && validYear(tok):
-				return j, 'y'
+				return j, kindYear
 			case len(tok) >= 2 || shortDecimal(s, i, j, dir):
-				return j, 'n'
+				return j, kindCounter
 			case i > 0 && (!dir && delimiter(s[i-1]) || trailingDirectoryCounter(s, i, j, dir)):
-				return j, 'i'
+				return j, kindIsolatedDigit
 			case !dir:
 				// A one-digit name, or one that begins a file name: a
 				// counter that discovery pins until siblings vary it.
@@ -733,13 +749,13 @@ func embeddedCounters(s string, i, j int, dir, asciiOnly, dirOneDigit bool, emit
 			k++
 		}
 		if k-h >= 2 {
-			emit(h, k, 'n')
+			emit(h, k, kindCounter)
 			h = k
 			continue
 		}
 		// Pool a trailing one-digit token after a short lowercase stem in filenames.
 		if !dir && k == j && h > i && shortLowerStem(s[i:h], asciiOnly) {
-			emit(h, k, 'n')
+			emit(h, k, kindCounter)
 			h = k
 			continue
 		}

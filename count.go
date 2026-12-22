@@ -92,6 +92,49 @@ func (r *Rules) Count(files int64) *Count {
 	return &Count{rules: r, models: models, baseline: baseline, files: files}
 }
 
+// Recount counts a listing against the rules in one pass and returns its
+// summary. The scan must yield keys in the rules' scope and may be called
+// once or twice: when the rules have repeated folders, a second pass counts
+// the rows of file names alone if a folder rule and a row of file names both
+// match a file. The listing is assumed to have at most files files under the
+// scope, as for Count; pass UnknownCount where no bound is known (which
+// removes the upfront file bound while keeping rangeChunks as the bitmap
+// memory ceiling and may report exact Missing counts on sparse gaps that a
+// bounded count leaves nil). Passing files < UnknownCount or exceeding a
+// nonnegative bound fails. Rules learned here or loaded count alike.
+func (r *Rules) Recount(ctx context.Context, scan Scan, files int64) (Summary, error) {
+	if scan == nil {
+		return Summary{}, errors.New("missing inventory scan")
+	}
+	if files < UnknownCount {
+		return Summary{}, fmt.Errorf("invalid file bound %d", files)
+	}
+	var seen int64
+	return r.recount(ctx, func(recount bool, emit func(string, int64, int64) error) (ScopeFigures, error) {
+		var tally ScopeTally
+		err := scan(func(key string, size int64) error {
+			key, ok := strings.CutPrefix(key, r.prefix)
+			if !ok {
+				return fmt.Errorf("key %q is outside the scope %q", key, r.prefix)
+			}
+			seen++
+			if files >= 0 && seen > files {
+				return fmt.Errorf("a recount of at most %d files read %d", files, seen)
+			}
+			if recount {
+				if err := tally.Add(key, size); err != nil {
+					return err
+				}
+			}
+			return emit(key, size, 0)
+		})
+		if err != nil || !recount {
+			return ScopeFigures{}, err
+		}
+		return tally.Figures(), nil
+	}, false, nil, scopeBound(files))
+}
+
 // Lane returns a lane of its own for one goroutine.
 func (c *Count) Lane() *CountLane {
 	l := c.newLane()
@@ -230,6 +273,7 @@ func (l *laneState) merge(o *laneState) {
 	addM(&l.descriptor, o.descriptor)
 	l.recorded += o.recorded
 	l.unnamed += o.unnamed
+	l.folderMarkers += o.folderMarkers
 	for _, x := range o.descs {
 		l.descs.add(*x, descriptorCap)
 	}
@@ -1025,7 +1069,7 @@ func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames ui
 			i := strings.IndexByte(shape, 0)
 			if fixed[idx] == "" {
 				kind := shape[i+1]
-				numeric := kind == 'i' || kind == oneDigit || kind == 'n' || kind == 'y' || kind == 'D' || (kind == 'p' && len(v) <= TemplateValueBytes && digits(v))
+				numeric := kind == kindIsolatedDigit || kind == oneDigit || kind == kindCounter || kind == kindYear || kind == kindDateCompact || (kind == kindPartition && len(v) <= TemplateValueBytes && digits(v))
 				t.stats[idx].add(v, numeric, scopeNames, count)
 			}
 			idx++

@@ -62,7 +62,7 @@ func (p *Predicate) wellFormed() bool {
 		for i, r := range path {
 			c, ok := shapeCaptures(r.Shape)
 			want, _ := shapeCaptures(p.Segments[i].Shape)
-			if !ok || c != want || r.Width < 0 || r.Width != 0 && r.Shape != mark+"s" || r.Category != "" && r.Shape != mark+"w" || !r.idWidthsWellFormed() {
+			if !ok || c != want || r.Width < 0 || r.Width != 0 && r.Shape != markHexShard || r.Category != "" && r.Shape != markCategory || !r.idWidthsWellFormed() {
 				return false
 			}
 			n += c
@@ -96,7 +96,7 @@ func partitions(path []SegmentRule) []bool {
 	var named []bool
 	for _, r := range path {
 		for _, c := range captures(r.Shape) {
-			named = append(named, c.kind == 'p')
+			named = append(named, c.kind == kindPartition)
 		}
 	}
 	return named
@@ -153,7 +153,7 @@ func shapeCaptures(shape string) (int, bool) {
 // segmentKind reports whether a segment rule's capture may have kind k:
 // a kind of the scan or the id reading that routeKind keeps.
 func segmentKind(k byte) bool {
-	return k == 'q' || types[k] != "" && routeKind(k) == k && k != 'r' && k != 'f'
+	return k == kindNumberRoute || types[k] != "" && routeKind(k) == k && k != kindRelativePath && k != kindFolderMember
 }
 
 func (m *model) predicate() *Predicate {
@@ -384,7 +384,7 @@ func (r *tokenReader) fitFolder(seg *segment, rl rule) (part, bool) {
 // beside literal text (such as "day\x00q" or "chr\x00q"). A bare numeric
 // folder rule ("\x00q") already matches every pure-digit folder via wholeDirectory.
 func hasNumberRoute(shape string) bool {
-	return shape != mark+"q" && strings.Contains(shape, mark+"q")
+	return shape != markNumberRoute && strings.Contains(shape, markNumberRoute)
 }
 
 // fitDirOneDigit scans seg with trailing single-digit directory counters

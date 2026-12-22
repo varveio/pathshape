@@ -172,9 +172,9 @@ func (f *FolderRule) wellFormed(captures int) bool {
 // a field named by the key, or the whole name.
 func (f *FolderRule) member(name string) part {
 	if f.Key != "" {
-		return part{shape: f.Key + "=" + mark + "p", values: []string{name[len(f.Key)+1:]}}
+		return part{shape: f.Key + "=" + markPartition, values: []string{name[len(f.Key)+1:]}}
 	}
-	return part{shape: mark + "f", values: []string{name}}
+	return part{shape: markFolderMember, values: []string{name}}
 }
 
 // parts are the captures of a file the rule accepts, in template order.
@@ -185,7 +185,7 @@ func (f *FolderRule) parts(member, tail string) []part {
 			ps = append(ps, f.member(member))
 		}
 	}
-	return append(ps, part{shape: mark + "r", values: []string{tail}})
+	return append(ps, part{shape: markRelativePath, values: []string{tail}})
 }
 
 // path is the rule as template segments.
@@ -196,9 +196,9 @@ func (f *FolderRule) path() []rule {
 			path = append(path, rule{Shape: c})
 		}
 	}
-	own := mark + "f"
+	own := markFolderMember
 	if f.Key != "" {
-		own = f.Key + "=" + mark + "p"
+		own = f.Key + "=" + markPartition
 	}
 	path = append(path, rule{Shape: own})
 	for _, c := range f.Inner {
@@ -207,7 +207,7 @@ func (f *FolderRule) path() []rule {
 		}
 		path = append(path, rule{Shape: c})
 	}
-	return append(path, rule{Shape: mark + "r"})
+	return append(path, rule{Shape: markRelativePath})
 }
 
 // sharedKey is the key that every name spells as key=value, each value
