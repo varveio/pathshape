@@ -30,7 +30,7 @@ Static binaries for Linux, macOS, and Windows (`amd64` and `arm64`) are publishe
 
 - macOS executables are signed and Apple-notarized.
 - Windows executables carry an Authenticode signature.
-- Linux executables are not code-signed; verify them with the attestation below.
+- Linux executables are not code-signed; verify the release archive with its GitHub Artifact Attestation (see [RELEASING.md](../RELEASING.md#verify-public-downloads)).
 - Release archives and `SHA256SUMS` include GitHub Artifact Attestations.
 
 ## From source (Go 1.26.3+)
