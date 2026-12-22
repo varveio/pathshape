@@ -2,15 +2,15 @@
 hive_parquet	1.000	1.000
 iceberg_tables	1.000	1.000
 delta_tables	1.000	1.000
-warehouse_mixed_table_names	0.500	0.494
+warehouse_mixed_table_names	1.000	1.000
 cloudtrail	0.400	0.400
 firehose	1.000	1.000
 airflow_logs	1.000	1.000
 host_logs	0.414	0.415
 kubernetes_pod_logs	0.400	0.400
 checkpoints_plain_run_names	1.000	1.000
-checkpoints_mixed_run_names	0.243	0.245
-checkpoints_many_runs	0.388	0.387
+checkpoints_mixed_run_names	1.000	1.000
+checkpoints_many_runs	1.000	1.000
 image_dataset	1.000	1.000
 dicom_studies	1.000	1.000
 sample_reports	1.000	0.052
@@ -19,7 +19,7 @@ zarr_array	1.000	1.000
 postgres_backup	1.000	1.000
 nightly_dumps	0.400	0.400
 restic_repository	0.981	0.981
-cassandra_sstables	0.386	0.392
+cassandra_sstables	1.000	1.000
 prometheus_blocks	1.000	1.000
 maven_repository	0.006	0.006
 npm_cache	1.000	1.000

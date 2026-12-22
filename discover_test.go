@@ -1809,3 +1809,164 @@ func TestCountersAfterEverySeparator(t *testing.T) {
 		t.Fatalf("two digits opened a counter: %v", rowTitles(s))
 	}
 }
+
+// Folders that hold one structure are one row, however their names are
+// spelled. Training runs, tables and hosts are named by people, who mix
+// hyphens, digits and words among names that mean the same kind of thing.
+func TestFoldersAlikeInsideUnderUnlikeNames(t *testing.T) {
+	runs := []string{"llama-7b-lr3e-4", "llama-7b-lr1e-4", "qwen-ft-v2", "baseline", "ablation_nodrop"}
+	run := func(name string) []Example {
+		var in []Example
+		for step := range 12 {
+			dir := fmt.Sprintf("runs/%s/checkpoint-%d/", name, 500*(step+1))
+			for shard := range 4 {
+				in = append(in, Example{Key: fmt.Sprintf("%smodel-%05d.safetensors", dir, shard+1), Size: 1000})
+			}
+			in = append(in, Example{Key: dir + "optimizer.pt", Size: 900}, Example{Key: dir + "config.json", Size: 1})
+		}
+		return in
+	}
+
+	t.Run("runs", func(t *testing.T) {
+		var in []Example
+		for _, name := range runs {
+			in = append(in, run(name)...)
+		}
+		s := checkedSummary(t, in)
+		var counts []int64
+		for _, row := range s.Top {
+			if row.Rule.Segments[1].Category != anyCategory {
+				t.Fatalf("rows %v", rowTitles(s))
+			}
+			counts = append(counts, row.Measure.Count)
+		}
+		if !slices.Equal(counts, []int64{240, 60, 60}) {
+			t.Fatalf("rows %v", rowTitles(s))
+		}
+
+		// The rules survive storage and take a run they never saw, but no
+		// date, number or id beside the runs.
+		rules := roundTrip(t, learnAll(t, in))
+		grown := slices.Concat(in, run("mistral.v0+rope"), run("2026-01-01"), run("20"), run("9b7e021f55"))
+		slices.SortFunc(grown, func(a, b Example) int { return strings.Compare(a.Key, b.Key) })
+		again, err := rules.Recount(t.Context(), fromRows(grown), UnknownCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.Matched.Count != 6*72 || again.Outside.Measure.Count != 3*72 {
+			t.Fatalf("matched %d, outside %d", again.Matched.Count, again.Outside.Measure.Count)
+		}
+	})
+
+	t.Run("one_varied_file_name_each", func(t *testing.T) {
+		var in []Example
+		for _, table := range []string{"orders", "raw_events_v2", "crm-contacts", "dim.customer", "2025_backfill", "stgPayments"} {
+			for day := range 9 {
+				for p := range 3 {
+					in = append(in, Example{Key: fmt.Sprintf("lake/%s/day=2026-01-%02d/part-%d.parquet", table, day+1, p), Size: 10})
+				}
+			}
+		}
+		if s := checkedSummary(t, in); len(s.Top) != 1 || s.Top[0].Measure.Count != 6*27 {
+			t.Fatalf("rows %v", rowTitles(s))
+		}
+	})
+
+	// Names that a spelling already groups keep what it says of them.
+	t.Run("spelled_in_families", func(t *testing.T) {
+		var folders []string
+		for _, kind := range []string{"alpha", "beta-x", "gamma.y"} {
+			for n := range 4 {
+				folders = append(folders, fmt.Sprintf("d/%s-%02d", kind, n+10))
+			}
+		}
+		s := checkedSummary(t, filesUnder(folders, "a.txt", "b.txt"))
+		checkRows(t, s,
+			"4 d/alpha-{10,11,12,13}/a.txt", "4 d/alpha-{10,11,12,13}/b.txt",
+			"4 d/beta-x-{10,11,12,13}/a.txt", "4 d/beta-x-{10,11,12,13}/b.txt",
+			"4 d/gamma.y-{10,11,12,13}/a.txt", "4 d/gamma.y-{10,11,12,13}/b.txt")
+	})
+
+	// Unlike folders stay apart, though their names are spelled apart too.
+	t.Run("unlike_inside", func(t *testing.T) {
+		in := slices.Concat(
+			filesUnder([]string{"d/llama-7b-lr3e-4"}, "f-01.txt", "f-02.txt", "g-01.csv", "g-02.csv"),
+			filesUnder([]string{"d/baseline"}, "p-01.png", "p-02.png", "q-01.gif", "q-02.gif"),
+			filesUnder([]string{"d/qwen-ft-v2"}, "r-01.zip", "r-02.zip", "s-01.tar", "s-02.tar"),
+			filesUnder([]string{"d/ablation_x"}, "t-01.log", "t-02.log", "u-01.xml", "u-02.xml"))
+		for _, row := range checkedSummary(t, in).Top {
+			if row.Rule.Segments[1].Category == anyCategory {
+				t.Fatalf("joined unlike folders: %s", row.Template)
+			}
+		}
+	})
+
+	// Unrelated monorepo directories sharing only static boilerplate files
+	// (README.md and Makefile) must not collapse into anyCategory.
+	t.Run("boilerplate_monorepo_stays_apart", func(t *testing.T) {
+		in := slices.Concat(
+			filesUnder([]string{"repo/src"}, "README.md", "Makefile", "main.go", "server.go"),
+			filesUnder([]string{"repo/docs"}, "README.md", "Makefile", "guide.md", "faq.md"),
+			filesUnder([]string{"repo/api-v2"}, "README.md", "Makefile", "schema.yaml", "client.ts"),
+			filesUnder([]string{"repo/web.client"}, "README.md", "Makefile", "index.html", "app.css"),
+		)
+		for _, row := range checkedSummary(t, in).Top {
+			if len(row.Rule.Segments) > 1 && row.Rule.Segments[1].Category == anyCategory {
+				t.Fatalf("merged unrelated monorepo directories on boilerplate: %s", row.Template)
+			}
+		}
+	})
+
+	// Unrelated folders with many unique files sharing only a tiny metadata
+	// shape must not merge by distinct shape count alone.
+	t.Run("file_share_guards_against_single_shared_shape", func(t *testing.T) {
+		var in []Example
+		for i := range 20 {
+			in = append(in,
+				Example{Key: fmt.Sprintf("root/src/pkg/mod_%02d.go", i), Size: 100},
+				Example{Key: fmt.Sprintf("root/assets-cdn/img/pic_%02d.jpg", i), Size: 100},
+				Example{Key: fmt.Sprintf("root/db.backups/dump/tbl_%02d.sql", i), Size: 100},
+			)
+		}
+		for _, dir := range []string{"src", "assets-cdn", "db.backups"} {
+			in = append(in, Example{Key: fmt.Sprintf("root/%s/meta/2026-01-01/check-01.txt", dir), Size: 10})
+		}
+		for _, row := range checkedSummary(t, in).Top {
+			if len(row.Rule.Segments) > 1 && row.Rule.Segments[1].Category == anyCategory {
+				t.Fatalf("merged unrelated folders on tiny shared metadata file: %s", row.Template)
+			}
+		}
+	})
+
+	// Replay accepts short ordinary names that happen to be hex (cafe, feed, f1)
+	// when no hex shards exist, while rejecting hidden directories (.git, .cache).
+	t.Run("replay_short_hex_words_and_dotfiles", func(t *testing.T) {
+		var in []Example
+		for _, name := range runs {
+			in = append(in, run(name)...)
+		}
+		rules := roundTrip(t, learnAll(t, in))
+		grown := slices.Concat(in, run("cafe"), run("feed"), run("f1"), run(".git"), run(".cache"))
+		slices.SortFunc(grown, func(a, b Example) int { return strings.Compare(a.Key, b.Key) })
+		again, err := rules.Recount(t.Context(), fromRows(grown), UnknownCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.Matched.Count != 8*72 || again.Outside.Measure.Count != 2*72 {
+			t.Fatalf("matched %d (want %d), outside %d (want %d)", again.Matched.Count, 8*72, again.Outside.Measure.Count, 2*72)
+		}
+	})
+
+	// In claimOrder, narrower rules (scanner, category, and ID families) beat
+	// anyCategory so anyCategory cannot steal files from sibling ID families.
+	t.Run("claim_order_ranks_any_after_narrower_rules", func(t *testing.T) {
+		pAny := &Predicate{Segments: []SegmentRule{{Shape: "d"}, {Shape: markCategory, Category: anyCategory}, {Shape: "a.txt"}}, Fixed: []string{""}}
+		pWords := &Predicate{Segments: []SegmentRule{{Shape: "d"}, {Shape: markCategory, Category: "words"}, {Shape: "a.txt"}}, Fixed: []string{""}}
+		pRun := &Predicate{Segments: []SegmentRule{{Shape: "d"}, {Shape: "run-" + markNumberRoute}, {Shape: "a.txt"}}, Fixed: []string{""}}
+		pID := &Predicate{Segments: []SegmentRule{{Shape: "d"}, {Shape: idMark, IDWidths: "10"}, {Shape: "a.txt"}}, Fixed: []string{""}}
+		claims := claimOrder([]*Predicate{pAny, pWords, pRun, pID})
+		if last := claims[len(claims)-1]; last.index != 0 {
+			t.Fatalf("expected anyCategory predicate (index 0) last in claimOrder, got order %v", claims)
+		}
+	})
+}

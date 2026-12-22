@@ -4,6 +4,11 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Folders alike inside (`discover.go`):** Group folders that hold the same structure under names spelled apart (`llama-7b-lr3e-4`, `qwen-ft-v2`, `baseline`). Before, a few such training runs or tables gave each name its own rows, and many collapsed into one `{>256 paths}` row.
+- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-18` and `EstimateVersion` to `sample-estimate-11`; rules saved under `sample-frozen-17` are rejected and must be re-learned.
+
 ## [0.3.0] - 2026-12-22
 
 ### Security

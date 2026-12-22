@@ -86,7 +86,7 @@ func TestLoadedRulesCountAlike(t *testing.T) {
 	// Repeated folders whose parents, keys, member names and files hold
 	// control characters, the member's own mark of a relative shape
 	// (ownName) among them.
-	for seed := range uint64(20) {
+	for seed := range uint64(60) {
 		files := repeatedFolders(rand.New(rand.NewPCG(seed, 5)), "ab\x01\x02\x1f\x7fz9")
 		scopes = append(scopes, scope{fmt.Sprintf("control %d", seed), "", files})
 	}
@@ -174,7 +174,7 @@ func TestRulesEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"format":4,"algorithm_version":"sample-frozen-17","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+	const want = `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	if string(data) != want {
 		t.Fatalf("encoding changed:\n%s", data)
 	}
@@ -265,7 +265,7 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		if baseline != nil {
 			b = "[" + strings.Join(baseline, ",") + "]"
 		}
-		return `{"format":4,"algorithm_version":"sample-frozen-17","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+		return `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	}
 	deep := strings.TrimSuffix(strings.Repeat(`{"literals":["a"]},`, templateDepthLimit), ",") + `,{"literals":["",""],"captures":["q"]}`
 	many := make([]string, frozenRouteLimit+1)
@@ -369,7 +369,7 @@ func TestRulesOfAnotherAlgorithmAreRefused(t *testing.T) {
 	if !strings.Contains(string(data), stored) {
 		t.Fatalf("no %s in %s", stored, data)
 	}
-	for _, other := range []string{`"algorithm_version":"sample-frozen-14"`, `"algorithm_version":"sample-frozen-16"`, `"algorithm_version":"sample-frozen-18"`, `"algorithm_version":""`} {
+	for _, other := range []string{`"algorithm_version":"sample-frozen-14"`, `"algorithm_version":"sample-frozen-17"`, `"algorithm_version":"sample-frozen-19"`, `"algorithm_version":""`} {
 		if err := json.Unmarshal([]byte(strings.Replace(string(data), stored, other, 1)), &loaded); err == nil {
 			t.Fatalf("rules of %s load", other)
 		}
@@ -486,10 +486,44 @@ func TestMutatingPublishedPredicateDoesNotCorruptRules(t *testing.T) {
 	}
 }
 
+func TestRulesJSONAnyCategory(t *testing.T) {
+	raw := `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"","rows":[{"rule":{"segments":[{"literals":["runs"]},{"literals":["",""],"captures":["w"],"category":"any"},{"literals":["model-",".bin"],"captures":["q"]}],"fixed":["",""]},"captures":[null,null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+	var decoded Rules
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("unmarshal valid anyCategory rule: %v", err)
+	}
+	reencoded, err := json.Marshal(&decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(reencoded) != raw {
+		t.Fatalf("anyCategory round-trip mismatch:\ngot:  %s\nwant: %s", reencoded, raw)
+	}
+	sum, err := decoded.Recount(t.Context(), FromPaths([]string{
+		"runs/llama-7b/model-01.bin",
+		"runs/cafe/model-02.bin",
+		"runs/.git/model-03.bin",
+		"runs/2026-01-01/model-04.bin",
+	}), UnknownCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Matched.Count != 2 || sum.Outside.Measure.Count != 2 {
+		t.Fatalf("unexpected anyCategory replay: matched=%d outside=%d", sum.Matched.Count, sum.Outside.Measure.Count)
+	}
+
+	// Category "any" on a non-category capture ("q" instead of "w") must fail.
+	bad := strings.Replace(raw, `"captures":["w"]`, `"captures":["q"]`, 1)
+	var rejected Rules
+	if err := json.Unmarshal([]byte(bad), &rejected); err == nil {
+		t.Fatal("expected unmarshal to reject category \"any\" on non-category capture")
+	}
+}
+
 func FuzzRulesJSON(f *testing.F) {
 	f.Add([]byte(`{}`))
-	f.Add([]byte(`{"format":4,"algorithm_version":"sample-frozen-17","models":[]}`))
-	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-17"}`))
+	f.Add([]byte(`{"format":4,"algorithm_version":"sample-frozen-18","models":[]}`))
+	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-18"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var r Rules
 		if err := json.Unmarshal(data, &r); err != nil {
