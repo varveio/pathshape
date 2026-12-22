@@ -45,6 +45,9 @@ pathshape testdata/inputs/data.tsv.gz --fields
 # Pipe from find (NUL-delimited for arbitrary filenames)
 find /path/to/data -type f -print0 | pathshape -0
 
+# Keep sizes too (GNU find)
+find /path/to/data -type f -printf '%s\t%P\0' | pathshape -0 --input size-key
+
 # Pipe from AWS CLI (auto-detects aws s3 ls --recursive output)
 aws s3 ls s3://1000genomes/1000G_2504_high_coverage/ --no-sign-request --recursive | pathshape
 ```

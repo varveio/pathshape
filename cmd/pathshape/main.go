@@ -201,7 +201,8 @@ When PATH is a directory, walks its regular files without following symlinks.
 
 Input:
   --input FORMAT      listing format: auto, paths, size-key, key-size, or s3-ls (default auto)
-  -0, --null          read NUL-delimited paths (for find -print0)
+  -0, --null          read NUL-delimited records (for find -print0, or with
+                      --input size-key for find -printf '%%s\t%%P\0')
   --prefix PREFIX     limit summary to paths under this prefix (normalized with trailing /)
   --buffer BYTES      in-memory stdin buffer in bytes before spilling to a temp file (default 16777216)
 
@@ -277,7 +278,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.SetOutput(io.Discard)
 
 	fs.StringVar(&cfg.input, "input", "auto", "listing format: auto, paths, size-key, key-size, or s3-ls")
-	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited paths (for find -print0)")
+	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited records (for find -print0)")
 	fs.BoolVar(&cfg.nullDelim, "0", false, "shorthand for --null")
 	fs.StringVar(&cfg.prefix, "prefix", "", "limit summary to paths under this prefix (normalized with trailing /)")
 	fs.BoolVar(&cfg.asJSON, "json", false, "write the summary as JSON")
@@ -318,8 +319,8 @@ func parseFlags(args []string) (cliConfig, error) {
 			cfg.prefix += "/"
 		}
 	}
-	if cfg.nullDelim && cfg.input != "auto" && cfg.input != "paths" {
-		return cfg, errors.New("--null can only be used with --input=paths")
+	if cfg.nullDelim && cfg.input == "s3-ls" {
+		return cfg, errors.New("--null cannot be used with --input=s3-ls, which is newline-delimited")
 	}
 	switch cfg.input {
 	case "auto", "paths", "size-key", "key-size", "s3-ls":
@@ -626,7 +627,11 @@ func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, u
 	if cfg.prefix != "" && summary.Total.Count == 0 && notes != nil && notes.seenEntries > 0 {
 		hint := ""
 		if notes.dotSlash {
-			hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+			if cfg.nullDelim {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\0')`
+			} else {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+			}
 		}
 		fmt.Fprintf(stderr, "note: --prefix %q matched no entries%s\n", cfg.prefix, hint)
 	}
@@ -1271,7 +1276,7 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		r = br
 	}
 	if nullDelim {
-		return parseNullDelimited(r, prefix, notes, yield)
+		return parseNullDelimited(r, format, prefix, notes, yield)
 	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), maxListingLineBytes)
@@ -1359,7 +1364,10 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 	return emitHeld()
 }
 
-func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func(string, int64) error) error {
+// parseNullDelimited reads NUL-delimited records: paths, or with format
+// size-key or key-size a size and a path that a tab separates, where the path
+// may hold tabs and newlines.
+func parseNullDelimited(r io.Reader, format, prefix string, notes *scanNotes, yield func(string, int64) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	first := true
 	var records int64
@@ -1367,6 +1375,7 @@ func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func
 	for {
 		rec, err := br.ReadString(0)
 		if len(rec) > 0 {
+			terminated := strings.HasSuffix(rec, "\x00")
 			key := strings.TrimSuffix(rec, "\x00")
 			if first {
 				key = strings.TrimPrefix(key, "\uFEFF")
@@ -1374,15 +1383,24 @@ func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func
 			}
 			if key != "" {
 				records++
-				if records == 1 && strings.ContainsRune(key, '\n') {
+				if records == 1 && !terminated && strings.ContainsRune(key, '\n') {
 					singleHasNewline = true
 				}
-				key = normalizeKey(key)
+				size := pathshape.UnknownLength
+				if format == "size-key" || format == "key-size" {
+					var perr error
+					if key, size, _, perr = parseLine(format, key); perr != nil {
+						return fmt.Errorf("record %d (%s): %w", records, format, perr)
+					}
+				} else {
+					key = normalizeKey(key)
+				}
 				if notes != nil {
 					notes.seenEntries++
+					notes.dotSlash = notes.dotSlash || strings.HasPrefix(key, "./")
 				}
 				if prefix == "" || strings.HasPrefix(key, prefix) {
-					if err := yield(key, pathshape.UnknownLength); err != nil {
+					if err := yield(key, size); err != nil {
 						return err
 					}
 				}
@@ -1448,12 +1466,14 @@ func detectLineFormat(line string) string {
 	if _, _, ok := parseS3LSLine(line); ok {
 		return "s3-ls"
 	}
-	if left, right, ok := strings.Cut(line, "\t"); ok {
-		if _, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64); err == nil {
+	if left, _, ok := strings.Cut(line, "\t"); ok {
+		if _, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64); err == nil {
 			return "size-key"
 		}
-		if _, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64); err == nil {
-			return "key-size"
+		if i := strings.LastIndexByte(line, '\t'); i >= 0 {
+			if _, err := strconv.ParseInt(strings.Trim(line[i+1:], " "), 10, 64); err == nil {
+				return "key-size"
+			}
 		}
 	}
 	return "paths"
@@ -1468,17 +1488,19 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 		if !ok {
 			return "", 0, false, errors.New("expected <size>\\t<key>")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+		n, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", left, err)
 		}
 		return right, n, false, nil
 	case "key-size":
-		left, right, ok := strings.Cut(line, "\t")
-		if !ok {
+		// The size follows the last tab, as the key may hold others.
+		i := strings.LastIndexByte(line, '\t')
+		if i < 0 {
 			return "", 0, false, errors.New("expected <key>\\t<size>")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64)
+		left, right := line[:i], line[i+1:]
+		n, err := strconv.ParseInt(strings.Trim(right, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", right, err)
 		}

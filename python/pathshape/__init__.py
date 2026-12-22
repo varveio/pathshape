@@ -78,10 +78,9 @@ def summarize(
 
     weighted = not isinstance(first, str)
     args = _common_args(prefix=prefix, estimate=estimate, workers=workers, rules=rules)
+    args.append("-0")
     if weighted:
         args.extend(["--input", "size-key"])
-    else:
-        args.append("-0")
 
     first_payload = _encode_entry(first, weighted)
 
@@ -202,11 +201,11 @@ def _encode_entry(item: Entry, weighted: bool) -> bytes:
             raise TypeError(f"expected str path in (path, size) tuple, got {type(path).__name__}")
         if isinstance(size, bool) or not isinstance(size, int):
             raise TypeError(f"expected int size in (path, size) tuple, got {type(size).__name__}")
-        if "\n" in path or "\r" in path or "\x00" in path:
-            raise ValueError("weighted pathshape entries cannot contain newline or NUL bytes")
+        if "\x00" in path:
+            raise ValueError("pathshape entries cannot contain NUL bytes")
         if path.startswith("./"):
             path = path[2:]
-        return _encode_utf8(f"{int(size)}\t{path}\n")
+        return _encode_utf8(f"{int(size)}\t{path}\x00")
     if not isinstance(item, str):
         raise TypeError(f"expected str path, got {type(item).__name__}")
     if "\x00" in item:
