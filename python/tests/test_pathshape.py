@@ -156,6 +156,13 @@ class TestPathshapePythonWrapper(unittest.TestCase):
             self.assertEqual(summary["descriptive_totals"]["file_count"], 4)
             self.assertEqual(summary["descriptive_totals"]["size_bytes"], 8)
 
+    def test_summarize_keeps_sizes_of_names_with_newlines(self) -> None:
+        entries = [(f"a/f-{i:03d}.txt", 100) for i in range(1, 5)] + [("odd\nname\there\r", 7)]
+        summary = pathshape.summarize(entries)
+        self.assertEqual(summary["descriptive_totals"], {"file_count": 5, "size_bytes": 407})
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            pathshape.summarize([("a\x00b", 1)])
+
     def test_summarize_rejects_surrogate_non_utf8(self) -> None:
         with self.assertRaisesRegex(ValueError, "valid UTF-8"):
             pathshape.summarize(["bad/\udcff.bin"])
