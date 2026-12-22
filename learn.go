@@ -558,7 +558,12 @@ func (r *Rules) answer(frame Summary, children []ScopeFolder, state *laneState, 
 	base := state.baseline
 	base.descriptor, base.descs, base.largest = state.descriptor, state.descs, state.largest
 	if state.overlap {
-		return finish(frame, children, base, baseline, maps.Clone(r.leafReasons), r.leafDistinct)
+		reasons := maps.Clone(r.leafReasons)
+		if reasons == nil {
+			reasons = map[string]bool{}
+		}
+		reasons[ReasonFolderRulesDropped] = true
+		return finish(frame, children, base, baseline, reasons, r.leafDistinct)
 	}
 	answer, err := finish(frame, children, state, models, maps.Clone(r.reasons), r.distinct)
 	if err != nil || !answer.Abstain {

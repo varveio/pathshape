@@ -878,7 +878,7 @@ func summaryAndReads(t *testing.T, keys []Example) (Summary, int) {
 
 // checkAnswerWithoutFolders checks that the summary of keys has, after two
 // reads, no repeated-folder row, and that the listing less the file named
-// has one: the one file is what the answer turns on.
+// has one, with no such reason: the one file is what the answer turns on.
 func checkAnswerWithoutFolders(t *testing.T, keys []Example, overlapping string) Summary {
 	t.Helper()
 	s, reads := summaryAndReads(t, keys)
@@ -886,12 +886,21 @@ func checkAnswerWithoutFolders(t *testing.T, keys []Example, overlapping string)
 		t.Fatalf("the listing was read %d times, want 2", reads)
 	}
 	checkFolderSummary(t, keys, s)
-	checkLeafAnswer(t, keys, s)
+	// The answer says why it has no repeated folder, and is otherwise the one
+	// that the rows of file names alone give.
+	i := slices.Index(s.Inference.Reasons, ReasonFolderRulesDropped)
+	if i < 0 || !s.Inference.Capped {
+		t.Fatalf("reasons %v, capped %v", s.Inference.Reasons, s.Inference.Capped)
+	}
+	leaf := s
+	leaf.Inference.Reasons = slices.Delete(slices.Clone(s.Inference.Reasons), i, i+1)
+	leaf.Inference.Capped = len(leaf.Inference.Reasons) > 0
+	checkLeafAnswer(t, keys, leaf)
 	rest := slices.DeleteFunc(slices.Clone(keys), func(x Example) bool { return x.Key == overlapping })
 	if len(rest) != len(keys)-1 {
 		t.Fatalf("the listing has no %q", overlapping)
 	}
-	if beside, reads := summaryAndReads(t, rest); len(folderRows(beside)) == 0 || reads != 2 {
+	if beside, reads := summaryAndReads(t, rest); len(folderRows(beside)) == 0 || reads != 2 || slices.Contains(beside.Inference.Reasons, ReasonFolderRulesDropped) {
 		t.Fatalf("the listing less %q: %d reads, rows %v; the fixture no longer has the overlap", overlapping, reads, templates(beside.Top))
 	}
 	return s

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -675,6 +676,13 @@ func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, u
 			}
 		}
 		fmt.Fprintf(stderr, "note: --prefix %q matched no entries%s\n", cfg.prefix, hint)
+	}
+	if slices.Contains(summary.Inference.Reasons, pathshape.ReasonFolderRulesDropped) {
+		advice := ""
+		if usedSavedRules {
+			advice = "; re-learn the rules on the current listing to get them back"
+		}
+		fmt.Fprintf(stderr, "note: a file matched both a repeated-folder pattern and a file-name pattern, so this summary leaves repeated folders out%s\n", advice)
 	}
 	if usedSavedRules && summary.Total.Count > 0 && summary.Outside.Measure.Count*2 > summary.Total.Count {
 		pct := (summary.Outside.Measure.Count*100 + summary.Total.Count/2) / summary.Total.Count

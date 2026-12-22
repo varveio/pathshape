@@ -24,6 +24,13 @@ const EstimateVersion = estimateVersion
 // an immediate folder overlaps with direct accounting under capped folders.
 const ReasonFolderOverlap = folderOverlap
 
+// ReasonFolderRulesDropped is the reason reported in [Inference.Reasons] when
+// the count read a file, one that the sample did not hold, that both a
+// repeated-folder rule and a file-name rule accept. No two rows of an answer
+// may accept one file, so the answer then has rows of file names alone. Rules
+// learned again from the current listing usually have both.
+const ReasonFolderRulesDropped = "folder_rules_dropped"
+
 // FromPaths returns a replayable [Scan] over unweighted slash-separated paths.
 // Every path is reported with [UnknownLength].
 func FromPaths(paths []string) Scan {

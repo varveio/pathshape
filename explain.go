@@ -16,6 +16,7 @@ var capReasonDescriptions = map[string]string{
 	"folder_sibling_limit": "more than 512 unclustered heavy sibling folders under one parent; pairwise folder clustering stayed bounded at 512 candidates",
 	"folder_work_limit":    "repeated-folder search hit its deterministic work budget",
 	"ambiguous_title":      "multiple candidate families produced the same display title; only the highest-ranked family per title was kept",
+	"folder_rules_dropped": "a file matched both a repeated-folder rule and a file-name rule, so repeated folders were left out",
 	"folder_overlap":       "entries overlapped across multiple folders (hard-link or mount boundary accounting)",
 }
 
