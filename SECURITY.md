@@ -22,9 +22,11 @@ choose **Report a vulnerability**
 - **Read-only:** pathshape reads path names and sizes (or directory entries
   when given a local folder). It never reads file contents, hashes files, or
   modifies source trees.
-- **Untrusted names:** Terminal output escapes ASCII control characters and
-  bidirectional formatting characters so hostile filenames cannot forge table
-  rows or inject terminal control sequences.
+- **Untrusted names:** Tables, messages, and suggested commands escape control
+  characters and bidirectional formatting characters so hostile filenames
+  cannot forge table rows or inject terminal control sequences. `--select` and
+  `--outside` do the same when stdout is a terminal, and write names unchanged
+  to a file or pipe.
 - **Bounded work and memory:** Discovery uses a fixed-size deterministic
   sample (`InferenceSampleK`), bounded repeated-folder work, and bounded
   per-field numeric range bitmaps. `Rules.UnmarshalJSON` validates every

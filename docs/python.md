@@ -4,7 +4,7 @@ The `pathshape` Python package wraps the static `pathshape` binary with zero thi
 
 ## Installation and binary resolution
 
-Platform wheels bundle the signed `pathshape` executable for Linux (`manylinux_2_17` and `musllinux_1_1` on `x86_64` and `aarch64`), macOS (`x86_64` and `arm64`), and Windows (`amd64` and `arm64`).
+Platform wheels bundle the released `pathshape` executable (code-signed on macOS and Windows) for Linux (`manylinux_2_17` and `musllinux_1_1` on `x86_64` and `aarch64`), macOS (`x86_64` and `arm64`), and Windows (`amd64` and `arm64`).
 
 When running directly from a source checkout (with `PYTHONPATH=python`), `binary_path()` resolves the executable in this order:
 
@@ -18,9 +18,9 @@ When running directly from a source checkout (with `PYTHONPATH=python`), `binary
 
 Summarizes any Python iterable of path strings or `(path, size)` tuples and returns a `dict`:
 
-- **Input framing:** Path-only iterables stream over `-0` (NUL-delimited); `(path, size)` iterables stream as `--input size-key` (`<size>\t<path>\n`).
+- **Input framing:** Records stream NUL-delimited (`-0`), with `--input size-key` (`<size>\t<path>`) for `(path, size)` iterables, so paths may hold tabs and newlines.
 - **Iterator safety:** `summarize()` consumes `entries` on the calling thread, drains subprocess `stdout` and `stderr` concurrently, and propagates any exception raised by `entries`. Thread-affine iterators such as `sqlite3.Cursor` work without copying into a list first.
-- **Character restrictions:** Unweighted string entries cannot contain NUL bytes (`\x00`). Weighted `(path, size)` entries cannot contain `\n`, `\r`, or `\x00` bytes and raise `ValueError` if encountered. Sizes must be exact `int` values (not `bool` or `float`).
+- **Character restrictions:** Paths cannot contain NUL bytes (`\x00`) and raise `ValueError` if they do. Sizes must be exact `int` values (not `bool` or `float`).
 - **Options:** `prefix` scopes the summary to a path prefix; `estimate=True` runs single-pass sampling without buffering or disk spill; `workers` sets `--workers` for parallel recounts; `rules` passes a saved `--rules` JSON file path.
 
 ### `summarize_dir(path, *, prefix=None, workers=1, rules=None)`
@@ -62,7 +62,7 @@ print(f"  Outside: {outside['file_count']} files ({outside['size_bytes']} bytes)
 
 ### Stream an S3 bucket with `boto3`
 
-For large buckets, pass `estimate=True` to keep the call single-pass without spilling keys to a temporary file, and skip or sanitize any keys containing newline characters before passing `(key, size)` tuples:
+For large buckets, pass `estimate=True` to keep the call single-pass without spilling keys to a temporary file:
 
 ```python
 import boto3
@@ -73,7 +73,6 @@ entries = (
     (obj["Key"], obj["Size"])
     for page in pages
     for obj in page.get("Contents", [])
-    if "\n" not in obj["Key"] and "\r" not in obj["Key"]
 )
 
 summary = pathshape.summarize(entries, estimate=True)

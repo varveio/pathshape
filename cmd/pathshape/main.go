@@ -26,8 +26,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/varveio/pathshape"
+	"github.com/varveio/pathshape/internal/termtext"
 )
 
 var (
@@ -139,9 +141,33 @@ func checkEmitRulesTarget(emitRules, target string) error {
 	return nil
 }
 
+// shellQuoteArg quotes s as one shell argument that is also safe to print: a
+// name with control or format characters, or bytes that are not UTF-8, is
+// written as $'...', which bash, zsh and ksh read back exactly.
 func shellQuoteArg(s string) string {
 	if s == "" {
 		return "''"
+	}
+	if !termtext.Clean(s) {
+		var b strings.Builder
+		b.WriteString("$'")
+		for i := 0; i < len(s); {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			switch {
+			case r == '\'' || r == '\\':
+				b.WriteByte('\\')
+				b.WriteRune(r)
+			case r == utf8.RuneError && size == 1 || termtext.Unsafe(r):
+				for _, c := range []byte(s[i : i+size]) {
+					fmt.Fprintf(&b, `\%03o`, c)
+				}
+			default:
+				b.WriteRune(r)
+			}
+			i += size
+		}
+		b.WriteString("'")
+		return b.String()
 	}
 	safe := true
 	for _, r := range s {
@@ -157,8 +183,10 @@ func shellQuoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// formatCLIError is err's message made safe for a terminal, since it may hold
+// a file name.
 func formatCLIError(err error) string {
-	return strings.TrimPrefix(err.Error(), "pathshape: ")
+	return termtext.Escape(strings.TrimPrefix(err.Error(), "pathshape: "))
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -201,7 +229,8 @@ When PATH is a directory, walks its regular files without following symlinks.
 
 Input:
   --input FORMAT      listing format: auto, paths, size-key, key-size, or s3-ls (default auto)
-  -0, --null          read NUL-delimited paths (for find -print0)
+  -0, --null          read NUL-delimited records (for find -print0, or with
+                      --input size-key for find -printf '%%s\t%%P\0')
   --prefix PREFIX     limit summary to paths under this prefix (normalized with trailing /)
   --buffer BYTES      in-memory stdin buffer in bytes before spilling to a temp file (default 16777216)
 
@@ -277,7 +306,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.SetOutput(io.Discard)
 
 	fs.StringVar(&cfg.input, "input", "auto", "listing format: auto, paths, size-key, key-size, or s3-ls")
-	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited paths (for find -print0)")
+	fs.BoolVar(&cfg.nullDelim, "null", false, "read NUL-delimited records (for find -print0)")
 	fs.BoolVar(&cfg.nullDelim, "0", false, "shorthand for --null")
 	fs.StringVar(&cfg.prefix, "prefix", "", "limit summary to paths under this prefix (normalized with trailing /)")
 	fs.BoolVar(&cfg.asJSON, "json", false, "write the summary as JSON")
@@ -318,8 +347,8 @@ func parseFlags(args []string) (cliConfig, error) {
 			cfg.prefix += "/"
 		}
 	}
-	if cfg.nullDelim && cfg.input != "auto" && cfg.input != "paths" {
-		return cfg, errors.New("--null can only be used with --input=paths")
+	if cfg.nullDelim && cfg.input == "s3-ls" {
+		return cfg, errors.New("--null cannot be used with --input=s3-ls, which is newline-delimited")
 	}
 	switch cfg.input {
 	case "auto", "paths", "size-key", "key-size", "s3-ls":
@@ -512,6 +541,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if cfg.nullDelim {
 			delim = 0
 		}
+		// Names are written as they are, for another program to read, except
+		// to a terminal, which would act on their control characters.
+		escape := isCharDevice(stdout)
+		var withNewline int64
 		bw := bufio.NewWriterSize(stdout, 64*1024)
 		var selectFP passFingerprint
 		err := src(func(key string, size int64) error {
@@ -524,6 +557,12 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 			want := (cfg.selectOutside && group == 0) || (cfg.selectGroup > 0 && group == cfg.selectGroup)
 			if !want {
 				return nil
+			}
+			if delim == '\n' && strings.Contains(key, "\n") {
+				withNewline++
+			}
+			if escape {
+				key = termtext.Escape(key)
 			}
 			if _, err := bw.WriteString(key); err != nil {
 				return err
@@ -538,6 +577,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		}
 		if hasFP && selectFP != baseFP {
 			return errors.New("input changed while selecting paths")
+		}
+		if withNewline > 0 && !escape && stderr != nil {
+			fmt.Fprintf(stderr, "note: %d selected path(s) contain newlines and span several lines; use -0 for NUL-delimited output\n", withNewline)
 		}
 		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
 		return nil
@@ -606,6 +648,11 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 type scanNotes struct {
 	seenEntries int64
 	nullNewline bool
+	// comments is the leading "#" lines that format detection skipped.
+	comments int
+	// dotSlash reports keys kept as written that begin with "./", which no
+	// --prefix matches.
+	dotSlash bool
 }
 
 func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, usedSavedRules bool, notes *scanNotes) {
@@ -615,8 +662,19 @@ func emitScanNotes(stderr io.Writer, cfg cliConfig, summary pathshape.Summary, u
 	if notes != nil && notes.nullNewline {
 		fmt.Fprintln(stderr, "note: --null read 1 entry containing newlines; omit -0 for newline-delimited listings")
 	}
+	if notes != nil && notes.comments > 0 {
+		fmt.Fprintf(stderr, "note: skipped %d leading comment line(s) starting with #; pass --input to choose the format yourself\n", notes.comments)
+	}
 	if cfg.prefix != "" && summary.Total.Count == 0 && notes != nil && notes.seenEntries > 0 {
-		fmt.Fprintf(stderr, "note: --prefix %q matched no entries\n", cfg.prefix)
+		hint := ""
+		if notes.dotSlash {
+			if cfg.nullDelim {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\0')`
+			} else {
+				hint = ` (keys here start with "./"; list them without it, such as find -printf '%s\t%P\n')`
+			}
+		}
+		fmt.Fprintf(stderr, "note: --prefix %q matched no entries%s\n", cfg.prefix, hint)
 	}
 	if usedSavedRules && summary.Total.Count > 0 && summary.Outside.Measure.Count*2 > summary.Total.Count {
 		pct := (summary.Outside.Measure.Count*100 + summary.Total.Count/2) / summary.Total.Count
@@ -630,15 +688,7 @@ func stdoutColor(w io.Writer, noColor bool) bool {
 	if noColor || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isCharDevice(w)
 }
 
 type passFingerprint struct {
@@ -653,8 +703,8 @@ func fnv1a128Step(hi, lo uint64, c byte) (uint64, uint64) {
 	return s0, s1
 }
 
-// add folds (key, size) into an order-independent 128-bit FNV-1a XOR
-// fingerprint with zero heap allocations.
+// add folds (key, size) into an order-independent 128-bit sum of FNV-1a
+// hashes with zero heap allocations.
 func (f *passFingerprint) add(key string, size int64) {
 	const (
 		offset128Higher = 0x6c62272e07bb0142
@@ -671,8 +721,10 @@ func (f *passFingerprint) add(key string, size int64) {
 		hi, lo = fnv1a128Step(hi, lo, key[i])
 	}
 	f.entries++
-	f.lo ^= lo
-	f.hi ^= hi
+	// Sum rather than XOR, so that a repeated entry does not cancel itself out.
+	var carry uint64
+	f.lo, carry = bits.Add64(f.lo, lo, 0)
+	f.hi, _ = bits.Add64(f.hi, hi, carry)
 }
 
 func writeRules(w io.Writer, rules *pathshape.Rules) error {
@@ -867,8 +919,14 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 	return scan, label, false, cleanup, err
 }
 
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
+func isTerminal(r io.Reader) bool { return isCharDevice(r) }
+
+// isCharDevice reports whether stream is an open character device, as a
+// terminal is. Replaced in tests to exercise terminal escaping without a PTY.
+var isCharDevice = defaultIsCharDevice
+
+func defaultIsCharDevice(stream any) bool {
+	f, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}
@@ -1148,6 +1206,35 @@ const maxWalkWarnings = 5
 
 const maxListingLineBytes = 4 * 1024 * 1024
 
+// autoDetectLines is how many leading lines that look like plain paths
+// --input=auto holds while it looks for a line that shows another format.
+const autoDetectLines = 32
+
+// heldLine is a leading line that --input=auto has not yet settled.
+type heldLine struct {
+	text string
+	no   int
+}
+
+// settleLeading decides what the lines held before the first line of format
+// mode, line no, were: a TSV header or "#" comments, which it skips, returning
+// the number of comments. Anything else is an error, since reading either the
+// held lines or the rest of the listing in the wrong format would miscount it.
+func settleLeading(held []heldLine, mode string, no int) (comments int, err error) {
+	rest := held
+	for len(rest) > 0 && strings.HasPrefix(rest[0].text, "#") {
+		rest = rest[1:]
+	}
+	comments = len(held) - len(rest)
+	if len(rest) == 1 && mode != "s3-ls" && strings.Contains(rest[0].text, "\t") {
+		rest = nil
+	}
+	if len(rest) == 0 {
+		return comments, nil
+	}
+	return 0, fmt.Errorf("line %d looks like %s but line %d does not; remove the lines before the listing, or pass --input to choose a format", no, mode, rest[0].no)
+}
+
 func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, notes *scanNotes) pathshape.Scan {
 	warned := make(map[string]struct{})
 	pass := 0
@@ -1157,7 +1244,7 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, no
 		}
 		warned[p] = struct{}{}
 		if len(warned) <= maxWalkWarnings {
-			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %v\n", p, err)
+			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %s\n", termtext.Escape(p), termtext.Escape(err.Error()))
 		}
 	}
 	return func(yield func(string, int64) error) error {
@@ -1228,13 +1315,13 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		r = br
 	}
 	if nullDelim {
-		return parseNullDelimited(r, prefix, notes, yield)
+		return parseNullDelimited(r, format, prefix, notes, yield)
 	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), maxListingLineBytes)
 	mode := format
 	lineNo := 0
-	var pendingLine string
+	var held []heldLine
 	emitLine := func(m, l string, ln int) error {
 		key, size, skip, err := parseLine(m, l)
 		if err != nil {
@@ -1251,11 +1338,25 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		}
 		if notes != nil {
 			notes.seenEntries++
+			notes.dotSlash = notes.dotSlash || strings.HasPrefix(key, "./")
 		}
 		if prefix != "" && !strings.HasPrefix(key, prefix) {
 			return nil
 		}
 		return yield(key, size)
+	}
+	emitHeld := func() error {
+		if len(held) == 0 {
+			return nil
+		}
+		mode = "paths"
+		for _, h := range held {
+			if err := emitLine(mode, h.text, h.no); err != nil {
+				return err
+			}
+		}
+		held = nil
+		return nil
 	}
 	for scanner.Scan() {
 		lineNo++
@@ -1270,26 +1371,24 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 			if isS3HumanReadableLine(line) {
 				return fmt.Errorf("line %d: aws s3 ls --human-readable output is not supported (re-run without --human-readable)", lineNo)
 			}
-			if pendingLine != "" {
-				nextMode := detectLineFormat(line)
-				if nextMode == "size-key" || nextMode == "key-size" {
-					mode = nextMode
-					pendingLine = ""
-				} else {
-					mode = "paths"
-					if err := emitLine(mode, pendingLine, lineNo-1); err != nil {
+			detected := detectLineFormat(line)
+			if detected == "paths" {
+				held = append(held, heldLine{line, lineNo})
+				if len(held) == autoDetectLines {
+					if err := emitHeld(); err != nil {
 						return err
 					}
-					pendingLine = ""
 				}
-			} else {
-				detected := detectLineFormat(line)
-				if detected == "paths" && strings.Contains(line, "\t") {
-					pendingLine = line
-					continue
-				}
-				mode = detected
+				continue
 			}
+			comments, err := settleLeading(held, detected, lineNo)
+			if err != nil {
+				return err
+			}
+			if notes != nil {
+				notes.comments = comments
+			}
+			mode, held = detected, nil
 		}
 		if err := emitLine(mode, line, lineNo); err != nil {
 			return err
@@ -1301,13 +1400,13 @@ func parseListing(r io.Reader, format string, nullDelim bool, prefix string, not
 		}
 		return err
 	}
-	if pendingLine != "" {
-		return emitLine("paths", pendingLine, lineNo)
-	}
-	return nil
+	return emitHeld()
 }
 
-func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func(string, int64) error) error {
+// parseNullDelimited reads NUL-delimited records: paths, or with format
+// size-key or key-size a size and a path that a tab separates, where the path
+// may hold tabs and newlines.
+func parseNullDelimited(r io.Reader, format, prefix string, notes *scanNotes, yield func(string, int64) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	first := true
 	var records int64
@@ -1315,6 +1414,7 @@ func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func
 	for {
 		rec, err := br.ReadString(0)
 		if len(rec) > 0 {
+			terminated := strings.HasSuffix(rec, "\x00")
 			key := strings.TrimSuffix(rec, "\x00")
 			if first {
 				key = strings.TrimPrefix(key, "\uFEFF")
@@ -1322,15 +1422,24 @@ func parseNullDelimited(r io.Reader, prefix string, notes *scanNotes, yield func
 			}
 			if key != "" {
 				records++
-				if records == 1 && strings.ContainsRune(key, '\n') {
+				if records == 1 && !terminated && strings.ContainsRune(key, '\n') {
 					singleHasNewline = true
 				}
-				key = normalizeKey(key)
+				size := pathshape.UnknownLength
+				if format == "size-key" || format == "key-size" {
+					var perr error
+					if key, size, _, perr = parseLine(format, key); perr != nil {
+						return fmt.Errorf("record %d (%s): %w", records, format, perr)
+					}
+				} else {
+					key = normalizeKey(key)
+				}
 				if notes != nil {
 					notes.seenEntries++
+					notes.dotSlash = notes.dotSlash || strings.HasPrefix(key, "./")
 				}
 				if prefix == "" || strings.HasPrefix(key, prefix) {
-					if err := yield(key, pathshape.UnknownLength); err != nil {
+					if err := yield(key, size); err != nil {
 						return err
 					}
 				}
@@ -1387,18 +1496,23 @@ func normalizeKey(key string) string {
 }
 
 func detectLineFormat(line string) string {
+	if line == "#" || strings.HasPrefix(line, "# ") {
+		return "paths"
+	}
 	if strings.HasPrefix(strings.TrimLeft(line, " "), "PRE ") {
 		return "s3-ls"
 	}
 	if _, _, ok := parseS3LSLine(line); ok {
 		return "s3-ls"
 	}
-	if left, right, ok := strings.Cut(line, "\t"); ok {
-		if _, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64); err == nil {
+	if left, _, ok := strings.Cut(line, "\t"); ok {
+		if _, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64); err == nil {
 			return "size-key"
 		}
-		if _, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64); err == nil {
-			return "key-size"
+		if i := strings.LastIndexByte(line, '\t'); i >= 0 {
+			if _, err := strconv.ParseInt(strings.Trim(line[i+1:], " "), 10, 64); err == nil {
+				return "key-size"
+			}
 		}
 	}
 	return "paths"
@@ -1413,17 +1527,19 @@ func parseLine(mode, line string) (key string, size int64, skip bool, err error)
 		if !ok {
 			return "", 0, false, errors.New("expected <size>\\t<key>")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+		n, err := strconv.ParseInt(strings.Trim(left, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", left, err)
 		}
 		return right, n, false, nil
 	case "key-size":
-		left, right, ok := strings.Cut(line, "\t")
-		if !ok {
+		// The size follows the last tab, as the key may hold others.
+		i := strings.LastIndexByte(line, '\t')
+		if i < 0 {
 			return "", 0, false, errors.New("expected <key>\\t<size>")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(right), 10, 64)
+		left, right := line[:i], line[i+1:]
+		n, err := strconv.ParseInt(strings.Trim(right, " "), 10, 64)
 		if err != nil {
 			return "", 0, false, fmt.Errorf("invalid size %q: %w", right, err)
 		}
