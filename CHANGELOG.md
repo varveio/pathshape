@@ -4,6 +4,8 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Security
 
 - **Terminal escaping (`cmd/pathshape`):** Escape control and bidirectional characters of file names in error messages, `skipping` warnings, the suggested `Next:` command (written as a `$'...'` shell argument), and `--select` / `--outside` when stdout is a terminal. Piped `--select` / `--outside` output is unchanged, and a name that holds a newline now gets a stderr note.

@@ -5,7 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=0.2.1-dev
+ARG VERSION=0.3.0-dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 RUN mkdir -p /out && mkdir -m 1777 /out/tmp && \
