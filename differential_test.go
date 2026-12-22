@@ -62,6 +62,9 @@ func (r refRule) apply(s string, leaf bool) (part, bool) {
 	case "hex":
 		return part{mark + "s", []string{s}}, len(s) == r.Width && shortHex(s)
 	case "Category":
+		if r.text == "any" {
+			return part{mark + "w", []string{s}}, refFreeName(s, r.excluded)
+		}
 		return part{mark + "w", []string{s}}, classify(s) == r.text && !isDesc(s) && (len(p.values) == 0 || shortHex(s)) && !(shortHex(s) && (r.excluded&(1<<len(s)) != 0 || refScannedShortHex(s)))
 	default:
 		if strings.Contains(r.text, mark+string(rune(idKind))) {
@@ -1648,4 +1651,20 @@ func TestIdentityInRowAndRemainder(t *testing.T) {
 			t.Fatalf("unexpected overlap in the answer: %s", wire)
 		}
 	}
+}
+
+// refFreeName checks independently whether s may match anyCategory under hexMask:
+// not empty or hidden, not a whole directory token or commit hash, not an
+// excluded hex shard or letter+digits short-hex counter, and not a descriptor.
+func refFreeName(s string, hexMask int) bool {
+	if s == "" || s[0] == '.' || commitToken(s) {
+		return false
+	}
+	if _, whole := wholeDirectory(s); whole {
+		return false
+	}
+	if shortHex(s) && (hexMask&(1<<len(s)) != 0 || scannedShortHex(s)) {
+		return false
+	}
+	return !isDesc(s)
 }

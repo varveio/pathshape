@@ -222,6 +222,7 @@ type claim struct {
 	// Segments, i for Alternatives[i-1].
 	alternative int
 	// ids is the captures of ids of the path.
+	anyCats   int
 	ids       int
 	encoded   string
 	predicate string
@@ -229,9 +230,10 @@ type claim struct {
 
 // claimOrder lists every path of each predicate in the order the paths claim
 // a file: fewer free captures first, then more pinned ones, then fewer
-// captures of ids, which are the broadest, then by the JSON encodings of the
-// path, the pinned values and the predicate. The order is total, so it does
-// not depend on the order of predicates.
+// any-category folders (which match any free spelling), then fewer captures of
+// ids, then by the JSON encodings of the path, the pinned values and the
+// predicate. The order is total, so it does not depend on the order of
+// predicates.
 func claimOrder(predicates []*Predicate) []claim {
 	var claims []claim
 	for i, p := range predicates {
@@ -243,17 +245,21 @@ func claimOrder(predicates []*Predicate) []claim {
 		}
 		whole, _ := json.Marshal(p)
 		for a, path := range append([][]SegmentRule{p.Segments}, p.Alternatives...) {
-			ids := 0
+			ids, anyCats := 0, 0
 			for _, r := range path {
 				ids += strings.Count(r.Shape, idMark)
+				if r.Category == anyCategory {
+					anyCats++
+				}
 			}
-			claims = append(claims, claim{index: i, path: path, fixed: p.Fixed, free: free, pinned: len(p.Fixed) - free, alternative: a, ids: ids, encoded: pathKey(path), predicate: string(whole)})
+			claims = append(claims, claim{index: i, path: path, fixed: p.Fixed, free: free, pinned: len(p.Fixed) - free, alternative: a, anyCats: anyCats, ids: ids, encoded: pathKey(path), predicate: string(whole)})
 		}
 	}
 	slices.SortStableFunc(claims, func(a, b claim) int {
 		return cmp.Or(
 			cmp.Compare(a.free, b.free),
 			cmp.Compare(b.pinned, a.pinned),
+			cmp.Compare(a.anyCats, b.anyCats),
 			cmp.Compare(a.ids, b.ids),
 			strings.Compare(a.encoded, b.encoded),
 			slices.Compare(a.fixed, b.fixed),
@@ -418,6 +424,11 @@ func (r *tokenReader) folderPart(seg *segment, rl rule) (part, bool) {
 	switch {
 	case rl.Width != 0:
 		if len(s) != rl.Width || !shortHex(s) {
+			return part{}, false
+		}
+		return part{rl.Shape, []string{s}}, true
+	case rl.Category == anyCategory:
+		if !freeName(s, rl.HexMask) {
 			return part{}, false
 		}
 		return part{rl.Shape, []string{s}}, true

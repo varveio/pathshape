@@ -417,6 +417,7 @@ func (w *sampleWalk) visit(set []cursor, path []rule, pinned uint16, pins []stri
 		sb.dirs[j].key = sb.dirKey(&sb.dirs[j], w.fanout)
 	}
 	idFamilies(sb.dirs, pathFields, true, refused)
+	w.joinAlike(sb, set)
 	for i, c := range set {
 		if d := sb.folderOf[i]; d >= 0 {
 			groups[sb.dirs[d].key] = append(groups[sb.dirs[d].key], c)
@@ -453,6 +454,134 @@ func (w *sampleWalk) visit(set []cursor, path []rule, pinned uint16, pins []stri
 		}
 		w.emitLeaves(append(slices.Clone(path), edge), rows, mask, pathFields, &reader)
 	}
+}
+
+const (
+	// anyCategory is the category of folders that belong together by what
+	// they hold, however their names are spelled. classify gives no such class.
+	anyCategory = "any"
+	// alikeFolders is the fewest folders that make such a category.
+	alikeFolders = 3
+	// alikeShapes bounds the relative shapes that one folder is compared by.
+	alikeShapes = 256
+)
+
+// joinAlike gives one rule to folders that hold the same relative shapes under
+// names spelled apart, such as the runs llama-7b-lr3e-4 and baseline, which
+// the scan and the classes of names would each give a rule, and so a row, of
+// their own. It leaves names that say what they are (freeName), and names whose
+// spelling already groups them: a rule or a class for two of them or more on
+// average, or one for more than half.
+func (w *sampleWalk) joinAlike(sb *siblings, set []cursor) {
+	spellings := map[string]int{}
+	free := make([]bool, len(sb.dirs))
+	n := 0
+	for d := range sb.dirs {
+		l := &sb.dirs[d]
+		if l.key.rule.Width != 0 || hasIDCapture(l.key.rule.Shape) || !freeName(l.name, sb.mask) {
+			continue
+		}
+		free[d] = true
+		spelling := l.key.rule.Shape
+		if l.key.rule.Category != "" {
+			spelling = mark + l.key.rule.Category
+		} else if !strings.Contains(spelling, mark) {
+			spelling = mark + classify(l.name)
+		}
+		spellings[spelling]++
+		n++
+	}
+	if n < alikeFolders || 2*n <= len(sb.dirs) || n >= 2*len(spellings) {
+		return
+	}
+	for _, k := range spellings {
+		if 2*k > n {
+			return
+		}
+	}
+
+	shapes := make([]map[string]int, len(sb.dirs))
+	totals := make([]int, len(sb.dirs))
+	for i, c := range set {
+		d := sb.folderOf[i]
+		if d < 0 || !free[d] {
+			continue
+		}
+		totals[d]++
+		_, next := segmentAt(w.items[c.index].x.Key, c.pos)
+		if shape, ok := w.below.shape(c.index, next); ok {
+			if shapes[d] == nil {
+				shapes[d] = map[string]int{}
+			}
+			if _, seen := shapes[d][shape]; seen || len(shapes[d]) < alikeShapes {
+				shapes[d][shape]++
+			}
+		}
+	}
+	support := map[string]int{}
+	for _, held := range shapes {
+		for shape := range held {
+			support[shape]++
+		}
+	}
+	// The core is what four in five of the folders hold: at least two shapes
+	// when at least one varies (or one shape varying in two places), or at
+	// least three non-descriptor static shapes so unrelated directories sharing
+	// boilerplate like README.md and Makefile stay separate.
+	core, variedCore, nonDescStatic := 0, 0, 0
+	for shape, k := range support {
+		if 5*k < 4*n {
+			delete(support, shape)
+			continue
+		}
+		marks := strings.Count(shape, mark)
+		core += 1 + min(1, marks/2)
+		if marks > 0 {
+			variedCore++
+		} else if !isDesc(shape) {
+			nonDescStatic++
+		}
+	}
+	if core < 2 || (variedCore == 0 && nonDescStatic < 3) {
+		return
+	}
+	var alike []int
+	for d, held := range shapes {
+		if totals[d] == 0 {
+			continue
+		}
+		inShapes, inFiles := 0, 0
+		for shape, count := range held {
+			if support[shape] > 0 {
+				inShapes++
+				inFiles += count
+			}
+		}
+		if inShapes > 0 && 2*inShapes >= len(support) && 2*inShapes >= len(held) && 2*inFiles >= totals[d] {
+			alike = append(alike, d)
+		}
+	}
+	if len(alike) < alikeFolders || 5*len(alike) < 4*n {
+		return
+	}
+	key := branchKey{rule: rule{Shape: markCategory, Category: anyCategory, HexMask: sb.mask}}
+	for _, d := range alike {
+		sb.dirs[d].key = key
+	}
+}
+
+// freeName reports whether folder name s may join anyCategory: it is not
+// hidden (dotfile), not a whole number, date, UUID, hex/commit ID, or
+// key=value partition, not a hex shard of a width in hexMask (or a
+// letter+digits short-hex counter), and not a descriptor.
+func freeName(s string, hexMask int) bool {
+	if s == "" || s[0] == '.' || commitToken(s) {
+		return false
+	}
+	if _, whole := wholeDirectory(s); whole {
+		return false
+	}
+	return categoryName(s, hexMask)
 }
 
 // siblings reads the names at set.

@@ -9,7 +9,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 ```json
 {
   "format": 4,
-  "algorithm_version": "sample-frozen-17",
+  "algorithm_version": "sample-frozen-18",
   "prefix": "",
   "rows": [
     {
@@ -54,7 +54,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 | Field | Type | Description |
 | --- | --- | --- |
 | `format` | `int` | Wire format version. Must equal `RulesFormat` (`4`). |
-| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-17"`). |
+| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-18"`). |
 | `prefix` | `string` | Scope folder prefix (`""` for root, or ending in `"/"` for a subdirectory). |
 | `rows` | `[]ruleJSON` | Frozen rules admitted to recount (at most 50). Each entry pairs a `rule` predicate with its `captures` names. |
 | `baseline` | `*[]ruleJSON` | Leaf-only rules counted beside `rows`. Required when repeated-folder and ordinary leaf rows coexist, optional (may be `null`) for folder-only rules, and rejected when no repeated-folder rows exist. |
@@ -70,6 +70,7 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 Each entry in `rows` (and `baseline`) contains a `rule` object with:
 
 - `segments`: array of segment rules (`literals` and optional `captures`, `category`, `hex_width`, `excluded_hex_widths`, `id_widths`) where `len(literals) == len(captures)+1`.
+  A `category` of `any` matches any non-hidden folder name that is not a whole number, date, UUID, hex/commit ID, `key=value` pair, excluded short-hex shard or letter+digits counter, or descriptor.
 - `alternative_segments` (optional): additional segment arrays folded into the same row.
 - `fixed`: per-capture fixed spellings (`""` where a capture is not fixed to one literal).
 - `folder` (optional): repeated-folder rule with `parent`, optional `key`, `inner` (`literal` or `own_name: true`), `tails` (`literals` and `tokens`), and either:
