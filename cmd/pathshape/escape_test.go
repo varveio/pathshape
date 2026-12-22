@@ -24,16 +24,17 @@ func TestCLIEscapesNames(t *testing.T) {
 		"two words":       "'two words'",
 		"it's":            `'it'\''s'`,
 		"写真 1":            "'写真 1'",
-		"a\x1b[31m'\\b\n": `$'a\x1b[31m\'\\b\x0a'`,
-		"a\u202eb":        `$'a\xe2\x80\xaeb'`,
-		"a\xffb":          `$'a\xffb'`,
+		"a\x1b[31m'\\b\n": `$'a\033[31m\'\\b\012'`,
+		"a\u202eb":        `$'a\342\200\256b'`,
+		"a\xffb":          `$'a\377b'`,
+		"a\x1bab":         `$'a\033ab'`,
 	} {
 		if got := shellQuoteArg(name); got != want || !termtext.Clean(got) {
 			t.Errorf("shellQuoteArg(%q) = %s, want %s", name, got, want)
 		}
 	}
 	if bash, err := exec.LookPath("bash"); err == nil && runtime.GOOS != "windows" {
-		for _, name := range []string{"a\x1b[31m'\\b\n", "a\u202eb 写", "a\xffb\x07"} {
+		for _, name := range []string{"a\x1b[31m'\\b\n", "a\u202eb 写", "a\xffb\x07", "a\x1bab"} {
 			got, err := exec.Command(bash, "-c", "printf %s "+shellQuoteArg(name)).Output()
 			if err != nil || string(got) != name {
 				t.Errorf("bash reads %s as %q, want %q (%v)", shellQuoteArg(name), got, name, err)
@@ -56,6 +57,21 @@ func TestCLIEscapesNames(t *testing.T) {
 	if code := run(context.Background(), []string{"-0", "--outside"}, strings.NewReader(in), &out, &errBuf); code != exitOK || out.String() != "odd\x1b[2J\nname\x00" {
 		t.Fatalf("exit=%d out=%q stderr=%s", code, out.String(), errBuf.String())
 	}
+
+	// A terminal gets escaped names even with -0.
+	origIsCharDevice := isCharDevice
+	isCharDevice = func(stream any) bool { return stream == &out }
+	defer func() { isCharDevice = origIsCharDevice }()
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"-0", "--outside"}, strings.NewReader(in), &out, &errBuf); code != exitOK {
+		t.Fatalf("tty -0 --outside exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "\x1b") || out.String() != `odd\u{1B}[2J\u{A}name`+"\x00" {
+		t.Fatalf("tty -0 --outside out=%q, want escaped name", out.String())
+	}
+	isCharDevice = origIsCharDevice
+
 	if runtime.GOOS == "windows" {
 		return
 	}
@@ -69,5 +85,21 @@ func TestCLIEscapesNames(t *testing.T) {
 	errBuf.Reset()
 	if code := run(context.Background(), []string{"--outside", dir}, nil, &out, &errBuf); code != exitOK || out.String() != "odd\x1b[2J\nname\n" || !strings.Contains(errBuf.String(), "use -0") {
 		t.Fatalf("exit=%d out=%q stderr=%q", code, out.String(), errBuf.String())
+	}
+
+	// Skipping an unreadable subdirectory escapes its name on stderr.
+	if os.Geteuid() != 0 {
+		blocked := filepath.Join(dir, "locked\x1b[31m")
+		if err := os.Mkdir(blocked, 0o000); err == nil {
+			defer os.Chmod(blocked, 0o755)
+			out.Reset()
+			errBuf.Reset()
+			if code := run(context.Background(), []string{"--json", dir}, nil, &out, &errBuf); code != exitOK {
+				t.Fatalf("unreadable subdir exit=%d stderr=%q", code, errBuf.String())
+			}
+			if strings.Contains(errBuf.String(), "\x1b") || !strings.Contains(errBuf.String(), `locked\u{1B}[31m`) {
+				t.Fatalf("unreadable subdir stderr=%q, want escaped warning", errBuf.String())
+			}
+		}
 	}
 }

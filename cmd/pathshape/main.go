@@ -159,7 +159,7 @@ func shellQuoteArg(s string) string {
 				b.WriteRune(r)
 			case r == utf8.RuneError && size == 1 || termtext.Unsafe(r):
 				for _, c := range []byte(s[i : i+size]) {
-					fmt.Fprintf(&b, `\x%02x`, c)
+					fmt.Fprintf(&b, `\%03o`, c)
 				}
 			default:
 				b.WriteRune(r)
@@ -543,7 +543,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		}
 		// Names are written as they are, for another program to read, except
 		// to a terminal, which would act on their control characters.
-		escape := delim != 0 && isCharDevice(stdout)
+		escape := isCharDevice(stdout)
 		var withNewline int64
 		bw := bufio.NewWriterSize(stdout, 64*1024)
 		var selectFP passFingerprint
@@ -578,7 +578,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 		if hasFP && selectFP != baseFP {
 			return errors.New("input changed while selecting paths")
 		}
-		if withNewline > 0 && !escape {
+		if withNewline > 0 && !escape && stderr != nil {
 			fmt.Fprintf(stderr, "note: %d selected path(s) contain newlines and span several lines; use -0 for NUL-delimited output\n", withNewline)
 		}
 		emitScanNotes(stderr, cfg, summary, loadedRules != nil, &notes)
@@ -922,8 +922,10 @@ func openSource(ctx context.Context, cfg cliConfig, stdin io.Reader, stderr io.W
 func isTerminal(r io.Reader) bool { return isCharDevice(r) }
 
 // isCharDevice reports whether stream is an open character device, as a
-// terminal is.
-func isCharDevice(stream any) bool {
+// terminal is. Replaced in tests to exercise terminal escaping without a PTY.
+var isCharDevice = defaultIsCharDevice
+
+func defaultIsCharDevice(stream any) bool {
 	f, ok := stream.(*os.File)
 	if !ok {
 		return false

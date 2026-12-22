@@ -21,6 +21,9 @@ func Unsafe(r rune) bool {
 // Escape writes each unsafe character of s as \u{hex}, and each byte that is
 // not UTF-8 as the replacement character.
 func Escape(s string) string {
+	if Clean(s) {
+		return s
+	}
 	var escaped strings.Builder
 	for _, r := range s {
 		if Unsafe(r) {
