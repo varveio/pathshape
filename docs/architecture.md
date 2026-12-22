@@ -27,7 +27,7 @@ Listing (directory walk, file, stdin, or parallel shards)
 
 ### Layer 1: Lexical tokenizer
 
-Each segment (directory name or file stem) is scanned independently into fixed and provisional lexical captures ([tokens.go](../tokens.go)). A recognized capture may still be pinned to a literal value later if only one spelling appears in the sample:
+Each segment (directory name or file stem) is scanned independently into fixed and provisional lexical captures ([tokens.go](../tokens.go)). Space, `_`, `-`, `.`, `=`, `@`, `+`, `~`, `,` and `#` separate the tokens of a name. A recognized capture may still be pinned to a literal value later if only one spelling appears in the sample:
 
 - **Fixed captures:** ISO dates (`YYYY-MM-DD`) and compact dates (`YYYYMMDD`) with years in 1900–2199, compact timestamps (which can include pre-1900 years), UUIDs, multi-digit ASCII numbers, multi-digit (or year/compact-date) space-preceded parenthesized or square-bracketed ASCII decimal counters in filenames, digits ending a short stem (up to five Unicode letters with no uppercase letters, such as `v1`, `chr1`, `café1`), `key=value` Hive-style partitions, and hexadecimal IDs of at least 8 characters containing a digit (with separate rules for commit hashes and corroborated IDs).
 - **Provisional captures:**
