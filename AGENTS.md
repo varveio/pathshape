@@ -46,6 +46,7 @@ make build        # CGO_ENABLED=0 static CLI build
 When modifying heuristics, field counting, or memory structures, also run:
 
 ```bash
+make quality      # scores 36 labeled layouts (also run by make check; tolerance 0.005)
 make sweep        # 35-case cliff, starvation, metamorphic & peak-RSS sweep
 ```
 
