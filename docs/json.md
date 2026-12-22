@@ -15,7 +15,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 
 ```json
 {
-  "scope_mode": "prefix",
+  "scope_mode": "subtree",
   "prefix": "warehouse/",
   "algorithm_version": "sample-frozen-17",
   "inference": {
@@ -37,7 +37,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
     {
       "rule": {
         "segments": [
-          { "literals": ["Report (", ").pdf"], "captures": ["number"] }
+          { "literals": ["Report (", ").pdf"], "captures": ["q"] }
         ],
         "fixed": [""]
       },
@@ -54,8 +54,9 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
           "multiple": true,
           "complete": true,
           "statistics": {
-            "distinct_count": 3,
-            "width": 1,
+            "fixed_width": 1,
+            "distinct": 3,
+            "integer_span": 3,
             "range_status": "complete",
             "missing_count": 0
           }
@@ -113,7 +114,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 
 ```json
 {
-  "scope_mode": "root",
+  "scope_mode": "subtree",
   "algorithm_version": "sample-estimate-10",
   "inference": {
     "sample_size": 65536,
@@ -122,7 +123,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
     "cap_reasons": ["sample_limit"],
     "estimate": {
       "eligible_file_count": 200000,
-      "heavy_file_count": 32,
+      "largest_file_count": 32,
       "uniform_sample_size": 65504,
       "covered_file_share": 0.9985
     }
