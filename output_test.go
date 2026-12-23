@@ -483,7 +483,7 @@ func TestAllPrintsEveryFigure(t *testing.T) {
 		"\n         22     8.3 MiB  working/",
 		"\n                .gz 22 files · 0 B | .gz.tbi 22 files · 0 B\n",
 		"\n  Outside all 9 patterns: 35 files · 80.3 GiB\n",
-		"\n  Outside, e.g. 1000G_2504_high_coverage.sequence.index (947.8 KiB), additional_698_related/1000G_698_related_high_coverage.sequence.index (286.1 KiB), working/20201028_3202_raw_GT_with_annot/20201028_CCDG_14151_B01_GRM_WGS_2020-08-05_chrX.recalibrated_variants.vcf.gz (56.5 GiB)\n",
+		"\n  Outside, e.g. 1000G_2504_high_coverage.sequence.index (947.8 KiB), additional_698_related/1000G_698_related_high_coverage.sequence.index (286.1 KiB), additional_698_related/20130606_g1k_3202_samples_ped_population.txt (95.2 KiB), additional_698_related/20200526_1000G_2504plus698_high_cov_data_reuse_README.txt (2.3 KiB), working/20201028_3202_phased/1000G_2020Oct26_NYGC_Phasing_README.pdf (15.8 KiB), working/20201028_3202_phased/1000G_NYGC_phasing_CHANGE_LOG.pdf (30.2 KiB), working/20201028_3202_phased/CCDG_14151_B01_GRM_WGS_2020-08-05_chrX.filtered.eagle2-phased.v2.vcf.gz (0 B), working/20201028_3202_raw_GT_with_annot/20201028_CCDG_14151_B01_GRM_WGS_2020-08-05_chrX.recalibrated_variants.vcf.gz (56.5 GiB)\n",
 		"\n                         e.g. data/ERR3239276/NA06985.final.cram\n",
 		"\n                in the .cram.crai files:\n",
 		"\n                Field 1 · COUNTER · 22 distinct · range 1..22 (complete) · top values 1 (1 file), 10 (1 file), 11 (1 file), 12 (1 file), 13 (1 file)\n",
@@ -1260,7 +1260,7 @@ func TestSummarizeFromSample(t *testing.T) {
 // show, and whose JSON, encoded, has only what a sample can prove.
 func checkEstimate(t *testing.T, s Summary, encoded string) {
 	t.Helper()
-	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-11" {
+	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-12" {
 		t.Fatalf("unlabeled estimate: %+v", s.Inference)
 	}
 	var sum float64
@@ -2345,5 +2345,174 @@ func TestFullFoldersViewIncludesNotableBranchBeyondCap(t *testing.T) {
 	}
 	if !strings.Contains(joined, "FOLDER (32 of more than 32)") {
 		t.Fatalf("expected heading with 32 folders, got:\n%s", joined)
+	}
+}
+
+func TestShowOutsideAndDescriptors(t *testing.T) {
+	var keys []Example
+	for i := 1; i <= 100; i++ {
+		keys = append(keys, Example{Key: fmt.Sprintf("data/part-%04d.parquet", i), Size: 1024})
+	}
+	// 6 distinct descriptor basenames at root (outside patterns).
+	descNames := []string{"COPYING", "LICENSE", "README.md", "dataset_config.yaml", "dataset_description.json", "manifest.json"}
+	for i, name := range descNames {
+		keys = append(keys, Example{Key: name, Size: int64(100 + i)})
+	}
+	// 12 distinct shallow root outliers (unique stems/extensions so no pattern forms).
+	shallowNames := []string{
+		"alpha.yaml", "bravo.json", "charlie.txt", "delta.csv",
+		"echo.toml", "foxtrot.xml", "golf.ini", "hotel.cfg",
+		"india.tsv", "juliet.md", "kilo.log", "lima.sql",
+	}
+	for i, name := range shallowNames {
+		keys = append(keys, Example{Key: name, Size: int64(200 + i)})
+	}
+	// 20 distinct deep large outliers so looseSampleSize (32) has 16 shallow + 16 big.
+	deepNames := []string{
+		"amber.tar", "basil.zip", "cedar.gz", "dusk.bz2", "ember.xz",
+		"fjord.zst", "grove.bin", "haven.dat", "ivory.img", "jasper.iso",
+		"kelp.raw", "larch.h5", "maple.nc", "noble.tif", "olive.bam",
+		"pearl.cram", "quartz.vcf", "ridge.fgb", "slate.pdf", "topaz.db",
+	}
+	for i, name := range deepNames {
+		keys = append(keys, Example{Key: "deep/sub/" + name, Size: int64(10_000_000 - i*1000)})
+	}
+
+	s, err := Compute(context.Background(), fromRows(keys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Outside.Sample) != looseSampleSize {
+		t.Fatalf("len(Outside.Sample) = %d, want %d", len(s.Outside.Sample), looseSampleSize)
+	}
+	if len(s.DescriptorFiles) != len(descNames) {
+		t.Fatalf("len(DescriptorFiles) = %d, want %d", len(s.DescriptorFiles), len(descNames))
+	}
+
+	render := func(opts TableOptions) string {
+		var out strings.Builder
+		if err := WriteTable(&out, s, "bucket", "", opts); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	// Default output stays compact without outside examples or descriptor line.
+	def := render(TableOptions{})
+	if strings.Contains(def, "Outside, e.g.") || strings.Contains(def, "README, LICENSE") {
+		t.Fatalf("default report unexpectedly printed outside or descriptor details:\n%s", def)
+	}
+
+	// ShowOutside > 0 prints requested count even without All, keeping the largest remaining entry.
+	show12 := render(TableOptions{ShowOutside: 12})
+	if strings.Contains(show12, "README, LICENSE") {
+		t.Fatalf("ShowOutside without All should not print descriptor summary line:\n%s", show12)
+	}
+	var outsideLine string
+	for _, line := range strings.Split(show12, "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			outsideLine = line
+			break
+		}
+	}
+	if outsideLine == "" {
+		t.Fatalf("ShowOutside=12 missing Outside, e.g. line:\n%s", show12)
+	}
+	items := strings.Split(strings.TrimPrefix(outsideLine, "  Outside, e.g. "), ", ")
+	if len(items) != 12 {
+		t.Fatalf("ShowOutside=12 listed %d items, want 12: %q", len(items), outsideLine)
+	}
+	if !strings.Contains(outsideLine, "README.md") || !strings.Contains(outsideLine, "deep/sub/amber.tar") {
+		t.Fatalf("ShowOutside=12 missing README.md or largest outlier: %q", outsideLine)
+	}
+
+	// ShowOutside=1 prints only the first entry.
+	show1 := render(TableOptions{ShowOutside: 1})
+	if !strings.Contains(show1, "  Outside, e.g. COPYING (100 B)\n") {
+		t.Fatalf("ShowOutside=1 unexpected:\n%s", show1)
+	}
+
+	// ShowOutside above retained sample prints all retained entries cleanly.
+	showAllRetained := render(TableOptions{ShowOutside: 100})
+	for _, line := range strings.Split(showAllRetained, "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			got := strings.Split(strings.TrimPrefix(line, "  Outside, e.g. "), ", ")
+			if len(got) != looseSampleSize {
+				t.Fatalf("ShowOutside=100 listed %d items, want %d", len(got), looseSampleSize)
+			}
+		}
+	}
+
+	// ShowOutside respects terminal width by wrapping onto continuation lines.
+	wrapped := render(TableOptions{ShowOutside: 12, Width: 80})
+	for _, line := range strings.Split(strings.TrimSuffix(wrapped, "\n"), "\n") {
+		if cells(line) > 80 {
+			t.Fatalf("ShowOutside wrapped line exceeded 80 cells (%d): %q", cells(line), line)
+		}
+	}
+	if !strings.Contains(wrapped, "deep/sub/amber.tar") || !strings.Contains(wrapped, "\n    ") {
+		t.Fatalf("ShowOutside at width 80 did not wrap cleanly:\n%s", wrapped)
+	}
+
+	// All shows 8 outside examples and up to 5 descriptor files.
+	allOut := render(TableOptions{All: true})
+	var allOutside, allDesc string
+	for _, line := range strings.Split(allOut, "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			allOutside = line
+		}
+		if strings.HasPrefix(line, "  README, LICENSE") {
+			allDesc = line
+		}
+	}
+	if got := strings.Split(strings.TrimPrefix(allOutside, "  Outside, e.g. "), ", "); len(got) != allOutsideLimit {
+		t.Fatalf("All=true listed %d outside items, want %d: %q", len(got), allOutsideLimit, allOutside)
+	}
+	if !strings.Contains(allOutside, "deep/sub/amber.tar") {
+		t.Fatalf("All=true missing largest outlier: %q", allOutside)
+	}
+	_, descExamples, hasDescEx := strings.Cut(allDesc, " · e.g. ")
+	if !hasDescEx {
+		t.Fatalf("All=true missing descriptor examples: %q", allDesc)
+	}
+	if got := strings.Split(descExamples, ", "); len(got) != allDescriptorLimit {
+		t.Fatalf("All=true listed %d descriptor examples, want %d: %q", len(got), allDescriptorLimit, allDesc)
+	}
+
+	// All + ShowOutside overrides All's default of 8.
+	allShow15 := render(TableOptions{All: true, ShowOutside: 15})
+	for _, line := range strings.Split(allShow15, "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			if got := strings.Split(strings.TrimPrefix(line, "  Outside, e.g. "), ", "); len(got) != 15 {
+				t.Fatalf("All+ShowOutside=15 listed %d items, want 15", len(got))
+			}
+		}
+	}
+
+	// Folders view (forced or abstaining) also honors ShowOutside.
+	foldersOut := render(TableOptions{View: ViewFolders, ShowOutside: 5})
+	if !strings.Contains(foldersOut, "  Outside, e.g. ") || !strings.Contains(foldersOut, "deep/sub/amber.tar") {
+		t.Fatalf("ViewFolders with ShowOutside=5 missing outside line:\n%s", foldersOut)
+	}
+
+	// Hostile control sequences in outside names and empty descriptor Nearest are handled safely.
+	synthetic := Summary{
+		Total:       Measure{Count: 3, Size: 300},
+		Outside:     OutsideSummary{Measure: Measure{Count: 3, Size: 300}, Sample: []Example{{Key: "bad\x1b[31m.txt", Size: 100}}},
+		Descriptors: Measure{Count: 2, Size: 200},
+		DescriptorFiles: []NamedMeasure{
+			{Name: "LICENSE", Nearest: "", Kind: "descriptor", Measure: Measure{Count: 1, Size: 100}},
+			{Name: "README.md", Nearest: "docs/README.md", Kind: "descriptor", Measure: Measure{Count: 1, Size: 100}},
+		},
+	}
+	var synthOut strings.Builder
+	if err := WriteTable(&synthOut, synthetic, "hostile", "", TableOptions{All: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(synthOut.String(), "\x1b") {
+		t.Fatalf("un-escaped ANSI escape in outside output: %q", synthOut.String())
+	}
+	if !strings.Contains(synthOut.String(), " · e.g. docs/README.md\n") {
+		t.Fatalf("descriptor line did not skip empty Nearest:\n%s", synthOut.String())
 	}
 }

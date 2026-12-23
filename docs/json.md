@@ -17,7 +17,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 {
   "scope_mode": "subtree",
   "prefix": "warehouse/",
-  "algorithm_version": "sample-frozen-18",
+  "algorithm_version": "sample-frozen-19",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",
@@ -103,7 +103,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 - **`outside` (`OutsideSummary`):** Every entry not owned by a row in `top`, including entries matched by omitted rows (beyond the 15-group limit) and ineligible keys.
   - `unnamed_count` counts ineligible keys whose names are never printed (empty keys, invalid UTF-8, and zero-byte trailing-slash object-store folder markers).
   - `folder_marker_count` (omitted when `0`) counts zero-byte trailing-slash folder markers (e.g., `"logs/"` with size `0`). These markers stay in `descriptive_totals` and `outside` for exact object accounting, and are excluded from the abstention denominator.
-  - `sample` holds up to 8 representative outside entries (`name_omitted: true` with `key: null` when a key was omitted for length or validity).
+  - `sample` holds up to 32 representative outside entries (up to 16 shallowest/descriptor-first and up to 16 largest; `name_omitted: true` with `key: null` when a key was omitted for length or validity).
 - **`abstain` (`bool`):** `true` when the selected rows repeat fewer than half of the non-marker files or cover less than a quarter of known bytes. Even when `abstain` is `true`, `top` still contains any rows found (which is how `--patterns` / `--all` display them). Check `abstain` before presenting `top` as a summary of the scope.
 - **`inference.capped` and `inference.cap_reasons`:** Sorted list of any bounds or fallbacks reached (`sample_limit`, `model_limit`, `field_limit`, `key_length`, `depth_limit`, `folder_sibling_limit`, `folder_work_limit`, `ambiguous_title`, `folder_rules_dropped`, `folder_overlap`). Consumers should accept unknown reason strings.
 - **`shared_file_identities` (`bool`, omitted when `false`):** Present on POSIX `ComputeFilesystem` summaries when a hard-linked inode appears in more than one row (or in both a row and `outside`), meaning row counts are not strictly additive against deduplicated scope totals. See [FilesystemScan and hard-link accounting](library.md#filesystemscan-and-hard-link-accounting).
@@ -115,7 +115,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 ```json
 {
   "scope_mode": "subtree",
-  "algorithm_version": "sample-estimate-11",
+  "algorithm_version": "sample-estimate-12",
   "inference": {
     "sample_size": 65536,
     "method": "sample_estimate",

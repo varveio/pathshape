@@ -52,7 +52,8 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--outside` | `false` | Print the exact paths falling in `Outside` (unmatched or claimed by omitted rules; NUL-delimited with `-0`). |
 | `--estimate` | `false` | Single-pass sampled estimate without a second pass. |
 | `--workers N` | `1` | Concurrent recount lanes (`>= 1`, capped at `2 * GOMAXPROCS`; past 4,096 immediate folders, per-folder route capping can affect displayed row selection while per-rule counts stay exact). |
-| `--all` | `false` | Show all retained pattern groups (up to 15) and retained immediate folders (up to 32) without folding smaller rows. |
+| `--all` | `false` | Show all retained pattern groups (up to 15) and retained immediate folders (up to 32) without folding smaller rows, plus up to 8 outside examples and up to 5 descriptor files. |
+| `--show-outside N` | `0` | Show up to `N` representative outside-pattern filenames (from `Outside.Sample`, up to 32 retained) in the table, even without `--all`, or override `--all`'s default outside display count. |
 | `--fields` | `false` | Show per-field profiles (ranges, continuity, and observed values) beneath each pattern. |
 | `--folders` | `false` | Show immediate folders instead of patterns. |
 | `--patterns` | `false` | Show learned patterns even when the summary abstains. |
@@ -70,8 +71,8 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 - `-0` / `--null` works with every `--input` except `s3-ls`; with `auto` (default) it reads plain paths.
 - When combining `--prefix` with `--rules`, a nonempty `--prefix` must match the prefix stored in the rules file.
 - `--select` and `--outside` write names unchanged to a file or pipe, with a stderr note when a newline-delimited name holds a newline (use `-0`). On a terminal they escape control characters.
-- `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--all`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
-- `--emit-rules -` cannot be combined with `--json`, `--explain`, `--all`, `--fields`, `--folders`, or `--patterns`.
+- `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--all`, `--show-outside`, `--fields`, `--folders`, `--patterns`, or `--emit-rules -`.
+- `--emit-rules -` cannot be combined with `--json`, `--explain`, `--all`, `--show-outside`, `--fields`, `--folders`, or `--patterns`.
 
 ## Output
 
@@ -88,7 +89,7 @@ Excerpt of the `Summary` JSON produced:
 
 ```json
 {
-  "algorithm_version": "sample-frozen-18",
+  "algorithm_version": "sample-frozen-19",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",

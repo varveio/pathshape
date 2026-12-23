@@ -1153,3 +1153,94 @@ func TestCLINullDelimitedSizes(t *testing.T) {
 		t.Fatalf("key-size with tab in first key total=%+v, want 2 files of 300 bytes", ks.Total)
 	}
 }
+
+func TestShowOutsideFlag(t *testing.T) {
+	var sb strings.Builder
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&sb, "1024\tdata/part-%04d.parquet\n", i)
+	}
+	for i, name := range []string{"COPYING", "LICENSE", "README.md", "dataset_config.yaml", "dataset_description.json", "manifest.json"} {
+		fmt.Fprintf(&sb, "%d\t%s\n", 100+i, name)
+	}
+	for i, name := range []string{"alpha.yaml", "bravo.json", "charlie.txt", "delta.csv", "echo.toml", "foxtrot.xml", "golf.ini", "hotel.cfg", "india.tsv", "juliet.md"} {
+		fmt.Fprintf(&sb, "%d\t%s\n", 500+i, name)
+	}
+	fmt.Fprintf(&sb, "%d\tdeep/huge_outlier.bin\n", 9_000_000)
+	listing := sb.String()
+
+	// Default table omits outside examples and descriptor summary line.
+	var out, errBuf bytes.Buffer
+	if code := run(context.Background(), []string{"--input", "size-key"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
+		t.Fatalf("default exit=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "Outside, e.g.") {
+		t.Fatalf("default output should not list outside examples:\n%s", out.String())
+	}
+
+	// --show-outside 10 shows 10 outside entries without --all.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--input", "size-key", "--show-outside", "10"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
+		t.Fatalf("--show-outside 10 exit=%d stderr=%s", code, errBuf.String())
+	}
+	var outsideLine string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			outsideLine = line
+			break
+		}
+	}
+	if outsideLine == "" {
+		t.Fatalf("--show-outside 10 missing Outside, e.g. line:\n%s", out.String())
+	}
+	if items := strings.Split(strings.TrimPrefix(outsideLine, "  Outside, e.g. "), ", "); len(items) != 10 {
+		t.Fatalf("--show-outside 10 printed %d items, want 10: %q", len(items), outsideLine)
+	}
+	if !strings.Contains(outsideLine, "README.md") || !strings.Contains(outsideLine, "deep/huge_outlier.bin") {
+		t.Fatalf("--show-outside 10 missing expected files: %q", outsideLine)
+	}
+
+	// --all --show-outside 12 overrides --all's default of 8 and prints up to 5 descriptors.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--input", "size-key", "--all", "--show-outside", "12"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
+		t.Fatalf("--all --show-outside 12 exit=%d stderr=%s", code, errBuf.String())
+	}
+	var allOutside, allDesc string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "  Outside, e.g. ") {
+			allOutside = line
+		}
+		if strings.HasPrefix(line, "  README, LICENSE") {
+			allDesc = line
+		}
+	}
+	if items := strings.Split(strings.TrimPrefix(allOutside, "  Outside, e.g. "), ", "); len(items) != 12 {
+		t.Fatalf("--all --show-outside 12 printed %d items, want 12: %q", len(items), allOutside)
+	}
+	_, descEx, ok := strings.Cut(allDesc, " · e.g. ")
+	if !ok || len(strings.Split(descEx, ", ")) != 5 {
+		t.Fatalf("--all descriptor line unexpected: %q", allDesc)
+	}
+
+	// Invalid flag values and combinations return exitUsage.
+	for _, bad := range [][]string{
+		{"--show-outside", "-1"},
+		{"--outside", "--show-outside", "5"},
+		{"--select", "1", "--show-outside", "5"},
+		{"--emit-rules", "-", "--show-outside", "5"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), bad, strings.NewReader(listing), &out, &errBuf); code != exitUsage {
+			t.Fatalf("%v exit=%d, want %d (stderr=%s)", bad, code, exitUsage, errBuf.String())
+		}
+	}
+
+	// --help documents --show-outside.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.Contains(out.String(), "--show-outside") {
+		t.Fatalf("--help exit=%d missing --show-outside:\n%s", code, out.String())
+	}
+}
