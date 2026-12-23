@@ -96,7 +96,7 @@ See [Exact recount and field evidence](architecture.md#exact-recount-and-field-e
 
 ### Single-pass estimate (`Rules.Summarize`)
 
-If you cannot replay the input, call `rules.Summarize(ctx, sampler)` with the unchanged sampler used to learn the rules. When `sampler.Complete()` is true, it recounts the retained entries exactly and leaves `Summary.Inference.Estimate` nil. Otherwise it estimates file shares and sets `Summary.Inference.Estimate`.
+If you cannot replay the input, call `rules.Summarize(ctx, sampler)` with the unchanged sampler used to learn the rules. When `sampler.Complete()` is true, it recounts the retained entries exactly and leaves `Summary.Inference.Estimate` nil. Otherwise it computes stratified estimates of file shares (and byte shares when all sizes are known and eligible files hold bytes) and sets `Summary.Inference.Estimate`.
 
 A sampler becomes incomplete when the total entry count exceeds its configured limit or an ineligible key exceeds 4 KiB.
 

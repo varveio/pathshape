@@ -15,10 +15,11 @@ import (
 )
 
 // Estimate says what a summary estimated from a sample rests on
-// (Rules.Summarize). A row's share of the scope's files is its heavy
-// files, counted, and its other eligible files, expanded from a uniform
-// sample of them to their exact number. The scope's totals and largest
-// files are counted; no byte share is estimated.
+// (Rules.Summarize). A row's share of the scope's files (and bytes, when all
+// sizes are known and eligible files hold bytes) is its heavy files, counted,
+// and its other eligible files, expanded from a uniform sample of them to
+// their exact count. The scope's totals and largest files are counted; byte
+// shares are nil when sizes are unknown, partial, or zero.
 type Estimate struct {
 	// Eligible counts the scope's files whose names, as fed, take part.
 	Eligible int64 `json:"eligible_file_count"`
@@ -32,6 +33,11 @@ type Estimate struct {
 	// Covered is the estimated share of the scope's files in the rows
 	// shown, at most 1.
 	Covered float64 `json:"covered_file_share"`
+
+	// CoveredBytes is the estimated share of the scope's bytes in the rows
+	// shown, at most 1, and nil when total or eligible bytes are unknown,
+	// partial, or zero.
+	CoveredBytes *float64 `json:"covered_byte_share,omitempty"`
 }
 
 // Summarize summarizes the scope of r from s, the Sampler r was learned
@@ -41,18 +47,18 @@ type Estimate struct {
 // it is what Compute gives for the scope when its files are read in key
 // order, and Inference.Estimate is nil.
 //
-// Otherwise the summary is an estimate of the files in rows of file names
-// alone: Inference.Method is sample_estimate, Inference.Estimate says what
-// it rests on and Version names the estimate. A sample cannot prove which
+// Otherwise the summary is an estimate of the rows of file names alone:
+// Inference.Method is sample_estimate, Inference.Estimate says what it
+// rests on and Version names the estimate. A sample cannot prove which
 // files a repeated folder holds, so an estimate has no repeated-folder
 // row. It sets Scope, Version, Inference, Total and Largest, which are
 // counted; Distinct; Top, each row with its rule, template, group, real
-// examples, its fields' position, name and type, and Row.Share, its
-// estimated share of the scope's files; and Outside.Unnamed, counted as fed.
-// Whether the rows describe the scope is not decided: it weighs bytes,
-// which an estimate does not, and files alone can mislead, as a layout of
-// small logs holding most files and few bytes would. Abstain is false and
-// says nothing. A capture is a literal of the template only where the rule
+// examples, its fields' position, name and type, Row.Share (its estimated
+// share of the scope's files), and Row.ByteShare (its estimated share of
+// the scope's bytes when all sizes are known and eligible files hold
+// bytes, or nil otherwise); and Outside.Unnamed, counted as fed. Whether
+// the rows describe the scope is not decided: Abstain is false and says
+// nothing. A capture is a literal of the template only where the rule
 // fixes it, and rows are grouped on what they show. Every other field is
 // zero and is not a figure.
 func (r *Rules) Summarize(ctx context.Context, s *Sampler) (Summary, error) {
@@ -191,17 +197,31 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 	for why := range s.reasons {
 		state.reasons[why] = true
 	}
+	estimateBytes := !s.files.Sizeless() && !s.files.Partial() && s.files.Size > 0 && s.eligible.Size > 0
+	var sumRankBytes float64
 	for i := range state.models {
 		t := &state.models[i]
 		if t.m.Count == 0 {
 			continue
 		}
-		// A row holds at least the files sampled in it. Its measure has
-		// whole files and no bytes, so that no choice weighs bytes.
+		// A row holds at least the files sampled in it. When sizes are
+		// complete and eligible files hold bytes, compute stratified
+		// Horvitz-Thompson byte estimates and carry them temporarily in t.m
+		// so finish() ranks rows and groups by both files and bytes;
+		// Row.Measure is cleared before returning the estimate Summary.
 		h := heavyState.models[i].m.Count
 		t.files = min(float64(h)+float64(t.m.Count-h)*expansion, float64(s.eligible.Count))
 		n := max(int64(math.Round(t.files)), t.m.Count)
-		t.m = Measure{Count: n, Unsized: n}
+		if estimateBytes {
+			hb := heavyState.models[i].m.Size
+			rb := t.m.Size - hb
+			t.bytes = min(max(float64(hb)+float64(rb)*expansion, float64(hb)), float64(s.eligible.Size))
+			sumRankBytes += t.bytes
+			b := min(max(int64(math.Round(t.bytes)), hb), s.eligible.Size)
+			t.m = Measure{Count: n, Size: b}
+		} else {
+			t.m = Measure{Count: n, Unsized: n}
+		}
 		t.members, t.stats, t.equal = nil, nil, nil
 		// A sample cannot show that a capture the rule leaves free is the
 		// same in every file, nor its values.
@@ -209,6 +229,16 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		for j, f := range t.fields {
 			if j >= len(fixed) || fixed[j] == "" {
 				t.fields[j] = Evidence{Type: f.Type, Name: f.Name, Multiple: true}
+			}
+		}
+	}
+	if estimateBytes && sumRankBytes > float64(math.MaxInt64/2) {
+		if scale := float64(s.eligible.Size) / sumRankBytes; scale < 1 {
+			for i := range state.models {
+				t := &state.models[i]
+				if t.m.Count > 0 {
+					t.m.Size = int64(math.Floor(float64(t.m.Size) * scale))
+				}
 			}
 		}
 	}
@@ -228,23 +258,39 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		}
 		return min(files/float64(summary.Total.Count), 1)
 	}
-	var covered float64
+	byteShare := func(bytes float64) float64 {
+		if summary.Total.Size == 0 {
+			return 0
+		}
+		return min(min(bytes, float64(s.eligible.Size))/float64(summary.Total.Size), 1)
+	}
+	var covered, coveredBytes float64
 	for _, rows := range [][]Row{summary.Top, summary.Omitted} {
 		for i := range rows {
 			row := &rows[i]
 			row.Share = new(share(row.estimated))
+			if estimateBytes {
+				row.ByteShare = new(byteShare(row.estimatedBytes))
+			}
 			row.Measure, row.instance = Measure{}, 0
 		}
 	}
 	for _, row := range summary.Top {
 		covered += row.estimated
+		if estimateBytes {
+			coveredBytes += min(row.estimatedBytes, float64(s.eligible.Size))
+		}
 	}
-	summary.Inference.Estimate = &Estimate{
+	est := &Estimate{
 		Eligible: s.eligible.Count,
 		Heavy:    int64(len(s.heavy)),
 		Uniform:  int64(others),
 		Covered:  share(covered),
 	}
+	if estimateBytes {
+		est.CoveredBytes = new(byteShare(coveredBytes))
+	}
+	summary.Inference.Estimate = est
 	if summary.Largest, err = r.largest(s); err != nil {
 		return Summary{}, err
 	}
@@ -307,16 +353,17 @@ func (s Summary) MarshalJSON() ([]byte, error) {
 		Type     string  `json:"type"`
 	}
 	type row struct {
-		Rule     *Predicate `json:"rule,omitempty"`
-		Template string     `json:"template"`
-		Share    *float64   `json:"estimated_file_share"`
-		Group    int        `json:"group"`
-		Fields   []field    `json:"fields"`
-		Examples []string   `json:"examples"`
+		Rule      *Predicate `json:"rule,omitempty"`
+		Template  string     `json:"template"`
+		Share     *float64   `json:"estimated_file_share"`
+		ByteShare *float64   `json:"estimated_byte_share,omitempty"`
+		Group     int        `json:"group"`
+		Fields    []field    `json:"fields"`
+		Examples  []string   `json:"examples"`
 	}
 	rows := make([]row, len(s.Top))
 	for i, r := range s.Top {
-		rows[i] = row{Rule: r.Rule, Template: r.Template, Share: r.Share, Group: r.Group, Fields: make([]field, len(r.Fields)), Examples: r.Examples}
+		rows[i] = row{Rule: r.Rule, Template: r.Template, Share: r.Share, ByteShare: r.ByteShare, Group: r.Group, Fields: make([]field, len(r.Fields)), Examples: r.Examples}
 		for j, f := range r.Fields {
 			rows[i].Fields[j] = field{f.Position, f.Name, f.Type}
 		}
@@ -345,9 +392,10 @@ type tally struct {
 	// members counts a repeated-folder row's files by member folder.
 	members map[string]int64
 
-	// files is an estimate's files in the row, unrounded; m counts them
-	// rounded (Rules.Summarize).
+	// files and bytes are an estimate's files and bytes in the row, unrounded;
+	// m holds the rounded figures during finish (Rules.Summarize).
 	files float64
+	bytes float64
 }
 
 type capturePair struct {
@@ -458,6 +506,7 @@ func (t *tally) merge(b *tally) {
 
 	addM(&t.m, b.m)
 	t.files += b.files
+	t.bytes += b.bytes
 	for member, n := range b.members {
 		if t.members == nil {
 			t.members = map[string]int64{}

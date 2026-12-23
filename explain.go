@@ -64,8 +64,13 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 	switch {
 	case s.Inference.Estimate != nil:
 		est := s.Inference.Estimate
-		fmt.Fprintf(&b, "estimated from incomplete sample (eligible=%s, heavy=%s, uniform=%s, est_file_coverage=%s)\n",
-			count(est.Eligible), count(est.Heavy), count(est.Uniform), formatEstimateShare(est.Covered))
+		if est.CoveredBytes != nil {
+			fmt.Fprintf(&b, "estimated from incomplete sample (eligible=%s, heavy=%s, uniform=%s, est_file_coverage=%s, est_byte_coverage=%s)\n",
+				count(est.Eligible), count(est.Heavy), count(est.Uniform), formatEstimateShare(est.Covered), formatEstimateShare(*est.CoveredBytes))
+		} else {
+			fmt.Fprintf(&b, "estimated from incomplete sample (eligible=%s, heavy=%s, uniform=%s, est_file_coverage=%s)\n",
+				count(est.Eligible), count(est.Heavy), count(est.Uniform), formatEstimateShare(est.Covered))
+		}
 	case s.Total.Count == 0:
 		b.WriteString("empty scope (0 files)\n")
 	case s.Abstain:
@@ -101,13 +106,22 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		fmt.Fprintf(&b, "  Selected groups (%d):\n", len(groups))
 		for gi, g := range groups {
 			if s.Inference.Estimate != nil {
-				var gShare float64
+				var gShare, gByteShare float64
+				hasBytes := false
 				for _, row := range g.rows {
 					if row.Share != nil {
 						gShare += *row.Share
 					}
+					if row.ByteShare != nil {
+						gByteShare += *row.ByteShare
+						hasBytes = true
+					}
 				}
-				fmt.Fprintf(&b, "    %d. %s  [%s est]\n", gi+1, g.title, formatEstimateShare(min(gShare, 1)))
+				if hasBytes {
+					fmt.Fprintf(&b, "    %d. %s  [%s files, %s bytes est]\n", gi+1, g.title, formatEstimateShare(min(gShare, 1)), formatEstimateShare(min(gByteShare, 1)))
+				} else {
+					fmt.Fprintf(&b, "    %d. %s  [%s est]\n", gi+1, g.title, formatEstimateShare(min(gShare, 1)))
+				}
 			} else {
 				sz := "unknown"
 				if !g.measure.Sizeless() {
@@ -126,7 +140,11 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		fmt.Fprintf(&b, "  Omitted patterns (%d discovered beyond top-%d display limit):\n", len(s.Omitted), TemplateMaxRows)
 		for _, row := range s.Omitted {
 			if s.Inference.Estimate != nil && row.Share != nil {
-				fmt.Fprintf(&b, "    - %s  [%s est]\n", terminalPath(row.Display()), formatEstimateShare(*row.Share))
+				if row.ByteShare != nil {
+					fmt.Fprintf(&b, "    - %s  [%s files, %s bytes est]\n", terminalPath(row.Display()), formatEstimateShare(*row.Share), formatEstimateShare(*row.ByteShare))
+				} else {
+					fmt.Fprintf(&b, "    - %s  [%s est]\n", terminalPath(row.Display()), formatEstimateShare(*row.Share))
+				}
 			} else {
 				fmt.Fprintf(&b, "    - %s  [%s]\n", terminalPath(row.Display()), files(row.Measure.Count))
 			}

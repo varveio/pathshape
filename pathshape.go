@@ -213,12 +213,20 @@ type Row struct {
 	// (Rules.Summarize), and nil where Measure counts them.
 	Share *float64 `json:"estimated_file_share,omitempty"`
 
+	// ByteShare is an estimate's share of the scope's bytes in the row
+	// (Rules.Summarize), and nil where Measure counts them or where total or
+	// eligible bytes are unknown, partial, or zero.
+	ByteShare *float64 `json:"estimated_byte_share,omitempty"`
+
 	// instance is, for a repeated-folder row, the files of its largest
 	// member folder, and 0 for a row of file names (repeats).
 	instance int64
 
 	// estimated is an estimate's files in the row, unrounded.
 	estimated float64
+
+	// estimatedBytes is an estimate's bytes in the row, unrounded.
+	estimatedBytes float64
 }
 
 // Display renders the observed field ranges and small code sets for a table row.

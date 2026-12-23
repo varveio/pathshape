@@ -563,9 +563,10 @@ func TestEstimateCoversAtMostEveryFile(t *testing.T) {
 	}
 }
 
-// A layout that holds most files and few bytes is estimated by its files
-// alone. The largest files outside it, sampled or not, change nothing,
-// and neither does a file of unknown size: no byte share is estimated.
+// File-share estimation does not depend on file sizes or unknown sizes. When
+// all sizes are known, ByteShare exposes how little of the bytes the small
+// files hold; when any file has UnknownLength, ByteShare and CoveredBytes stay
+// nil.
 func TestEstimateIgnoresBytes(t *testing.T) {
 	layout := func(sizes func(i int) int64) []file {
 		var files []file
@@ -596,7 +597,272 @@ func TestEstimateIgnoresBytes(t *testing.T) {
 		}
 	}
 	if *rowOf(t, plain, template).Share != *rowOf(t, odd, template).Share {
-		t.Fatal("bytes changed the estimate")
+		t.Fatal("bytes changed the file share estimate")
+	}
+	plainRow := rowOf(t, plain, template)
+	if plainRow.ByteShare == nil || *plainRow.ByteShare <= 0 || *plainRow.ByteShare > 0.01 {
+		t.Fatalf("plain byte share %v, want small positive share (~0.003)", plainRow.ByteShare)
+	}
+	if oddRow := rowOf(t, odd, template); oddRow.ByteShare != nil || odd.Inference.Estimate.CoveredBytes != nil {
+		t.Fatalf("partial sizes must leave ByteShare and CoveredBytes nil: row=%v covered=%v", oddRow.ByteShare, odd.Inference.Estimate.CoveredBytes)
+	}
+}
+
+// Skewed byte distributions: small log files hold most files while huge data
+// files hold ~95%+ of bytes. Stratified byte estimation exposes the heavy byte
+// pattern accurately and retains it in Top even past TemplateMaxRows families.
+func TestEstimateSkewedByteShares(t *testing.T) {
+	t.Run("heavy_stratum_ranks_and_exposes_bytes_past_row_limit", func(t *testing.T) {
+		var files []file
+		// 16 distinct small log families (> TemplateMaxRows = 15) with distinct
+		// literal stems so they do not merge into a single family: 80,000 tiny
+		// files (~80 MiB total, ~99.98% of files, ~3.7% of bytes).
+		services := []string{
+			"auth", "billing", "catalog", "dispatch",
+			"events", "frontend", "gateway", "health",
+			"ingest", "jobs", "kafka", "ledger",
+			"metrics", "notify", "orders", "payments",
+		}
+		for idx, svc := range services {
+			for i := range 5000 {
+				files = append(files, file{
+					key:  fmt.Sprintf("%s/%s-log-%05d.t%02d", svc, svc, i, idx),
+					size: 1024,
+				})
+			}
+		}
+		// 20 huge checkpoint files (100 MiB each = 2 GiB, ~0.02% of files,
+		// ~96.3% of bytes), all captured 1:1 in s.heavy.
+		const bigSize int64 = 100 << 20
+		for i := range 20 {
+			files = append(files, file{
+				key:  fmt.Sprintf("checkpoints/ckpt-%04d.bin", i),
+				size: bigSize,
+			})
+		}
+
+		summary, _ := estimateOf(t, files, 1024)
+		if len(summary.Top) != TemplateMaxRows || len(summary.Omitted) == 0 {
+			t.Fatalf("expected row cap to engage: top=%d omitted=%d", len(summary.Top), len(summary.Omitted))
+		}
+		big := rowOf(t, summary, "checkpoints/ckpt-{1}.bin")
+		if big.ByteShare == nil {
+			t.Fatal("expected non-nil ByteShare for checkpoints row")
+		}
+		wantByteShare := float64(20*bigSize) / float64(20*bigSize+80000*1024)
+		if math.Abs(*big.ByteShare-wantByteShare) > 1e-6 {
+			t.Fatalf("checkpoint ByteShare = %.6f, want exact %.6f", *big.ByteShare, wantByteShare)
+		}
+		if *big.Share > 0.001 {
+			t.Fatalf("checkpoint file Share = %.6f, want < 0.001", *big.Share)
+		}
+		if summary.Inference.Estimate.CoveredBytes == nil || *summary.Inference.Estimate.CoveredBytes < 0.95 {
+			t.Fatalf("CoveredBytes = %v, want >= 0.95", summary.Inference.Estimate.CoveredBytes)
+		}
+
+		// Default view (without --all) must still display the 96%-byte
+		// checkpoint pattern even though it sits in slot 13 past the first 12
+		// file-count slots.
+		var table strings.Builder
+		if err := WriteTable(&table, summary, "skewed", "", TableOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		got := table.String()
+		for _, want := range []string{"FILES%", "BYTES%", "checkpoints/ckpt-{counter}.bin", "~96%"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("default table missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("stratified_heavy_plus_uniform_expansion", func(t *testing.T) {
+		var files []file
+		// 9,000 tiny logs (90% of files, ~0.1% of bytes).
+		for i := range 9000 {
+			files = append(files, file{
+				key:  fmt.Sprintf("logs/log-%06d.txt", i),
+				size: 1024,
+			})
+		}
+		// 1,000 large data files (10% of files, ~99.9% of bytes): 32 land in
+		// heavy and the remaining 968 are estimated via uniform expansion.
+		for i := range 1000 {
+			files = append(files, file{
+				key:  fmt.Sprintf("data/shard-%06d.parquet", i),
+				size: 10 << 20,
+			})
+		}
+
+		summary, _ := estimateOf(t, files, 512)
+		logsRow := rowOf(t, summary, "logs/log-{1}.txt")
+		dataRow := rowOf(t, summary, "data/shard-{1}.parquet")
+		if logsRow.ByteShare == nil || dataRow.ByteShare == nil {
+			t.Fatalf("expected non-nil ByteShare on both rows: logs=%v data=%v", logsRow.ByteShare, dataRow.ByteShare)
+		}
+		if math.Abs(*logsRow.Share-0.90) > 0.05 || *logsRow.ByteShare > 0.01 {
+			t.Fatalf("logs shares: files=%.4f bytes=%.4f", *logsRow.Share, *logsRow.ByteShare)
+		}
+		if math.Abs(*dataRow.Share-0.10) > 0.05 || *dataRow.ByteShare < 0.80 || *dataRow.ByteShare > 1.0 {
+			t.Fatalf("data shares: files=%.4f bytes=%.4f", *dataRow.Share, *dataRow.ByteShare)
+		}
+		if cb := summary.Inference.Estimate.CoveredBytes; cb == nil || *cb < 0.80 || *cb > 1.0 {
+			t.Fatalf("CoveredBytes = %v, want in [0.80, 1.0]", cb)
+		}
+	})
+}
+
+// Sizeless, partial-size, zero-byte, and zero-eligible-byte inputs must leave
+// Row.ByteShare and Estimate.CoveredBytes nil and omit them from JSON and
+// table output.
+func TestEstimateByteSharesOmittedWhenSizelessOrPartial(t *testing.T) {
+	cases := []struct {
+		name  string
+		files func() []file
+	}{
+		{
+			name: "sizeless",
+			files: func() []file {
+				var out []file
+				for i := range 200 {
+					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), UnknownLength})
+				}
+				return out
+			},
+		},
+		{
+			name: "partial_one_unknown",
+			files: func() []file {
+				var out []file
+				for i := range 200 {
+					sz := int64(4096)
+					if i == 100 {
+						sz = UnknownLength
+					}
+					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), sz})
+				}
+				return out
+			},
+		},
+		{
+			name: "all_zero_bytes",
+			files: func() []file {
+				var out []file
+				for i := range 200 {
+					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), 0})
+				}
+				return out
+			},
+		},
+		{
+			name: "eligible_zero_bytes_ineligible_nonzero",
+			files: func() []file {
+				var out []file
+				for i := range 200 {
+					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), 0})
+				}
+				out = append(out, file{strings.Repeat("x", storedKeyBytes+10) + ".bin", 1 << 20})
+				return out
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			summary, _ := estimateOf(t, tc.files(), 32)
+			if summary.Inference.Estimate.CoveredBytes != nil {
+				t.Fatalf("CoveredBytes = %v, want nil", *summary.Inference.Estimate.CoveredBytes)
+			}
+			for _, row := range summary.Top {
+				if row.ByteShare != nil {
+					t.Fatalf("row %s: ByteShare = %v, want nil", row.Template, *row.ByteShare)
+				}
+			}
+			encoded := encode(t, summary)
+			if strings.Contains(encoded, "estimated_byte_share") || strings.Contains(encoded, "covered_byte_share") {
+				t.Fatalf("unexpected byte share fields in JSON:\n%s", encoded)
+			}
+			var table strings.Builder
+			if err := WriteTable(&table, summary, tc.name, "", TableOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := table.String(); !strings.Contains(got, "SHARE  PATTERN") || strings.Contains(got, "BYTES%") {
+				t.Fatalf("table should omit BYTES%% column:\n%s", got)
+			}
+		})
+	}
+}
+
+// Stratified byte-share estimates are deterministic and independent of input
+// arrival order and shard merge order.
+func TestEstimateByteSharesOrderIndependentAndMergeable(t *testing.T) {
+	var files []file
+	for i := range 1500 {
+		files = append(files, file{fmt.Sprintf("logs/l-%05d.log", i), int64(512 + i%512)})
+	}
+	for i := range 150 {
+		files = append(files, file{fmt.Sprintf("data/d-%05d.bin", i), int64(1<<20) + int64(i)*4096})
+	}
+	files = append(files, file{"misc/readme.txt", 2048})
+
+	const limit = 128
+	wantSummary, _ := estimateOf(t, slices.Clone(files), limit)
+	if wantSummary.Inference.Estimate.CoveredBytes == nil {
+		t.Fatal("expected non-nil CoveredBytes")
+	}
+	wantJSON := encode(t, wantSummary)
+
+	// Reversed input order.
+	rev := slices.Clone(files)
+	slices.Reverse(rev)
+	sRev := NewSampler(limit)
+	feed(t, sRev, rev)
+	rRev, err := Learn(context.Background(), sRev, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRev, err := rRev.Summarize(context.Background(), sRev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := encode(t, gotRev); got != wantJSON {
+		t.Fatalf("reversed order estimate differs:\ngot:\n%s\nwant:\n%s", got, wantJSON)
+	}
+
+	// Shuffled input split across 5 shards merged in random orders.
+	for trial := range 5 {
+		rng := rand.New(rand.NewPCG(42, uint64(trial)))
+		shuffled := slices.Clone(files)
+		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+
+		shards := make([]*Sampler, 5)
+		for i := range shards {
+			shards[i] = NewSampler(limit)
+		}
+		for _, f := range shuffled {
+			if err := shards[rng.IntN(len(shards))].Add(f.key, f.size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rng.Shuffle(len(shards), func(i, j int) { shards[i], shards[j] = shards[j], shards[i] })
+		merged := shards[0]
+		for _, sh := range shards[1:] {
+			if err := merged.Merge(sh); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rules, err := Learn(context.Background(), merged, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotSummary, err := rules.Summarize(context.Background(), merged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON := encode(t, gotSummary)
+		checkEstimate(t, gotSummary, gotJSON)
+		if gotJSON != wantJSON {
+			t.Fatalf("trial %d: merged estimate differs:\ngot:\n%s\nwant:\n%s", trial, gotJSON, wantJSON)
+		}
 	}
 }
 

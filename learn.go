@@ -18,7 +18,7 @@ import (
 // change to what a count makes of the same stored rules needs a new name.
 const (
 	countVersion    = "sample-frozen-18"
-	estimateVersion = "sample-estimate-11"
+	estimateVersion = "sample-estimate-12"
 )
 
 // Rules are the frozen layouts learned for one scope from a sample

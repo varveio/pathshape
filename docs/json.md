@@ -9,7 +9,7 @@ For the separate replayable rules format produced by `--emit-rules`, see [Rules 
 Check `inference.method` (or whether `inference.estimate` is present) first:
 
 - **`"sample_frozen_recount"` (`inference.estimate` omitted):** Default two-pass mode, `--rules` replay, or `--estimate` on a complete sample (`<= 65,536` eligible paths with no key over 4 KiB). Every row count, byte total, `outside`, and `covered` share is exact.
-- **`"sample_estimate"` (`inference.estimate` present):** Single-pass `--estimate` (or `Rules.Summarize`) when the sample did not retain every entry. Exact recount fields (`covered`, `outside`, `abstain`, `immediate_folders`, `descriptor_totals`, and per-row `measure`) are omitted, and each row reports `estimated_file_share` instead.
+- **`"sample_estimate"` (`inference.estimate` present):** Single-pass `--estimate` (or `Rules.Summarize`) when the sample did not retain every entry. Exact recount fields (`covered`, `outside`, `abstain`, `immediate_folders`, `descriptor_totals`, and per-row `measure`) are omitted, and each row reports `estimated_file_share` (plus `estimated_byte_share` when all sizes are known and eligible files hold bytes).
 
 ## Exact recount shape (`sample_frozen_recount`)
 
@@ -115,7 +115,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 ```json
 {
   "scope_mode": "subtree",
-  "algorithm_version": "sample-estimate-11",
+  "algorithm_version": "sample-estimate-12",
   "inference": {
     "sample_size": 65536,
     "method": "sample_estimate",
@@ -125,7 +125,8 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
       "eligible_file_count": 200000,
       "largest_file_count": 32,
       "uniform_sample_size": 65504,
-      "covered_file_share": 0.9985
+      "covered_file_share": 0.9985,
+      "covered_byte_share": 0.9992
     }
   },
   "descriptive_totals": { "file_count": 200000, "size_bytes": 204800000 },
@@ -135,6 +136,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
       "rule": { "...": "..." },
       "template": "runs/part-{1}.parquet",
       "estimated_file_share": 0.9985,
+      "estimated_byte_share": 0.9992,
       "group": 1,
       "fields": [{ "position": 0, "name": null, "type": "COUNTER" }],
       "examples": ["runs/part-000001.parquet"]
@@ -144,5 +146,6 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 }
 ```
 
-- Use `inference.estimate.covered_file_share` and `top[].estimated_file_share` rather than expecting `covered`, `outside`, or `top[].measure`.
+- Use `inference.estimate.covered_file_share` and `top[].estimated_file_share` (and `covered_byte_share` / `top[].estimated_byte_share` when present) rather than expecting `covered`, `outside`, or `top[].measure`.
+- `covered_byte_share` and `estimated_byte_share` are omitted whenever sizes are unknown or partially unknown (`descriptive_totals.unsized_files > 0`), total bytes are zero, or eligible files hold zero bytes.
 - `descriptive_totals` is still exact across all entries fed to the `Sampler`.
