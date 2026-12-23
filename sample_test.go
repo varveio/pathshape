@@ -600,8 +600,8 @@ func TestEstimateIgnoresBytes(t *testing.T) {
 		t.Fatal("bytes changed the file share estimate")
 	}
 	plainRow := rowOf(t, plain, template)
-	if plainRow.ByteShare == nil || *plainRow.ByteShare <= 0 || *plainRow.ByteShare > 0.01 {
-		t.Fatalf("plain byte share %v, want small positive share (~0.003)", plainRow.ByteShare)
+	if plainRow.ByteShare == nil || *plainRow.ByteShare <= 0 || *plainRow.ByteShare > 1 || plain.Inference.Estimate.CoveredBytes == nil {
+		t.Fatalf("plain byte share %v, covered %v, want valid non-nil byte share", plainRow.ByteShare, plain.Inference.Estimate.CoveredBytes)
 	}
 	if oddRow := rowOf(t, odd, template); oddRow.ByteShare != nil || odd.Inference.Estimate.CoveredBytes != nil {
 		t.Fatalf("partial sizes must leave ByteShare and CoveredBytes nil: row=%v covered=%v", oddRow.ByteShare, odd.Inference.Estimate.CoveredBytes)
@@ -677,15 +677,15 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 
 	t.Run("stratified_heavy_plus_uniform_expansion", func(t *testing.T) {
 		var files []file
-		// 9,000 tiny logs (90% of files, ~0.1% of bytes).
+		// 9,000 tiny logs (90% of files, ~0.09% of bytes).
 		for i := range 9000 {
 			files = append(files, file{
 				key:  fmt.Sprintf("logs/log-%06d.txt", i),
 				size: 1024,
 			})
 		}
-		// 1,000 large data files (10% of files, ~99.9% of bytes): 32 land in
-		// heavy and the remaining 968 are estimated via uniform expansion.
+		// 1,000 large data files (10% of files, ~99.91% of bytes): 32 land in
+		// heavy and the remaining 968 are estimated via stratified byte ratio.
 		for i := range 1000 {
 			files = append(files, file{
 				key:  fmt.Sprintf("data/shard-%06d.parquet", i),
@@ -699,16 +699,134 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 		if logsRow.ByteShare == nil || dataRow.ByteShare == nil {
 			t.Fatalf("expected non-nil ByteShare on both rows: logs=%v data=%v", logsRow.ByteShare, dataRow.ByteShare)
 		}
-		if math.Abs(*logsRow.Share-0.90) > 0.05 || *logsRow.ByteShare > 0.01 {
-			t.Fatalf("logs shares: files=%.4f bytes=%.4f", *logsRow.Share, *logsRow.ByteShare)
+		wantDataBytes := float64(1000*(10<<20)) / float64(1000*(10<<20)+9000*1024)
+		wantLogsBytes := 1 - wantDataBytes
+		if math.Abs(*logsRow.Share-0.90) > 0.05 || math.Abs(*logsRow.ByteShare-wantLogsBytes) > 0.005 {
+			t.Fatalf("logs shares: files=%.4f bytes=%.6f (want bytes ~%.6f)", *logsRow.Share, *logsRow.ByteShare, wantLogsBytes)
 		}
-		if math.Abs(*dataRow.Share-0.10) > 0.05 || *dataRow.ByteShare < 0.80 || *dataRow.ByteShare > 1.0 {
-			t.Fatalf("data shares: files=%.4f bytes=%.4f", *dataRow.Share, *dataRow.ByteShare)
+		if math.Abs(*dataRow.Share-0.10) > 0.05 || math.Abs(*dataRow.ByteShare-wantDataBytes) > 0.005 {
+			t.Fatalf("data shares: files=%.4f bytes=%.6f (want bytes ~%.6f)", *dataRow.Share, *dataRow.ByteShare, wantDataBytes)
 		}
-		if cb := summary.Inference.Estimate.CoveredBytes; cb == nil || *cb < 0.80 || *cb > 1.0 {
-			t.Fatalf("CoveredBytes = %v, want in [0.80, 1.0]", cb)
+		if cb := summary.Inference.Estimate.CoveredBytes; cb == nil || math.Abs(*cb-1.0) > 1e-9 {
+			t.Fatalf("CoveredBytes = %v, want 1.0", cb)
 		}
 	})
+
+	t.Run("two_pattern_full_coverage_ratio_no_overshoot_across_prefixes", func(t *testing.T) {
+		// Reproduces the 2-pattern 100%-coverage stream across distinct
+		// prefixes: ratio estimation must sum accurately to 100% without
+		// prefix-dependent overshoot or undershoot.
+		for _, prefix := range []string{"a/", "beta/", "prod-2026/"} {
+			s := NewSampler(1024)
+			var logBytes, dataBytes int64
+			for i := range 18000 {
+				sz := int64(512 + (i%17)*64)
+				logBytes += sz
+				if err := s.Add(fmt.Sprintf("%slogs/l-%06d.log", prefix, i), sz); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 2000 {
+				sz := int64(2<<20) + int64(i%50)*(128<<10)
+				dataBytes += sz
+				if err := s.Add(fmt.Sprintf("%sdata/d-%06d.parquet", prefix, i), sz); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rules, err := Learn(context.Background(), s, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary, err := rules.Summarize(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkEstimate(t, summary, encode(t, summary))
+			logsRow := rowOf(t, summary, "logs/l-{1}.log")
+			dataRow := rowOf(t, summary, "data/d-{1}.parquet")
+			wantData := float64(dataBytes) / float64(logBytes+dataBytes)
+			sumBytes := *logsRow.ByteShare + *dataRow.ByteShare
+			if math.Abs(sumBytes-1.0) > 1e-9 {
+				t.Fatalf("prefix %q: row byte shares summed to %.6f, want 1.0", prefix, sumBytes)
+			}
+			if math.Abs(*dataRow.ByteShare-wantData) > 0.01 {
+				t.Fatalf("prefix %q: data ByteShare=%.4f, want %.4f", prefix, *dataRow.ByteShare, wantData)
+			}
+		}
+	})
+
+	t.Run("near_max_int64_sizes_never_overflow_ranking", func(t *testing.T) {
+		// Sizes summing to math.MaxInt64 must not overflow int64 when rounding
+		// temporary ranking bytes in estimate().
+		const perFile = math.MaxInt64 / 100
+		var files []file
+		for i := range 100 {
+			files = append(files, file{fmt.Sprintf("huge/part-%04d.bin", i), perFile})
+		}
+		summary, _ := estimateOf(t, files, 32)
+		row := rowOf(t, summary, "huge/part-{1}.bin")
+		if row.ByteShare == nil || math.Abs(*row.ByteShare-1.0) > 1e-9 {
+			t.Fatalf("near-MaxInt64 ByteShare = %v, want 1.0", row.ByteShare)
+		}
+		if cb := summary.Inference.Estimate.CoveredBytes; cb == nil || math.Abs(*cb-1.0) > 1e-9 {
+			t.Fatalf("near-MaxInt64 CoveredBytes = %v, want 1.0", cb)
+		}
+	})
+}
+
+// Fully sized deterministic sampled stream must serialize exact expected
+// estimated_byte_share and covered_byte_share fields in JSON.
+func TestEstimateFullySizedJSONFixture(t *testing.T) {
+	var files []file
+	for i := range 400 {
+		files = append(files, file{fmt.Sprintf("logs/item-%04d.log", i), 1000})
+	}
+	for i := range 100 {
+		files = append(files, file{fmt.Sprintf("blobs/blob-%04d.bin", i), 100000})
+	}
+	summary, _ := estimateOf(t, files, 64)
+	encoded := encode(t, summary)
+	var decoded struct {
+		Version   string `json:"algorithm_version"`
+		Inference struct {
+			Method   string `json:"method"`
+			Estimate struct {
+				Covered      float64  `json:"covered_file_share"`
+				CoveredBytes *float64 `json:"covered_byte_share"`
+			} `json:"estimate"`
+		} `json:"inference"`
+		Top []struct {
+			Template  string   `json:"template"`
+			Share     *float64 `json:"estimated_file_share"`
+			ByteShare *float64 `json:"estimated_byte_share"`
+		} `json:"top"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Version != estimateVersion || decoded.Inference.Method != "sample_estimate" {
+		t.Fatalf("unexpected header: %+v", decoded)
+	}
+	if decoded.Inference.Estimate.CoveredBytes == nil || math.Abs(*decoded.Inference.Estimate.CoveredBytes-1.0) > 1e-9 {
+		t.Fatalf("covered_byte_share = %v, want 1.0", decoded.Inference.Estimate.CoveredBytes)
+	}
+	if len(decoded.Top) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(decoded.Top))
+	}
+	wantTotal := float64(400*1000 + 100*100000)
+	wantBlobs := float64(100*100000) / wantTotal
+	var blobRow *float64
+	for _, r := range decoded.Top {
+		if r.ByteShare == nil {
+			t.Fatalf("row %s missing estimated_byte_share", r.Template)
+		}
+		if r.Template == "blobs/blob-{1}.bin" {
+			blobRow = r.ByteShare
+		}
+	}
+	if blobRow == nil || math.Abs(*blobRow-wantBlobs) > 0.03 {
+		t.Fatalf("blobs estimated_byte_share = %v, want ~%.4f", blobRow, wantBlobs)
+	}
 }
 
 // Sizeless, partial-size, zero-byte, and zero-eligible-byte inputs must leave
@@ -761,6 +879,23 @@ func TestEstimateByteSharesOmittedWhenSizelessOrPartial(t *testing.T) {
 					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), 0})
 				}
 				out = append(out, file{strings.Repeat("x", storedKeyBytes+10) + ".bin", 1 << 20})
+				return out
+			},
+		},
+		{
+			name: "remaining_non_heavy_bytes_with_zero_sampled_rest_bytes",
+			files: func() []file {
+				// 16 heavy files (heavyLimit for limit=32) + 1 nonzero file
+				// outside heavy that is unlikely to enter the 32-item uniform
+				// sample among 2,000 zero-byte files, leaving remBytes > 0 and
+				// sampledRestTotalBytes == 0.
+				var out []file
+				for i := range 17 {
+					out = append(out, file{fmt.Sprintf("heavy/h-%04d.bin", i), int64(10000 - i)})
+				}
+				for i := range 2000 {
+					out = append(out, file{fmt.Sprintf("runs/part-%05d.csv", i), 0})
+				}
 				return out
 			},
 		},

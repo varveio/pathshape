@@ -147,5 +147,5 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 ```
 
 - Use `inference.estimate.covered_file_share` and `top[].estimated_file_share` (and `covered_byte_share` / `top[].estimated_byte_share` when present) rather than expecting `covered`, `outside`, or `top[].measure`.
-- `covered_byte_share` and `estimated_byte_share` are omitted whenever sizes are unknown or partially unknown (`descriptive_totals.unsized_files > 0`), total bytes are zero, or eligible files hold zero bytes.
+- `covered_byte_share` and `estimated_byte_share` are omitted whenever sizes are unknown or partially unknown (`descriptive_totals.unsized_files > 0`), total bytes are zero, eligible files hold zero bytes, or remaining non-heavy eligible bytes exist while all sampled non-heavy files are zero-byte.
 - `descriptive_totals` is still exact across all entries fed to the `Sampler`.

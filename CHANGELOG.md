@@ -4,10 +4,14 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Stratified byte-share estimates (`estimate.go`, `output.go`, `explain.go`):** Added `Row.ByteShare` (`estimated_byte_share` in JSON) and `Estimate.CoveredBytes` (`covered_byte_share` in JSON) for incomplete-sample (`sample_estimate`) summaries using a stratified ratio estimator (heavy files counted 1:1, sampled non-heavy bytes scaled to exact remaining eligible bytes). Both fields remain `nil` and omitted when sizes are unknown, partial, zero, or non-heavy bytes cannot be scaled. Updated estimate table output to render `FILES%  BYTES%  PATTERN` (falling back to `SHARE  PATTERN` when byte shares are absent) and filter default rows at the `>= 1%` file-or-byte share threshold.
+
 ### Changed
 
 - **Folders alike inside (`discover.go`):** Group folders that hold the same structure under names spelled apart (`llama-7b-lr3e-4`, `qwen-ft-v2`, `baseline`). Before, a few such training runs or tables gave each name its own rows, and many collapsed into one `{>256 paths}` row.
-- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-18` and `EstimateVersion` to `sample-estimate-11`; rules saved under `sample-frozen-17` are rejected and must be re-learned.
+- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-18` and `EstimateVersion` to `sample-estimate-12`; rules saved under `sample-frozen-17` are rejected and must be re-learned.
 
 ## [0.3.0] - 2026-12-22
 

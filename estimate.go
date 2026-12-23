@@ -15,11 +15,13 @@ import (
 )
 
 // Estimate says what a summary estimated from a sample rests on
-// (Rules.Summarize). A row's share of the scope's files (and bytes, when all
-// sizes are known and eligible files hold bytes) is its heavy files, counted,
-// and its other eligible files, expanded from a uniform sample of them to
-// their exact count. The scope's totals and largest files are counted; byte
-// shares are nil when sizes are unknown, partial, or zero.
+// (Rules.Summarize). A row's share of the scope's files is its heavy files,
+// counted, and its other eligible files, expanded from a uniform sample of
+// them to their exact count. When all sizes are known and eligible files hold
+// bytes, a row's byte share counts its heavy bytes 1:1 and expands its sampled
+// non-heavy bytes to the exact remaining eligible bytes (ratio estimator);
+// byte shares are nil when sizes are unknown, partial, zero, or when remaining
+// non-heavy bytes exist but sampled non-heavy files are all zero-byte.
 type Estimate struct {
 	// Eligible counts the scope's files whose names, as fed, take part.
 	Eligible int64 `json:"eligible_file_count"`
@@ -198,16 +200,38 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		state.reasons[why] = true
 	}
 	estimateBytes := !s.files.Sizeless() && !s.files.Partial() && s.files.Size > 0 && s.eligible.Size > 0
+	var byteExpansion float64
+	if estimateBytes {
+		var heavyTotalBytes, allTotalBytes int64
+		for _, it := range heavy {
+			heavyTotalBytes += it.x.Size
+		}
+		for _, it := range all {
+			allTotalBytes += it.x.Size
+		}
+		sampledRestTotalBytes := allTotalBytes - heavyTotalBytes
+		remBytes := s.eligible.Size - heavyTotalBytes
+		if remBytes > 0 {
+			if sampledRestTotalBytes <= 0 {
+				estimateBytes = false
+			} else {
+				byteExpansion = float64(remBytes) / float64(sampledRestTotalBytes)
+			}
+		}
+	}
 	var sumRankBytes float64
+	var estTotal int64
+	var estOverflow bool
 	for i := range state.models {
 		t := &state.models[i]
 		if t.m.Count == 0 {
 			continue
 		}
 		// A row holds at least the files sampled in it. When sizes are
-		// complete and eligible files hold bytes, compute stratified
-		// Horvitz-Thompson byte estimates and carry them temporarily in t.m
-		// so finish() ranks rows and groups by both files and bytes;
+		// complete and eligible files hold bytes, compute stratified ratio
+		// byte estimates (heavy bytes counted 1:1 plus sampled non-heavy bytes
+		// scaled to exact remaining eligible bytes) and carry them temporarily
+		// in t.m so finish() ranks rows and groups by both files and bytes;
 		// Row.Measure is cleared before returning the estimate Summary.
 		h := heavyState.models[i].m.Count
 		t.files = min(float64(h)+float64(t.m.Count-h)*expansion, float64(s.eligible.Count))
@@ -215,10 +239,20 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		if estimateBytes {
 			hb := heavyState.models[i].m.Size
 			rb := t.m.Size - hb
-			t.bytes = min(max(float64(hb)+float64(rb)*expansion, float64(hb)), float64(s.eligible.Size))
+			t.bytes = min(max(float64(hb)+float64(rb)*byteExpansion, float64(hb)), float64(s.eligible.Size))
 			sumRankBytes += t.bytes
-			b := min(max(int64(math.Round(t.bytes)), hb), s.eligible.Size)
-			t.m = Measure{Count: n, Size: b}
+			var estBytes int64
+			if t.bytes >= float64(s.eligible.Size) {
+				estBytes = s.eligible.Size
+			} else {
+				estBytes = min(max(int64(math.Round(t.bytes)), hb), s.eligible.Size)
+			}
+			if estBytes > math.MaxInt64-estTotal {
+				estOverflow = true
+			} else {
+				estTotal += estBytes
+			}
+			t.m = Measure{Count: n, Size: estBytes}
 		} else {
 			t.m = Measure{Count: n, Unsized: n}
 		}
@@ -232,8 +266,9 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 			}
 		}
 	}
-	if estimateBytes && sumRankBytes > float64(math.MaxInt64/2) {
-		if scale := float64(s.eligible.Size) / sumRankBytes; scale < 1 {
+	if estimateBytes && estOverflow && sumRankBytes > 0 {
+		scale := (float64(s.eligible.Size) / sumRankBytes) * 0.999999
+		if scale < 1 {
 			for i := range state.models {
 				t := &state.models[i]
 				if t.m.Count > 0 {

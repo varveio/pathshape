@@ -607,12 +607,15 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 	if len(groups) == 1 {
 		verb = "holds"
 	}
-	head := fmt.Sprintf("  Estimated from %s sampled names (%s): %s %s %s of files",
-		count(sampled), terminal(s.Inference.Method), plural(len(groups), "pattern"), verb, formatEstimateShare(est.Covered))
-	if est.CoveredBytes != nil {
-		head += fmt.Sprintf(" and %s of bytes", formatEstimateShare(*est.CoveredBytes))
+	head := fmt.Sprintf("  Estimated from %s sampled names (%s)", count(sampled), terminal(s.Inference.Method))
+	headParts := []string{
+		fmt.Sprintf("%s %s %s of files", plural(len(groups), "pattern"), verb, formatEstimateShare(est.Covered)),
 	}
-	p.wrap(head, []string{"exact counts and bytes require two-pass recount"})
+	if est.CoveredBytes != nil {
+		headParts = append(headParts, fmt.Sprintf("%s of bytes", formatEstimateShare(*est.CoveredBytes)))
+	}
+	headParts = append(headParts, "exact counts and bytes require two-pass recount")
+	p.wrap(head, headParts)
 
 	var shown, folded []group
 	if options.All {
@@ -694,11 +697,13 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		if foldedByteShare > 1 {
 			foldedByteShare = 1
 		}
+		foldedHead := fmt.Sprintf("  + %s", plural(len(folded), "smaller pattern"))
+		foldedParts := []string{fmt.Sprintf("%s of files", formatEstimateShare(foldedShare))}
 		if hasBytes && foldedHasBytes {
-			p.put(fmt.Sprintf("  + %s · %s of files · %s of bytes · --all shows them", plural(len(folded), "smaller pattern"), formatEstimateShare(foldedShare), formatEstimateShare(foldedByteShare)))
-		} else {
-			p.put(fmt.Sprintf("  + %s · %s of files · --all shows them", plural(len(folded), "smaller pattern"), formatEstimateShare(foldedShare)))
+			foldedParts = append(foldedParts, fmt.Sprintf("%s of bytes", formatEstimateShare(foldedByteShare)))
 		}
+		foldedParts = append(foldedParts, "--all shows them")
+		p.wrap(foldedHead, foldedParts)
 	}
 	p.largestFiles(s.Largest)
 }
