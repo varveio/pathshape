@@ -122,7 +122,7 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 - `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders and word-wrap legend prose).
 - `TableOptions.Color` enables restrained ANSI styling for terminal output (cyan variable placeholders, amber cross-segment back-references, dimmed headers and notes); width fitting and control-character escaping always run on plain text before styling.
 - `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
-- `TableOptions.All` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files.
+- `TableOptions.All` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files in the patterns view.
 - `TableOptions.ShowOutside` prints up to `ShowOutside` representative filenames from `Summary.Outside.Sample` (up to 32 retained) even when `All` is false, and overrides `All`'s default outside example limit when both are set.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
 - `TableOptions.Replayed` labels the header sample count as `rules learned from N sampled names` when replaying saved rules.

@@ -1237,6 +1237,27 @@ func TestShowOutsideFlag(t *testing.T) {
 		}
 	}
 
+	// --estimate --show-outside works on a complete sample (no stderr note) and
+	// emits a stderr note when --estimate produces an incomplete-sample estimate.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--input", "size-key", "--estimate", "--show-outside", "5"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
+		t.Fatalf("--estimate --show-outside (complete) exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "  Outside, e.g. ") || errBuf.Len() != 0 {
+		t.Fatalf("--estimate --show-outside (complete) unexpected out=%q stderr=%q", out.String(), errBuf.String())
+	}
+	// An ineligible key over 4 KiB makes Sampler.Complete() false.
+	incompleteListing := listing + "10\toversized/" + strings.Repeat("a", 4100) + ".bin\n"
+	out.Reset()
+	errBuf.Reset()
+	if code := run(context.Background(), []string{"--input", "size-key", "--estimate", "--show-outside", "5"}, strings.NewReader(incompleteListing), &out, &errBuf); code != exitOK {
+		t.Fatalf("--estimate --show-outside (incomplete) exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "--show-outside has no effect on an incomplete-sample estimate") {
+		t.Fatalf("--estimate --show-outside (incomplete) missing stderr note: %q", errBuf.String())
+	}
+
 	// --help documents --show-outside.
 	out.Reset()
 	errBuf.Reset()

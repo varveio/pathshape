@@ -576,13 +576,13 @@ func (p *page) outsideNames(sample []Example, limit int) {
 }
 
 // descriptors prints, with --all, the files such as README and LICENSE,
-// in the layouts or outside them, and up to allDescriptorLimit of the
-// nearest of them.
+// in the layouts or outside them, and the nearest path for up to the first
+// five descriptor families by name (rankByName).
 func (p *page) descriptors(s Summary) {
 	if s.Descriptors.Count == 0 || len(s.DescriptorFiles) == 0 {
 		return
 	}
-	head := fmt.Sprintf("  README, LICENSE and similar files, in the patterns or outside them · %s · %s", p.bound+files(s.Descriptors.Count), p.size(s.Descriptors, p.bound))
+	line := fmt.Sprintf("  README, LICENSE and similar files, in the patterns or outside them · %s · %s", p.bound+files(s.Descriptors.Count), p.size(s.Descriptors, p.bound))
 	var examples []string
 	for _, d := range s.DescriptorFiles {
 		if d.Nearest == "" {
@@ -593,18 +593,8 @@ func (p *page) descriptors(s Summary) {
 			break
 		}
 	}
-	if len(examples) == 0 {
-		p.put(head)
-		return
-	}
-	line := head + " · e.g. " + examples[0]
-	for _, ex := range examples[1:] {
-		if p.width > 0 && cells(line)+cells(", "+ex) > p.width {
-			p.put(line)
-			line = "    " + ex
-			continue
-		}
-		line += ", " + ex
+	if len(examples) > 0 {
+		line += " · e.g. " + strings.Join(examples, ", ")
 	}
 	p.put(line)
 }

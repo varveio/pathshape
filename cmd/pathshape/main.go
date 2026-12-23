@@ -646,6 +646,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	if err := pathshape.WriteTable(stdout, summary, headerLabel, "", opts); err != nil {
 		return err
 	}
+	if summary.Inference.Estimate != nil && opts.ShowOutside > 0 && stderr != nil {
+		fmt.Fprintln(stderr, "note: --show-outside has no effect on an incomplete-sample estimate (outside examples require exact recount)")
+	}
 	if summary.Total.Unsized > 0 && !summary.Total.Sizeless() && stderr != nil {
 		unit := "files"
 		if summary.Total.Unsized == 1 {
