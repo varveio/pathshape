@@ -2434,13 +2434,18 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 
 	// ShowOutside above retained sample prints all retained entries cleanly.
 	showAllRetained := render(TableOptions{ShowOutside: 100})
+	var allRetainedLine string
 	for _, line := range strings.Split(showAllRetained, "\n") {
 		if strings.HasPrefix(line, "  Outside, e.g. ") {
-			got := strings.Split(strings.TrimPrefix(line, "  Outside, e.g. "), ", ")
-			if len(got) != looseSampleSize {
-				t.Fatalf("ShowOutside=100 listed %d items, want %d", len(got), looseSampleSize)
-			}
+			allRetainedLine = line
+			break
 		}
+	}
+	if allRetainedLine == "" {
+		t.Fatalf("ShowOutside=100 missing outside line:\n%s", showAllRetained)
+	}
+	if got := strings.Split(strings.TrimPrefix(allRetainedLine, "  Outside, e.g. "), ", "); len(got) != looseSampleSize {
+		t.Fatalf("ShowOutside=100 listed %d items, want %d", len(got), looseSampleSize)
 	}
 
 	// ShowOutside respects terminal width by wrapping onto continuation lines.
@@ -2481,12 +2486,18 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 
 	// All + ShowOutside overrides All's default of 8.
 	allShow15 := render(TableOptions{All: true, ShowOutside: 15})
+	var allShow15Line string
 	for _, line := range strings.Split(allShow15, "\n") {
 		if strings.HasPrefix(line, "  Outside, e.g. ") {
-			if got := strings.Split(strings.TrimPrefix(line, "  Outside, e.g. "), ", "); len(got) != 15 {
-				t.Fatalf("All+ShowOutside=15 listed %d items, want 15", len(got))
-			}
+			allShow15Line = line
+			break
 		}
+	}
+	if allShow15Line == "" {
+		t.Fatalf("All+ShowOutside=15 missing outside line:\n%s", allShow15)
+	}
+	if got := strings.Split(strings.TrimPrefix(allShow15Line, "  Outside, e.g. "), ", "); len(got) != 15 {
+		t.Fatalf("All+ShowOutside=15 listed %d items, want 15", len(got))
 	}
 
 	// Folders view (forced or abstaining) also honors ShowOutside.
