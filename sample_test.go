@@ -756,42 +756,64 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 	})
 
 	t.Run("near_max_int64_sizes_never_overflow_ranking", func(t *testing.T) {
-		// >TemplateMaxRows competing families whose total bytes approach math.MaxInt64:
-		// 17 noise families have MORE files (40 each) with tiny sizes so they claim
-		// the countFirst slots. Two competing giants (y_medium at ~30% bytes and
+		// >TemplateMaxRows genuinely distinct literal families whose total bytes
+		// approach math.MaxInt64: 17 distinct (dir, prefix, ext) families have MORE
+		// files (40 each) with tiny sizes so they claim the countFirst slots and
+		// engage TemplateMaxRows. Two competing giants (y_medium at ~30% bytes and
 		// z_giant at ~65% bytes, each with 20 files) must be promoted past countFirst
 		// by preferShare using temporary integer t.m.Size without int64 overflow or
 		// sign flip, with z_giant strictly ahead of y_medium despite sorting later.
 		const totalBudget = math.MaxInt64 - 1024
 		const giantFiles = 20
-		const noiseFamilies = 17
 		const noiseFiles = 40
+		noiseSpecs := []struct{ dir, pfx, ext string }{
+			{"alpha", "doc", "txt"},
+			{"bravo", "rec", "csv"},
+			{"charlie", "img", "png"},
+			{"delta", "aud", "wav"},
+			{"echo", "vid", "mp4"},
+			{"foxtrot", "cfg", "yml"},
+			{"golf", "key", "pem"},
+			{"hotel", "log", "out"},
+			{"india", "map", "tif"},
+			{"juliet", "tbl", "tsv"},
+			{"kilo", "idx", "idx"},
+			{"lima", "pak", "tar"},
+			{"mike", "arc", "zip"},
+			{"november", "bin", "raw"},
+			{"oscar", "mod", "onnx"},
+			{"papa", "vec", "npy"},
+			{"quebec", "seg", "xml"},
+		}
 		const zPerFile = (totalBudget * 65 / 100) / giantFiles
 		const yPerFile = (totalBudget * 30 / 100) / giantFiles
-		const noisePerFile = (totalBudget * 5 / 100) / (noiseFamilies * noiseFiles)
+		noisePerFile := (totalBudget * 5 / 100) / int64(len(noiseSpecs)*noiseFiles)
 
 		var multi []file
-		for f := range noiseFamilies {
+		for _, ns := range noiseSpecs {
 			for i := range noiseFiles {
-				multi = append(multi, file{fmt.Sprintf("a_noise%02d/item-%04d.log", f, i), noisePerFile})
+				multi = append(multi, file{fmt.Sprintf("%s/%s-%04d.%s", ns.dir, ns.pfx, i, ns.ext), noisePerFile})
 			}
 		}
 		for i := range giantFiles {
-			multi = append(multi, file{fmt.Sprintf("y_medium/shard-%04d.bin", i), yPerFile})
-			multi = append(multi, file{fmt.Sprintf("z_giant/shard-%04d.bin", i), zPerFile})
+			multi = append(multi, file{fmt.Sprintf("y_medium/mid-%04d.pak", i), yPerFile})
+			multi = append(multi, file{fmt.Sprintf("z_giant/mega-%04d.bin", i), zPerFile})
 		}
-		msum, _ := estimateOf(t, multi, 128)
+		msum, _ := estimateOf(t, multi, 256)
+		if len(msum.Top) != TemplateMaxRows {
+			t.Fatalf("expected row cap engaged (len(Top)=%d, want %d)", len(msum.Top), TemplateMaxRows)
+		}
 		zIdx, yIdx := -1, -1
 		for i, r := range msum.Top {
 			switch r.Template {
-			case "z_giant/shard-{1}.bin":
+			case "z_giant/mega-{1}.bin":
 				zIdx = i
-			case "y_medium/shard-{1}.bin":
+			case "y_medium/mid-{1}.pak":
 				yIdx = i
 			}
 		}
-		if zIdx < 0 || yIdx < 0 {
-			t.Fatalf("near-MaxInt64 byte promotion missed giants: zIdx=%d yIdx=%d", zIdx, yIdx)
+		if zIdx < countFirst || yIdx < countFirst {
+			t.Fatalf("expected both giants promoted via preferShare at >= countFirst (%d): zIdx=%d yIdx=%d", countFirst, zIdx, yIdx)
 		}
 		if zIdx >= yIdx {
 			t.Fatalf("near-MaxInt64 competing giant order inverted: z_giant at %d, y_medium at %d", zIdx, yIdx)
