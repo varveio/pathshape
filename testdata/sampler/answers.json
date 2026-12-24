@@ -1,7 +1,7 @@
 {
   "Rules": {
     "format": 4,
-    "algorithm_version": "sample-frozen-18",
+    "algorithm_version": "sample-frozen-19",
     "prefix": "",
     "rows": [
       {
@@ -51,7 +51,7 @@
   },
   "Estimate": {
     "scope_mode": "subtree",
-    "algorithm_version": "sample-estimate-12",
+    "algorithm_version": "sample-estimate-13",
     "inference": {
       "sample_size": 40,
       "method": "sample_estimate",
@@ -217,7 +217,7 @@
       }
     ],
     "scope_mode": "subtree",
-    "algorithm_version": "sample-frozen-18",
+    "algorithm_version": "sample-frozen-19",
     "inference": {
       "sample_size": 399,
       "method": "sample_frozen_recount",
@@ -359,12 +359,56 @@
           "size_bytes": 738
         },
         {
-          "key": "set-2/{part}-289.csv",
-          "size_bytes": 5932
+          "key": "set-0/{part}-343.csv",
+          "size_bytes": 1054
+        },
+        {
+          "key": "set-0/{part}-406.csv",
+          "size_bytes": 1370
+        },
+        {
+          "key": "set-0/{part}-469.csv",
+          "size_bytes": 1686
+        },
+        {
+          "key": "set-0/{part}-532.csv",
+          "size_bytes": 2002
+        },
+        {
+          "key": "set-0/{part}-595.csv",
+          "size_bytes": 2318
         },
         {
           "key": "set-0/{part}-91.csv",
           "size_bytes": 5797
+        },
+        {
+          "key": "set-1/{part}-1.csv",
+          "size_bytes": 1913
+        },
+        {
+          "key": "set-1/{part}-127.csv",
+          "size_bytes": 2545
+        },
+        {
+          "key": "set-1/{part}-190.csv",
+          "size_bytes": 2861
+        },
+        {
+          "key": "set-1/{part}-253.csv",
+          "size_bytes": 3177
+        },
+        {
+          "key": "set-1/{part}-316.csv",
+          "size_bytes": 3493
+        },
+        {
+          "key": "set-1/{part}-379.csv",
+          "size_bytes": 3809
+        },
+        {
+          "key": "set-2/{part}-289.csv",
+          "size_bytes": 5932
         },
         {
           "key": "set-4/{part}-424.csv",
@@ -373,6 +417,50 @@
         {
           "key": "set-2/{part}-226.csv",
           "size_bytes": 5616
+        },
+        {
+          "key": "set-6/{part}-559.csv",
+          "size_bytes": 5570
+        },
+        {
+          "key": "set-4/{part}-361.csv",
+          "size_bytes": 5435
+        },
+        {
+          "key": "set-2/{part}-163.csv",
+          "size_bytes": 5300
+        },
+        {
+          "key": "set-6/{part}-496.csv",
+          "size_bytes": 5254
+        },
+        {
+          "key": "set-4/{part}-298.csv",
+          "size_bytes": 5119
+        },
+        {
+          "key": "set-2/{part}-100.csv",
+          "size_bytes": 4984
+        },
+        {
+          "key": "set-6/{part}-433.csv",
+          "size_bytes": 4938
+        },
+        {
+          "key": "set-4/{part}-235.csv",
+          "size_bytes": 4803
+        },
+        {
+          "key": "set-1/{part}-568.csv",
+          "size_bytes": 4757
+        },
+        {
+          "key": "set-2/{part}-37.csv",
+          "size_bytes": 4668
+        },
+        {
+          "key": "set-6/{part}-370.csv",
+          "size_bytes": 4622
         }
       ]
     },

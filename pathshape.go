@@ -128,8 +128,9 @@ const (
 	frozenRouteLimit = 50
 	// templateExamples bounds the example names retained for a row.
 	templateExamples = 3
-	// looseSampleSize bounds example names retained outside selected rows.
-	looseSampleSize = 8
+	// looseSampleSize bounds example names retained outside selected rows
+	// (half shallowest/descriptor-first, half largest).
+	looseSampleSize = 32
 	// descriptorCap bounds descriptor names retained for the sidebar.
 	descriptorCap = 32
 	// InferenceSampleK bounds the number of eligible names used for discovery.

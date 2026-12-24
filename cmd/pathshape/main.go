@@ -57,6 +57,7 @@ type cliConfig struct {
 	estimate      bool
 	workers       int
 	all           bool
+	showOutside   int
 	fields        bool
 	folders       bool
 	patterns      bool
@@ -247,6 +248,7 @@ Output:
   --json              write the summary as JSON
   --explain           explain caps, abstention, rules, and field decisions
   --all               show all retained patterns and folders without folding smaller rows
+  --show-outside N    show up to N representative outside-pattern filenames in the table
   --fields            show per-field ranges, continuity, and observed values
   --folders           show immediate folders instead of patterns
   --patterns          show patterns even when the summary abstains
@@ -319,6 +321,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.BoolVar(&cfg.selectOutside, "outside", false, "print paths falling outside all selected patterns")
 	fs.IntVar(&cfg.workers, "workers", 1, "concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS)")
 	fs.BoolVar(&cfg.all, "all", false, "show all patterns and folders without folding smaller rows")
+	fs.IntVar(&cfg.showOutside, "show-outside", 0, "show up to N representative outside-pattern filenames in the table")
 	fs.BoolVar(&cfg.fields, "fields", false, "show per-field ranges, continuity, and top values")
 	fs.BoolVar(&cfg.folders, "folders", false, "show immediate folders instead of patterns")
 	fs.BoolVar(&cfg.patterns, "patterns", false, "show patterns even when the summary abstains")
@@ -331,9 +334,13 @@ func parseFlags(args []string) (cliConfig, error) {
 		return cfg, err
 	}
 	selectSet := false
+	showOutsideSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "select" {
+		switch f.Name {
+		case "select":
 			selectSet = true
+		case "show-outside":
+			showOutsideSet = true
 		}
 	})
 	if fs.NArg() > 1 {
@@ -367,7 +374,7 @@ func parseFlags(args []string) (cliConfig, error) {
 		if cfg.estimate {
 			return cfg, errors.New("--select/--outside requires exact ownership and cannot be combined with --estimate")
 		}
-		if cfg.asJSON || cfg.explain || cfg.all || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
+		if cfg.asJSON || cfg.explain || cfg.all || showOutsideSet || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
 			return cfg, errors.New("--select/--outside writes matching paths to stdout and cannot be combined with summary or stdout rules flags")
 		}
 	}
@@ -381,7 +388,7 @@ func parseFlags(args []string) (cliConfig, error) {
 		return cfg, errors.New("cannot specify both --estimate and --rules")
 	}
 	if cfg.emitRules == "-" {
-		if cfg.asJSON || cfg.explain || cfg.all || cfg.fields || cfg.folders || cfg.patterns {
+		if cfg.asJSON || cfg.explain || cfg.all || showOutsideSet || cfg.fields || cfg.folders || cfg.patterns {
 			return cfg, errors.New("--emit-rules - writes rules JSON to stdout and cannot be combined with summary output flags")
 		}
 	}
@@ -390,6 +397,9 @@ func parseFlags(args []string) (cliConfig, error) {
 	}
 	if cfg.width < 0 {
 		return cfg, errors.New("--width must be >= 0")
+	}
+	if cfg.showOutside < 0 {
+		return cfg, errors.New("--show-outside must be >= 0")
 	}
 	if cfg.bufferSize < 0 {
 		return cfg, errors.New("--buffer must be >= 0")
@@ -598,11 +608,12 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	}
 
 	opts := pathshape.TableOptions{
-		Width:    cfg.width,
-		Color:    stdoutColor(stdout, cfg.noColor),
-		All:      cfg.all,
-		Fields:   cfg.fields,
-		Replayed: loadedRules != nil,
+		Width:       cfg.width,
+		Color:       stdoutColor(stdout, cfg.noColor),
+		All:         cfg.all,
+		ShowOutside: cfg.showOutside,
+		Fields:      cfg.fields,
+		Replayed:    loadedRules != nil,
 	}
 	if cfg.folders {
 		opts.View = pathshape.ViewFolders
@@ -634,6 +645,9 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	}
 	if err := pathshape.WriteTable(stdout, summary, headerLabel, "", opts); err != nil {
 		return err
+	}
+	if summary.Inference.Estimate != nil && opts.ShowOutside > 0 && stderr != nil {
+		fmt.Fprintln(stderr, "note: --show-outside has no effect on an incomplete-sample estimate (outside examples require exact recount)")
 	}
 	if summary.Total.Unsized > 0 && !summary.Total.Sizeless() && stderr != nil {
 		unit := "files"

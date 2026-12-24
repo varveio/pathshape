@@ -756,20 +756,54 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 	})
 
 	t.Run("near_max_int64_sizes_never_overflow_ranking", func(t *testing.T) {
-		// Sizes summing to math.MaxInt64 must not overflow int64 when rounding
-		// temporary ranking bytes in estimate().
-		const perFile = math.MaxInt64 / 100
-		var files []file
-		for i := range 100 {
-			files = append(files, file{fmt.Sprintf("huge/part-%04d.bin", i), perFile})
+		// >TemplateMaxRows competing families whose total bytes approach math.MaxInt64:
+		// 17 noise families have MORE files (40 each) with tiny sizes so they claim
+		// the countFirst slots. Two competing giants (y_medium at ~30% bytes and
+		// z_giant at ~65% bytes, each with 20 files) must be promoted past countFirst
+		// by preferShare using temporary integer t.m.Size without int64 overflow or
+		// sign flip, with z_giant strictly ahead of y_medium despite sorting later.
+		const totalBudget = math.MaxInt64 - 1024
+		const giantFiles = 20
+		const noiseFamilies = 17
+		const noiseFiles = 40
+		const zPerFile = (totalBudget * 65 / 100) / giantFiles
+		const yPerFile = (totalBudget * 30 / 100) / giantFiles
+		const noisePerFile = (totalBudget * 5 / 100) / (noiseFamilies * noiseFiles)
+
+		var multi []file
+		for f := range noiseFamilies {
+			for i := range noiseFiles {
+				multi = append(multi, file{fmt.Sprintf("a_noise%02d/item-%04d.log", f, i), noisePerFile})
+			}
 		}
-		summary, _ := estimateOf(t, files, 32)
-		row := rowOf(t, summary, "huge/part-{1}.bin")
-		if row.ByteShare == nil || math.Abs(*row.ByteShare-1.0) > 1e-9 {
-			t.Fatalf("near-MaxInt64 ByteShare = %v, want 1.0", row.ByteShare)
+		for i := range giantFiles {
+			multi = append(multi, file{fmt.Sprintf("y_medium/shard-%04d.bin", i), yPerFile})
+			multi = append(multi, file{fmt.Sprintf("z_giant/shard-%04d.bin", i), zPerFile})
 		}
-		if cb := summary.Inference.Estimate.CoveredBytes; cb == nil || math.Abs(*cb-1.0) > 1e-9 {
-			t.Fatalf("near-MaxInt64 CoveredBytes = %v, want 1.0", cb)
+		msum, _ := estimateOf(t, multi, 128)
+		zIdx, yIdx := -1, -1
+		for i, r := range msum.Top {
+			switch r.Template {
+			case "z_giant/shard-{1}.bin":
+				zIdx = i
+			case "y_medium/shard-{1}.bin":
+				yIdx = i
+			}
+		}
+		if zIdx < 0 || yIdx < 0 {
+			t.Fatalf("near-MaxInt64 byte promotion missed giants: zIdx=%d yIdx=%d", zIdx, yIdx)
+		}
+		if zIdx >= yIdx {
+			t.Fatalf("near-MaxInt64 competing giant order inverted: z_giant at %d, y_medium at %d", zIdx, yIdx)
+		}
+		if bs := msum.Top[zIdx].ByteShare; bs == nil || *bs < 0.55 || *bs > 0.75 {
+			t.Fatalf("z_giant ByteShare = %v, want ~0.65", bs)
+		}
+		if bs := msum.Top[yIdx].ByteShare; bs == nil || *bs < 0.20 || *bs > 0.40 {
+			t.Fatalf("y_medium ByteShare = %v, want ~0.30", bs)
+		}
+		if cb := msum.Inference.Estimate.CoveredBytes; cb == nil || *cb < 0.90 {
+			t.Fatalf("multi-family near-MaxInt64 CoveredBytes = %v, want >= 0.90", cb)
 		}
 	})
 }

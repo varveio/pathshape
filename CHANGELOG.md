@@ -7,11 +7,13 @@ All notable changes to pathshape are documented in this file.
 ### Added
 
 - **Stratified byte-share estimates (`estimate.go`, `output.go`, `explain.go`):** Added `Row.ByteShare` (`estimated_byte_share` in JSON) and `Estimate.CoveredBytes` (`covered_byte_share` in JSON) for incomplete-sample (`sample_estimate`) summaries using a stratified ratio estimator (heavy files counted 1:1, sampled non-heavy bytes scaled to exact remaining eligible bytes). Both fields remain `nil` and omitted when sizes are unknown, partial, zero, or non-heavy bytes cannot be scaled. Updated estimate table output to render `FILES%  BYTES%  PATTERN` (falling back to `SHARE  PATTERN` when byte shares are absent) and filter default rows at the `>= 1%` file-or-byte share threshold.
+- **Outside filename visibility (`TableOptions.ShowOutside`, `--show-outside N`):** Print up to `N` representative outside-pattern filenames in `WriteTable` even without `--all` (including in folders view and wrapped to `Width`), or override `--all`'s default outside count; emits a stderr note when `--estimate` produces an incomplete-sample estimate.
 
 ### Changed
 
 - **Folders alike inside (`discover.go`):** Group folders that hold the same structure under names spelled apart (`llama-7b-lr3e-4`, `qwen-ft-v2`, `baseline`). Before, a few such training runs or tables gave each name its own rows, and many collapsed into one `{>256 paths}` row.
-- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-18` and `EstimateVersion` to `sample-estimate-12`; rules saved under `sample-frozen-17` are rejected and must be re-learned.
+- **Outside sample and `--all` visibility (`pathshape.go`, `output.go`):** Raised `looseSampleSize` from `8` to `32` (up to 16 shallowest/descriptor-first and 16 largest outside entries) and expanded `--all` in the patterns view to display up to 8 outside examples (up from 3) and up to 5 descriptor files (up from 1) while keeping default compact table output unchanged.
+- **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-19` and `EstimateVersion` to `sample-estimate-13`; rules saved under `sample-frozen-18` or earlier are rejected and must be re-learned.
 
 ## [0.3.0] - 2026-12-22
 

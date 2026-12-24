@@ -18,6 +18,16 @@ import (
 // window and in every test.
 const lineBudget = 24
 
+const (
+	// allOutsideLimit is the default number of outside examples printed when
+	// TableOptions.All is set and TableOptions.ShowOutside is 0.
+	allOutsideLimit = 8
+
+	// allDescriptorLimit is the maximum number of descriptor examples printed
+	// on the descriptor summary line when TableOptions.All is set.
+	allDescriptorLimit = 5
+)
+
 // View chooses what a report shows under its header.
 type View int
 
@@ -64,6 +74,11 @@ type TableOptions struct {
 	// All prints every group and fits nothing, and shows the layouts
 	// unless View is ViewFolders.
 	All bool
+
+	// ShowOutside, when positive, prints up to ShowOutside representative
+	// filenames from Summary.Outside.Sample even when All is false, and
+	// overrides All's default limit (8) when both are set.
+	ShowOutside int
 
 	// View forces the layouts or the folders.
 	View View
@@ -369,17 +384,23 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 	if more != "" && options.All {
 		parts = append(parts, more)
 	}
+	outsideLimit := options.ShowOutside
+	if options.All && outsideLimit <= 0 {
+		outsideLimit = allOutsideLimit
+	}
 	branches := slices.DeleteFunc(slices.Clone(s.UncoveredBranches), func(b BranchHint) bool { return b.Total.Count == 1 })
 	line := head + " · " + strings.Join(parts, " · ")
 	switch {
 	case options.All:
 		p.putDim(line)
-		p.outsideNames(s.Outside.Sample)
+		p.outsideNames(s.Outside.Sample, outsideLimit)
 		p.branches(s, branches, options.FolderCommand)
 	case p.width > 0 && cells(line) > p.width:
 		p.wrapDim(head, parts)
+		p.outsideNames(s.Outside.Sample, outsideLimit)
 	default:
 		p.putDim(p.largestShare(s, line, branches))
+		p.outsideNames(s.Outside.Sample, outsideLimit)
 	}
 
 	if s.Others.Size > 0 || s.Others.Unsized > 0 {
@@ -519,39 +540,61 @@ func (p *page) branches(s Summary, branches []BranchHint, command func(string) s
 	}
 }
 
-// outsideNames prints, with --all, the first two names of the sample of
-// what is outside and the largest of the others.
-func (p *page) outsideNames(sample []Example) {
-	names := sample[:min(2, len(sample))]
-	if len(sample) > 2 {
-		largest := sample[2]
-		for _, x := range sample[3:] {
-			if x.Size > largest.Size || x.Size == largest.Size && x.Key < largest.Key {
-				largest = x
-			}
-		}
-		names = append(slices.Clone(names), largest)
-	}
-	if len(names) == 0 {
+// outsideNames prints up to limit representative names from sample. When
+// limit is between 2 and len(sample)-1, it prints the first limit-1 entries
+// followed by the largest remaining entry (ties broken by key order).
+func (p *page) outsideNames(sample []Example, limit int) {
+	if len(sample) == 0 || limit <= 0 {
 		return
 	}
-
-	var listed []string
-	for _, x := range names {
-		listed = append(listed, largestFile(x))
+	names := sample
+	if len(sample) > limit {
+		if limit == 1 {
+			names = sample[:1]
+		} else {
+			largest := sample[limit-1]
+			for _, x := range sample[limit:] {
+				if x.Size > largest.Size || x.Size == largest.Size && x.Key < largest.Key {
+					largest = x
+				}
+			}
+			names = append(slices.Clone(sample[:limit-1]), largest)
+		}
 	}
-	p.put("  Outside, e.g. " + strings.Join(listed, ", "))
+
+	line := "  Outside, e.g. " + largestFile(names[0])
+	for _, x := range names[1:] {
+		item := largestFile(x)
+		if p.width > 0 && cells(line)+cells(", "+item) > p.width {
+			p.put(line)
+			line = "    " + item
+			continue
+		}
+		line += ", " + item
+	}
+	p.put(line)
 }
 
 // descriptors prints, with --all, the files such as README and LICENSE,
-// in the layouts or outside them, and the nearest of them.
+// in the layouts or outside them, and the nearest path for up to the first
+// five descriptor families by name (rankByName).
 func (p *page) descriptors(s Summary) {
 	if s.Descriptors.Count == 0 || len(s.DescriptorFiles) == 0 {
 		return
 	}
 	line := fmt.Sprintf("  README, LICENSE and similar files, in the patterns or outside them · %s · %s", p.bound+files(s.Descriptors.Count), p.size(s.Descriptors, p.bound))
-	if nearest := s.DescriptorFiles[0].Nearest; nearest != "" {
-		line += " · e.g. " + terminalPath(nearest)
+	var examples []string
+	for _, d := range s.DescriptorFiles {
+		if d.Nearest == "" {
+			continue
+		}
+		examples = append(examples, terminalPath(d.Nearest))
+		if len(examples) == allDescriptorLimit {
+			break
+		}
+	}
+	if len(examples) > 0 {
+		line += " · e.g. " + strings.Join(examples, ", ")
 	}
 	p.put(line)
 }
@@ -783,6 +826,9 @@ func (p *page) folders(s Summary, groups []group, options TableOptions, forced b
 
 	shown := p.folderTable(s, options)
 	p.largestFiles(s.Largest)
+	if options.ShowOutside > 0 {
+		p.outsideNames(s.Outside.Sample, options.ShowOutside)
+	}
 
 	pick := slices.IndexFunc(shown, func(f folder) bool { return f.layout })
 	if pick < 0 && len(shown) > 0 && shown[0].measure.Count > 1 {

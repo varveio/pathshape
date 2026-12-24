@@ -184,7 +184,7 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 | Frozen routes (`frozenRouteLimit`) | `50` | Maximum frozen rows admitted to Pass 2 recount (a row may carry alternative paths, and an optional baseline carries its own row set). |
 | Displayed pattern groups (`TemplateMaxRows`) | `15` | Maximum displayed pattern groups in `Summary.Top` (overflow moves to `Outside`). |
 | Row examples (`templateExamples`) | `3` | Maximum example paths kept per row. |
-| Outside examples (`looseSampleSize`) | `8` | Maximum example paths kept in `Outside.Sample`. |
+| Outside examples (`looseSampleSize`) | `32` | Maximum example paths kept in `Outside.Sample` (up to 16 shallowest/descriptor-first and up to 16 largest). |
 | Descriptor sidebar cap (`descriptorCap`) | `32` | Maximum descriptor names retained during counting (at most 8 published in `DescriptorFiles`). |
 | Folder sibling cap (`folderSiblingLimit`) | `512` | Maximum candidate sibling folders examined per parent during folder discovery. |
 | Folder model cap (`folderModelLimit`) | `12` | Maximum repeated-folder rules admitted to recount. |
