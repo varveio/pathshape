@@ -174,7 +174,7 @@ func TestRulesEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+	const want = `{"format":4,"algorithm_version":"sample-frozen-19","prefix":"runs/","rows":[{"rule":{"segments":[{"literals":["run-",""],"captures":["q"]},{"literals":["out.csv"]}],"fixed":[""]},"captures":[null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	if string(data) != want {
 		t.Fatalf("encoding changed:\n%s", data)
 	}
@@ -265,7 +265,7 @@ func TestMalformedRulesAreRefused(t *testing.T) {
 		if baseline != nil {
 			b = "[" + strings.Join(baseline, ",") + "]"
 		}
-		return `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+		return `{"format":4,"algorithm_version":"sample-frozen-19","prefix":"","rows":[` + strings.Join(rows, ",") + `],"baseline":` + b + `,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	}
 	deep := strings.TrimSuffix(strings.Repeat(`{"literals":["a"]},`, templateDepthLimit), ",") + `,{"literals":["",""],"captures":["q"]}`
 	many := make([]string, frozenRouteLimit+1)
@@ -369,7 +369,7 @@ func TestRulesOfAnotherAlgorithmAreRefused(t *testing.T) {
 	if !strings.Contains(string(data), stored) {
 		t.Fatalf("no %s in %s", stored, data)
 	}
-	for _, other := range []string{`"algorithm_version":"sample-frozen-14"`, `"algorithm_version":"sample-frozen-17"`, `"algorithm_version":"sample-frozen-19"`, `"algorithm_version":""`} {
+	for _, other := range []string{`"algorithm_version":"sample-frozen-14"`, `"algorithm_version":"sample-frozen-18"`, `"algorithm_version":"sample-frozen-20"`, `"algorithm_version":""`} {
 		if err := json.Unmarshal([]byte(strings.Replace(string(data), stored, other, 1)), &loaded); err == nil {
 			t.Fatalf("rules of %s load", other)
 		}
@@ -487,7 +487,7 @@ func TestMutatingPublishedPredicateDoesNotCorruptRules(t *testing.T) {
 }
 
 func TestRulesJSONAnyCategory(t *testing.T) {
-	raw := `{"format":4,"algorithm_version":"sample-frozen-18","prefix":"","rows":[{"rule":{"segments":[{"literals":["runs"]},{"literals":["",""],"captures":["w"],"category":"any"},{"literals":["model-",".bin"],"captures":["q"]}],"fixed":["",""]},"captures":[null,null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
+	raw := `{"format":4,"algorithm_version":"sample-frozen-19","prefix":"","rows":[{"rule":{"segments":[{"literals":["runs"]},{"literals":["",""],"captures":["w"],"category":"any"},{"literals":["model-",".bin"],"captures":["q"]}],"fixed":["",""]},"captures":[null,null]}],"baseline":null,"cap_reasons":[],"baseline_cap_reasons":[],"distinct":1,"baseline_distinct":1,"sample_size":6,"eligible_file_count":6}`
 	var decoded Rules
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		t.Fatalf("unmarshal valid anyCategory rule: %v", err)
@@ -522,8 +522,8 @@ func TestRulesJSONAnyCategory(t *testing.T) {
 
 func FuzzRulesJSON(f *testing.F) {
 	f.Add([]byte(`{}`))
-	f.Add([]byte(`{"format":4,"algorithm_version":"sample-frozen-18","models":[]}`))
-	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-18"}`))
+	f.Add([]byte(`{"format":4,"algorithm_version":"sample-frozen-19","models":[]}`))
+	f.Add([]byte(`{"format":99,"algorithm_version":"sample-frozen-19"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var r Rules
 		if err := json.Unmarshal(data, &r); err != nil {

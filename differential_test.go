@@ -1205,8 +1205,8 @@ func checkReferenceSidebars(t *testing.T, in []Example, assigned map[string]bool
 		largest = append(largest, x.example)
 	}
 
-	sample := slices.Clone(top(loose, 4, byDepth))
-	for _, x := range top(loose, 4, bySize) {
+	sample := slices.Clone(top(loose, looseSampleSize/2, byDepth))
+	for _, x := range top(loose, looseSampleSize/2, bySize) {
 		if !slices.Contains(sample, x) {
 			sample = append(sample, x)
 		}
@@ -1667,4 +1667,130 @@ func refFreeName(s string, hexMask int) bool {
 		return false
 	}
 	return !isDesc(s)
+}
+
+func TestOutsideSampleRetentionAndParity(t *testing.T) {
+	var rows []Example
+	for i := range 100 {
+		rows = append(rows, Example{Key: fmt.Sprintf("runs/part-%04d.csv", i), Size: 500})
+	}
+	// 5 descriptors + 15 distinct shallow root files + 20 distinct deep large files = 40 outside files (> looseSampleSize=32).
+	descs := []string{"COPYING", "LICENSE", "README.md", "dataset_config.yaml", "manifest.json"}
+	for i, name := range descs {
+		rows = append(rows, Example{Key: name, Size: int64(50 + i)})
+	}
+	shallow := []string{
+		"alpha.yaml", "bravo.json", "charlie.txt", "delta.csv", "echo.toml",
+		"foxtrot.xml", "golf.ini", "hotel.cfg", "india.tsv", "juliet.md",
+		"kilo.log", "lima.sql", "mike.env", "november.sh", "oscar.py",
+	}
+	for i, name := range shallow {
+		rows = append(rows, Example{Key: name, Size: int64(100 + i)})
+	}
+	deep := []string{
+		"amber.tar", "basil.zip", "cedar.gz", "dusk.bz2", "ember.xz",
+		"fjord.zst", "grove.bin", "haven.dat", "ivory.img", "jasper.iso",
+		"kelp.raw", "larch.h5", "maple.nc", "noble.tif", "olive.bam",
+		"pearl.cram", "quartz.vcf", "ridge.fgb", "slate.pdf", "topaz.db",
+	}
+	for i, name := range deep {
+		rows = append(rows, Example{Key: "archive/deep/" + name, Size: int64(5_000_000 - i*1000)})
+	}
+
+	ctx := context.Background()
+	want, err := Compute(ctx, fromRows(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want.Outside.Sample) != looseSampleSize {
+		t.Fatalf("len(Outside.Sample) = %d, want %d", len(want.Outside.Sample), looseSampleSize)
+	}
+	for i, name := range descs {
+		if want.Outside.Sample[i].Key != name {
+			t.Fatalf("Outside.Sample[%d] = %q, want descriptor %q", i, want.Outside.Sample[i].Key, name)
+		}
+	}
+
+	// Learn -> Recount and JSON round-trip -> Recount.
+	sampler := NewSampler(InferenceSampleK)
+	for _, r := range rows {
+		if err := sampler.Add(r.Key, r.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := Learn(ctx, sampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recounted, err := rules.Recount(ctx, fromRows(rows), int64(len(rows)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(recounted.Outside.Sample, want.Outside.Sample) {
+		t.Fatalf("Recount Outside.Sample differs from Compute:\ngot:  %+v\nwant: %+v", recounted.Outside.Sample, want.Outside.Sample)
+	}
+
+	wire, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded Rules
+	if err := json.Unmarshal(wire, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := loaded.Recount(ctx, fromRows(rows), UnknownCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fromJSON.Outside.Sample, want.Outside.Sample) {
+		t.Fatalf("JSON Rules Recount Outside.Sample differs from Compute")
+	}
+
+	// Sharded CountLane + ScopeTally.Merge in forward and reversed shard/row order.
+	for _, reverse := range []bool{false, true} {
+		count := rules.Count(UnknownCount)
+		var totalTally ScopeTally
+		const shards = 4
+		lanes := make([]*CountLane, shards)
+		tallies := make([]ScopeTally, shards)
+		for s := range shards {
+			lanes[s] = count.Lane()
+		}
+		for idx := range rows {
+			i := idx
+			if reverse {
+				i = len(rows) - 1 - idx
+			}
+			r := rows[i]
+			shard := i % shards
+			if err := lanes[shard].Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+			if err := tallies[shard].Add(r.Key, r.Size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for s := range shards {
+			shard := s
+			if reverse {
+				shard = shards - 1 - s
+			}
+			if err := count.Fold(lanes[shard]); err != nil {
+				t.Fatal(err)
+			}
+			if err := totalTally.Merge(&tallies[shard]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sharded, err := count.Summary(ctx, totalTally.Figures())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sharded.Outside.Sample, want.Outside.Sample) {
+			t.Fatalf("CountLane(reverse=%v) Outside.Sample differs from Compute:\ngot:  %+v\nwant: %+v", reverse, sharded.Outside.Sample, want.Outside.Sample)
+		}
+		if sharded.Outside.Measure != want.Outside.Measure || !reflect.DeepEqual(sharded.DescriptorFiles, want.DescriptorFiles) {
+			t.Fatalf("CountLane(reverse=%v) outside/descriptors differ from Compute", reverse)
+		}
+	}
 }
