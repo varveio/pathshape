@@ -1255,23 +1255,48 @@ func TestSummarizeFromSample(t *testing.T) {
 	}
 }
 
-// checkEstimate fails unless s is a labeled estimate of file shares
-// alone, at most 1 in all, with rows of file names grouped on what they
-// show, and whose JSON, encoded, has only what a sample can prove.
+// checkEstimate fails unless s is a labeled estimate of file shares (and byte
+// shares when sizes are complete and eligible files hold bytes), at most 1 in
+// all, with rows of file names grouped on what they show, and whose JSON,
+// encoded, has only what a sample can prove.
 func checkEstimate(t *testing.T, s Summary, encoded string) {
 	t.Helper()
-	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != "sample-estimate-12" {
-		t.Fatalf("unlabeled estimate: %+v", s.Inference)
+	if s.Inference.Method != "sample_estimate" || s.Inference.Estimate == nil || s.Version != estimateVersion {
+		t.Fatalf("unlabeled estimate: %+v (version %q)", s.Inference, s.Version)
 	}
-	var sum float64
+	hasBytes := s.Inference.Estimate.CoveredBytes != nil
+	if s.Total.Sizeless() || s.Total.Partial() || s.Total.Size <= 0 {
+		if hasBytes {
+			t.Fatalf("covered_byte_share=%v on total %+v", *s.Inference.Estimate.CoveredBytes, s.Total)
+		}
+	}
+	if hasBytes {
+		if cb := *s.Inference.Estimate.CoveredBytes; cb < 0 || cb > 1 {
+			t.Fatalf("covered_byte_share %v out of [0, 1]", cb)
+		}
+	}
+	var sum, sumBytes float64
 	for _, row := range s.Top {
 		if row.Share == nil || *row.Share < 0 || *row.Share > 1 || row.Measure != (Measure{}) || row.Rule.Folder != nil {
 			t.Fatalf("row %s: share %v, measure %v, folder %v", row.Template, row.Share, row.Measure, row.Rule.Folder)
+		}
+		if hasBytes {
+			if row.ByteShare == nil || *row.ByteShare < 0 || *row.ByteShare > 1 {
+				t.Fatalf("row %s: invalid byte share %v", row.Template, row.ByteShare)
+			}
+			sumBytes += *row.ByteShare
+		} else if row.ByteShare != nil {
+			t.Fatalf("row %s: unexpected byte share %v when CoveredBytes is nil", row.Template, *row.ByteShare)
 		}
 		sum += *row.Share
 	}
 	if covered := s.Inference.Estimate.Covered; covered < 0 || covered > 1 || sum > 1+1e-9 || math.Abs(sum-covered) > 1e-9 {
 		t.Fatalf("covered %v, rows %v", covered, sum)
+	}
+	if hasBytes {
+		if cb := *s.Inference.Estimate.CoveredBytes; cb < 0 || cb > 1 || sumBytes > 1+1e-9 || math.Abs(sumBytes-cb) > 1e-9 {
+			t.Fatalf("covered_byte_share %v, rows %v", cb, sumBytes)
+		}
 	}
 	// Grouping reads a row's files and what it shows, and nothing else.
 	regrouped := slices.Clone(s.Top)
@@ -1292,9 +1317,18 @@ func checkEstimate(t *testing.T, s Summary, encoded string) {
 	if got := keys(decoded); !slices.Equal(got, []string{"algorithm_version", "descriptive_totals", "distinct", "inference", "largest_files", "scope_mode", "top"}) {
 		t.Fatalf("estimate gives %v", got)
 	}
+	estKeys := []string{"covered_file_share", "eligible_file_count", "largest_file_count", "uniform_sample_size"}
+	rowKeys := []string{"estimated_file_share", "examples", "fields", "group", "rule", "template"}
+	if hasBytes {
+		estKeys = []string{"covered_byte_share", "covered_file_share", "eligible_file_count", "largest_file_count", "uniform_sample_size"}
+		rowKeys = []string{"estimated_byte_share", "estimated_file_share", "examples", "fields", "group", "rule", "template"}
+	}
+	if got := keys(decoded["inference"].(map[string]any)["estimate"]); !slices.Equal(got, estKeys) {
+		t.Fatalf("estimate metadata gives %v, want %v", got, estKeys)
+	}
 	for _, row := range decoded["top"].([]any) {
-		if got := keys(row); !slices.Equal(got, []string{"estimated_file_share", "examples", "fields", "group", "rule", "template"}) {
-			t.Fatalf("estimated row gives %v", got)
+		if got := keys(row); !slices.Equal(got, rowKeys) {
+			t.Fatalf("estimated row gives %v, want %v", got, rowKeys)
 		}
 		for _, field := range row.(map[string]any)["fields"].([]any) {
 			if got := keys(field); !slices.Equal(got, []string{"name", "position", "type"}) {
@@ -2085,9 +2119,78 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 			if strings.Contains(got, "No pattern repeats here") || strings.Contains(got, "directly in this folder") {
 				t.Fatalf("%s: misleading estimate table:\n%s", tc.name, got)
 			}
-			if !strings.Contains(got, "sample_estimate") || !strings.Contains(got, "~100%") || !strings.Contains(got, "runs/part-") {
-				t.Fatalf("%s: estimate table missing shares/pattern:\n%s", tc.name, got)
+			if !strings.Contains(got, "sample_estimate") || !strings.Contains(got, "~100%") || !strings.Contains(got, "runs/part-") || !strings.Contains(got, "FILES%") || !strings.Contains(got, "BYTES%") {
+				t.Fatalf("%s: estimate table missing file/byte shares or pattern:\n%s", tc.name, got)
 			}
+		}
+
+		// Sizeless estimate falls back cleanly to single SHARE column without BYTES%.
+		sizeless := NewSampler(16)
+		for i := range 50 {
+			if err := sizeless.Add(fmt.Sprintf("runs/part-%06d.csv", i), UnknownLength); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sRules, err := Learn(ctx, sizeless, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sEst, err := sRules.Summarize(ctx, sizeless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := WriteTable(&out, sEst, "parts.txt", "", TableOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "SHARE  PATTERN") || strings.Contains(got, "BYTES%") || strings.Contains(got, "of bytes") {
+			t.Fatalf("sizeless estimate table should fall back to SHARE column:\n%s", got)
+		}
+
+		// Narrow width (80 and 100 columns) wraps the estimate header cleanly
+		// so byte coverage is never truncated off the line.
+		for _, w := range []int{80, 100} {
+			var narrow strings.Builder
+			if err := WriteTable(&narrow, est, "parts.tsv", "", TableOptions{Width: w}); err != nil {
+				t.Fatalf("width %d: %v", w, err)
+			}
+			gotNarrow := narrow.String()
+			if !strings.Contains(gotNarrow, "~100% of files") || !strings.Contains(gotNarrow, "~100% of bytes") {
+				t.Fatalf("width %d: estimate header truncated file or byte share:\n%s", w, gotNarrow)
+			}
+		}
+
+		// Sizeless estimate with >10 patterns folds sub-1% patterns cleanly
+		// into the footer without mentioning bytes.
+		sizelessMany := NewSampler(256)
+		for i := range 900 {
+			if err := sizelessMany.Add(fmt.Sprintf("main/item-%05d.log", i), UnknownLength); err != nil {
+				t.Fatal(err)
+			}
+		}
+		smallDirs := []string{"aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj", "kk", "ll"}
+		for idx, dir := range smallDirs {
+			for i := range 5 {
+				if err := sizelessMany.Add(fmt.Sprintf("%s/%s-%04d.e%02d", dir, dir, i, idx), UnknownLength); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		smRules, err := Learn(ctx, sizelessMany, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		smEst, err := smRules.Summarize(ctx, sizelessMany)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var smOut strings.Builder
+		if err := WriteTable(&smOut, smEst, "sizeless-many.txt", "", TableOptions{Width: 80}); err != nil {
+			t.Fatal(err)
+		}
+		if gotSM := smOut.String(); !strings.Contains(gotSM, "smaller pattern") || !strings.Contains(gotSM, "--all shows them") || strings.Contains(gotSM, "BYTES%") || strings.Contains(gotSM, "of bytes") {
+			t.Fatalf("sizeless folded estimate table unexpected:\n%s", gotSM)
 		}
 	})
 

@@ -51,7 +51,7 @@
   },
   "Estimate": {
     "scope_mode": "subtree",
-    "algorithm_version": "sample-estimate-12",
+    "algorithm_version": "sample-estimate-13",
     "inference": {
       "sample_size": 40,
       "method": "sample_estimate",

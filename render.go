@@ -17,7 +17,7 @@ import (
 )
 
 func renderRow(path []rule, g *tally) Row {
-	r := Row{Measure: g.m, Examples: g.examples, Fields: []Evidence{}, estimated: g.files}
+	r := Row{Measure: g.m, Examples: g.examples, Fields: []Evidence{}, estimated: g.files, estimatedBytes: g.bytes}
 	var title strings.Builder
 	var markers [templateMaxFields]int
 	idx := 0

@@ -616,8 +616,9 @@ func (p *page) largestFiles(largest []Example) {
 }
 
 // estimate prints the table of an incomplete-sample estimate: estimated file
-// shares learned from the sample without exact recount counts, byte totals,
-// outside totals, or folder rollups.
+// shares (and byte shares when sizes are complete and positive) learned from
+// the sample without exact recount counts, byte totals, outside totals, or
+// folder rollups.
 func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 	est := s.Inference.Estimate
 	sampled := est.Uniform + est.Heavy
@@ -630,38 +631,74 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		return
 	}
 
+	hasBytes := est.CoveredBytes != nil
+	if !hasBytes {
+		for _, g := range groups {
+			for _, row := range g.rows {
+				if row.ByteShare != nil {
+					hasBytes = true
+					break
+				}
+			}
+			if hasBytes {
+				break
+			}
+		}
+	}
+
 	verb := "hold"
 	if len(groups) == 1 {
 		verb = "holds"
 	}
-	p.wrap(
-		fmt.Sprintf("  Estimated from %s sampled names (%s): %s %s %s of files",
-			count(sampled), terminal(s.Inference.Method), plural(len(groups), "pattern"), verb, formatEstimateShare(est.Covered)),
-		[]string{"exact counts and bytes require two-pass recount"},
-	)
-
-	shown := groups
-	var folded []group
-	if !options.All && len(groups) > 10 {
-		shown, folded = groups[:10], groups[10:]
+	head := fmt.Sprintf("  Estimated from %s sampled names (%s)", count(sampled), terminal(s.Inference.Method))
+	headParts := []string{
+		fmt.Sprintf("%s %s %s of files", plural(len(groups), "pattern"), verb, formatEstimateShare(est.Covered)),
 	}
+	if est.CoveredBytes != nil {
+		headParts = append(headParts, fmt.Sprintf("%s of bytes", formatEstimateShare(*est.CoveredBytes)))
+	}
+	headParts = append(headParts, "exact counts and bytes require two-pass recount")
+	p.wrap(head, headParts)
 
-	p.putDim("      SHARE  PATTERN")
-	for gi, g := range shown {
-		var groupShare float64
-		for _, row := range g.rows {
-			if row.Share != nil {
-				groupShare += *row.Share
+	var shown, folded []group
+	if options.All {
+		shown = groups
+	} else {
+		for _, g := range groups {
+			fShare, bShare, rowHasBytes := estimateGroupShares(g)
+			if fShare >= 0.01 || (rowHasBytes && bShare >= 0.01) {
+				shown = append(shown, g)
+			} else {
+				folded = append(folded, g)
 			}
 		}
-		if groupShare > 1 {
-			groupShare = 1
+		if len(shown) == 0 {
+			n := min(10, len(groups))
+			shown, folded = groups[:n], groups[n:]
 		}
+	}
+
+	if hasBytes {
+		p.putDim(fmt.Sprintf("  %6s  %6s  %s", "FILES%", "BYTES%", "PATTERN"))
+	} else {
+		p.putDim("      SHARE  PATTERN")
+	}
+	for gi, g := range shown {
+		groupShare, groupByteShare, rowHasBytes := estimateGroupShares(g)
 		title := g.title
 		if len(g.rows) > 1 && len(g.suffixes) > 0 {
 			title = "per suffix: " + title
 		}
-		prefix := fmt.Sprintf("  %9s  ", formatEstimateShare(groupShare))
+		var prefix string
+		if hasBytes {
+			byteCell := "n/a"
+			if rowHasBytes {
+				byteCell = formatEstimateShare(groupByteShare)
+			}
+			prefix = fmt.Sprintf("  %6s  %6s  ", formatEstimateShare(groupShare), byteCell)
+		} else {
+			prefix = fmt.Sprintf("  %9s  ", formatEstimateShare(groupShare))
+		}
 		rowLine := prefix + terminal(title)
 		if p.width > 0 && cells(rowLine) > p.width {
 			rowLine = truncateLine(rowLine, p.width)
@@ -675,7 +712,11 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 			p.putRaw(rowLine)
 		}
 		if gi == 0 && len(g.rows) > 0 && len(g.rows[0].Examples) > 0 {
-			ex := fmt.Sprintf("%13se.g. %s", "", terminalPath(g.rows[0].Examples[0]))
+			indent := 13
+			if hasBytes {
+				indent = 18
+			}
+			ex := fmt.Sprintf("%*se.g. %s", indent, "", terminalPath(g.rows[0].Examples[0]))
 			if p.width > 0 && cells(ex) > p.width {
 				ex = truncateLine(ex, p.width)
 			}
@@ -683,20 +724,44 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		}
 	}
 	if len(folded) > 0 {
-		var foldedShare float64
+		var foldedShare, foldedByteShare float64
+		foldedHasBytes := false
 		for _, g := range folded {
-			for _, row := range g.rows {
-				if row.Share != nil {
-					foldedShare += *row.Share
-				}
+			fShare, bShare, rowHasBytes := estimateGroupShares(g)
+			foldedShare += fShare
+			if rowHasBytes {
+				foldedByteShare += bShare
+				foldedHasBytes = true
 			}
 		}
 		if foldedShare > 1 {
 			foldedShare = 1
 		}
-		p.put(fmt.Sprintf("  + %s · %s of files · --all shows them", plural(len(folded), "smaller pattern"), formatEstimateShare(foldedShare)))
+		if foldedByteShare > 1 {
+			foldedByteShare = 1
+		}
+		foldedHead := fmt.Sprintf("  + %s", plural(len(folded), "smaller pattern"))
+		foldedParts := []string{fmt.Sprintf("%s of files", formatEstimateShare(foldedShare))}
+		if hasBytes && foldedHasBytes {
+			foldedParts = append(foldedParts, fmt.Sprintf("%s of bytes", formatEstimateShare(foldedByteShare)))
+		}
+		foldedParts = append(foldedParts, "--all shows them")
+		p.wrap(foldedHead, foldedParts)
 	}
 	p.largestFiles(s.Largest)
+}
+
+func estimateGroupShares(g group) (fileShare, byteShare float64, hasBytes bool) {
+	for _, row := range g.rows {
+		if row.Share != nil {
+			fileShare += *row.Share
+		}
+		if row.ByteShare != nil {
+			byteShare += *row.ByteShare
+			hasBytes = true
+		}
+	}
+	return min(fileShare, 1), min(byteShare, 1), hasBytes
 }
 
 func formatEstimateShare(f float64) string {

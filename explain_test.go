@@ -97,6 +97,7 @@ func TestWriteExplain(t *testing.T) {
 			"method=sample_estimate",
 			"sample_limit",
 			"Decision: estimated from incomplete sample",
+			"est_byte_coverage=",
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("explain estimate missing %q:\n%s", want, got)
