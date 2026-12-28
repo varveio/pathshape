@@ -149,7 +149,7 @@ for group in summary["top"]:
 
 ## Part of Varve
 
-Need to list large S3, GCS, or Azure buckets directly, save offline Parquet inventories, or browse costs and tags in a UI? Try [**Varve**](https://varve.io) ([GitHub](https://github.com/varveio/varve)) — `varve summary` runs `pathshape` directly against cloud buckets and local disks.
+Need to list large S3, GCS, or Azure buckets directly, save offline Parquet inventories, or browse costs and tags in a UI? Try [**Varve**](https://varve.io) ([GitHub](https://github.com/varveio/varve)) — it runs `pathshape` directly against cloud buckets and local disks.
 
 ## License
 
