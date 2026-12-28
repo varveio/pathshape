@@ -4,6 +4,7 @@
 package pathshape
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"math/bits"
@@ -813,12 +814,22 @@ func truncateLine(line string, width int) string {
 	return b.String()
 }
 
-// fallbackPatterns prints the first layouts selected above the folders, and
-// one line for the others.
+// fallbackPatterns prints the largest layouts found above the folders, and
+// one line for the others. The largest are those of the most bytes where
+// TARGET's bytes are known, of the most files otherwise and between equal
+// sizes, and among equals those the answer has first.
 func (p *page) fallbackPatterns(s Summary, selected, rest []group, options TableOptions) {
-	if len(selected) > fallbackGroups {
-		rest = slices.Concat(selected[fallbackGroups:], rest)
-		selected = selected[:fallbackGroups]
+	ranked := slices.Concat(selected, rest)
+	bytes := knownBytes(s.Total)
+	slices.SortStableFunc(ranked, func(a, b group) int {
+		if bytes && a.measure.Size != b.measure.Size {
+			return cmp.Compare(b.measure.Size, a.measure.Size)
+		}
+		return cmp.Compare(b.measure.Count, a.measure.Count)
+	})
+	selected, rest = ranked, nil
+	if len(ranked) > fallbackGroups {
+		selected, rest = ranked[:fallbackGroups], ranked[fallbackGroups:]
 	}
 	level := 0
 	if len(selected) > 0 {
