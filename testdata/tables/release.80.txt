@@ -1,6 +1,15 @@
 release  2,207 files · 3.1 TiB · inventory of fixture
-  No pattern sums this prefix up. Default shows 0 pattern groups.
-  No pattern sums this up: 24 found · 24% of the files · 72% of the bytes
+  15 patterns hold 24% of the files · 72% of the bytes, too few to sum it up
+      FILES        SIZE  PATTERN
+         52    10.5 MiB  per suffix: 20130502/…/GL{#}.1.gerp.ensembl_75{.gz,.gz…
+                .gz 26 files · 10.5 MiB | .gz.tbi 26 files · 4.0 KiB
+                         e.g. 20130502/…/GL000191.1.gerp.ensembl_75.gz
+         48    40.1 MiB  per suffix: 20130502/…/{*}.wgs.variation_hunter…
+                .gz 24 files · 38.3 MiB | .gz.tbi 24 files · 1.8 MiB
+         44     1.1 TiB  per suffix: 20130502/…/ALL.chr{1..22}.phase3_bc_union…
+                .gz 22 files · 1.1 TiB | .gz.tbi 22 files · 2.8 MiB
+  + 12 smaller patterns · 396 files · 1.1 TiB · --all shows them
+  {#} a number · {*} a name · --fields shows ranges and counts
       FILES        SIZE  FOLDER
       1,976     2.6 TiB  20130502/
          56   290.2 GiB  20100804/

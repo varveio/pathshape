@@ -207,7 +207,7 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 		}
 		p.layouts(s, groups, selected, rest, options)
 	default:
-		p.folders(s, groups, options, options.View == ViewFolders && summarized)
+		p.folders(s, groups, selected, rest, options, summarized)
 	}
 
 	_, err := io.WriteString(w, strings.Join(p.lines, "\n")+"\n")
@@ -313,22 +313,16 @@ func knownBytes(m Measure) bool {
 	return !m.Sizeless() && m.Size > 0
 }
 
-const abstentionLine = "  No pattern sums this prefix up. Default shows 0 pattern groups."
+const abstentionLine = "  Patterns do not sum this prefix up."
 
-// layouts prints the groups selected, one line each, and the lines after
-// them.
-func (p *page) layouts(s Summary, groups, selected, rest []group, options TableOptions) {
-	p.coverage(s, len(groups), options.All, options.Replayed)
-	if s.Abstain {
-		p.put(abstentionLine)
-	}
-	if options.All || s.Abstain && len(selected) > 0 {
-		p.wrapProse("  ", rangeLegend)
-		if legend := s.EqualityLegend(); legend != "" {
-			p.wrapProse("  ", legend)
-		}
-	}
+// fallbackGroups is the most groups printed above the folders where the
+// patterns do not sum TARGET up.
+const fallbackGroups = 3
 
+// patternTable prints the head of the pattern table and one line for each
+// group, with its members, its fields and, for the first, an example. It
+// returns the level the templates were printed at (display).
+func (p *page) patternTable(s Summary, selected []group, options TableOptions) int {
 	room := p.width - 24
 	level := 0
 	if p.width > 0 && slices.ContainsFunc(selected, func(g group) bool { return cells(g.display(0)) > room }) {
@@ -358,6 +352,25 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 			p.putDim(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", terminalPath(g.rows[0].Examples[0])))
 		}
 	}
+
+	return level
+}
+
+// layouts prints the groups selected, one line each, and the lines after
+// them.
+func (p *page) layouts(s Summary, groups, selected, rest []group, options TableOptions) {
+	p.coverage(s, len(groups), options.All, options.Replayed)
+	if s.Abstain {
+		p.put(abstentionLine)
+	}
+	if options.All || s.Abstain && len(selected) > 0 {
+		p.wrapProse("  ", rangeLegend)
+		if legend := s.EqualityLegend(); legend != "" {
+			p.wrapProse("  ", legend)
+		}
+	}
+
+	level := p.patternTable(s, selected, options)
 
 	more := ""
 	if slices.Contains(s.Inference.Reasons, "model_limit") && len(groups) >= TemplateMaxRows {
@@ -426,10 +439,15 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 			p.largestFiles(s.Largest)
 		}
 	}
+	p.shortened(level)
+	p.next(next)
+}
+
+// shortened explains the marks of templates printed at a level above 0.
+func (p *page) shortened(level int) {
 	if level > 0 {
 		p.wrapDim("  {#} a number", []string{"{*} a name", "--fields shows ranges and counts"})
 	}
-	p.next(next)
 }
 
 // members prints, under a suffix group, the files and the size of each of
@@ -795,32 +813,47 @@ func truncateLine(line string, width int) string {
 	return b.String()
 }
 
-// folders prints the folders under TARGET by size, where no layout sums
-// it up or when ViewFolders was explicitly requested.
-func (p *page) folders(s Summary, groups []group, options TableOptions, forced bool) {
-	found := len(groups)
-	if s.Abstain {
-		p.put(abstentionLine)
-		found = len(s.Top)
+// fallbackPatterns prints the first layouts selected above the folders, and
+// one line for the others.
+func (p *page) fallbackPatterns(s Summary, selected, rest []group, options TableOptions) {
+	if len(selected) > fallbackGroups {
+		rest = slices.Concat(selected[fallbackGroups:], rest)
+		selected = selected[:fallbackGroups]
 	}
-	switch {
-	case forced:
+	level := 0
+	if len(selected) > 0 {
+		level = p.patternTable(s, selected, options)
+	}
+	if len(rest) > 0 {
+		m := sum(rest)
+		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), []string{p.bound + files(m.Count), p.size(m, p.bound), "--all shows them"})
+	}
+	p.shortened(level)
+}
+
+// folders prints the folders under TARGET by size, where the layouts do not
+// sum it up or when ViewFolders was explicitly requested. In the first case
+// the largest layouts found come before them.
+func (p *page) folders(s Summary, groups, selected, rest []group, options TableOptions, summarized bool) {
+	if s.Matched.Count == 0 {
+		p.put("  No pattern repeats here.")
+	} else {
 		verb := "hold"
-		if found == 1 {
+		if len(groups) == 1 {
 			verb = "holds"
 		}
-		if s.Total.Unsized > s.Matched.Unsized {
-			p.put(fmt.Sprintf("  %s %s %s of the files (%s of known bytes; %s)", plural(found, "pattern"), verb, share(s.Matched.Count, s.Total.Count), p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file")))
-		} else {
-			p.put(fmt.Sprintf("  %s %s %s of the files · %s of the bytes", plural(found, "pattern"), verb, share(s.Matched.Count, s.Total.Count), byteShare(s.Matched, s.Total)))
+		verdict := ""
+		if !summarized {
+			verdict = ", too few to sum it up"
 		}
-	case s.Matched.Count == 0:
-		p.put("  No pattern repeats here.")
-	default:
+		held := fmt.Sprintf("%s %s %s of the files", plural(len(groups), "pattern"), verb, share(s.Matched.Count, s.Total.Count))
 		if s.Total.Unsized > s.Matched.Unsized {
-			p.put(fmt.Sprintf("  No pattern sums this up: %d found · %s of the files · %s of known bytes (%s)", found, share(s.Matched.Count, s.Total.Count), p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file")))
+			p.wrapProse("  ", fmt.Sprintf("%s (%s of known bytes; %s)%s", held, p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file"), verdict))
 		} else {
-			p.put(fmt.Sprintf("  No pattern sums this up: %d found · %s of the files · %s of the bytes", found, share(s.Matched.Count, s.Total.Count), byteShare(s.Matched, s.Total)))
+			p.wrapProse("  ", fmt.Sprintf("%s · %s of the bytes%s", held, byteShare(s.Matched, s.Total), verdict))
+		}
+		if options.View != ViewFolders {
+			p.fallbackPatterns(s, selected, rest, options)
 		}
 	}
 

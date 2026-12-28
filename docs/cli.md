@@ -55,8 +55,8 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--all` | `false` | Show all retained pattern groups (up to 15) and retained immediate folders (up to 32) without folding smaller rows, plus up to 8 outside examples and up to 5 descriptor files in the patterns view. |
 | `--show-outside N` | `0` | Show up to `N` representative outside-pattern filenames (from `Outside.Sample`, up to 32 retained) in the table, even without `--all`, or override `--all`'s default outside display count. Emits a stderr note when `--estimate` produces an incomplete-sample estimate (which omits outside examples). |
 | `--fields` | `false` | Show per-field profiles (ranges, continuity, and observed values) beneath each pattern. |
-| `--folders` | `false` | Show immediate folders instead of patterns. |
-| `--patterns` | `false` | Show learned patterns even when the summary abstains. |
+| `--folders` | `false` | Show immediate folders and no patterns. |
+| `--patterns` | `false` | Show the full patterns view, without the folders, even when the summary abstains. |
 | `--width N` | `0` | Table width in terminal columns (`0` for unlimited). |
 | `--no-color` | `false` | Disable ANSI color in terminal output (also disabled when stdout is not a terminal, `NO_COLOR` is set, or `TERM=dumb`). |
 | `--buffer BYTES` | `16777216` | In-memory stdin buffer before spilling to a temp file. |
