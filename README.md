@@ -129,7 +129,7 @@ for group in summary["top"]:
 ## Design guarantees
 
 - **Sampled discovery, exact recount.** Pass 1 samples up to 65,536 names (reserving 32 slots for the largest files) to learn frozen `Rules`. Pass 2 counts every entry against those rules so each file counts once (`--estimate` skips Pass 2).
-- **Honest abstention.** When a tree has no dominant repeating structure, `pathshape` abstains instead of inventing loose wildcards and surfaces folders to inspect next.
+- **Honest abstention.** When a tree has no dominant repeating structure, `pathshape` abstains instead of inventing loose wildcards, and shows the few patterns it did find above the folders to inspect next.
 - **Bounded memory, parallel recount.** Sampling, rule learning, and field evidence have fixed upper bounds independent of input size, and disjoint shards merge in any order ([memory bounds](docs/architecture.md#complexity-and-memory-bounds)).
 - **Read-only and terminal-safe.** Directory walks skip symbolic links and never read file contents; terminal output escapes control characters.
 - **Minimal dependencies.** The Go library depends only on `golang.org/x/text` for Unicode terminal widths; the CLI adds no external dependencies.
