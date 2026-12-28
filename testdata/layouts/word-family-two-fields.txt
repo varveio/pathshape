@@ -1,6 +1,8 @@
 word-family-two-fields  34 files · 16.9 MiB · inventory of fixture
-  No pattern sums this prefix up. Default shows 0 pattern groups.
-  No pattern sums this up: 1 found · 6% of the files · 2% of the bytes
+  1 pattern holds 6% of the files · 2% of the bytes, too few to sum it up
+      FILES        SIZE  PATTERN
+          2   286.9 KiB  crops/ES_{2019,2020}_LC22.fgb
+                         e.g. crops/ES_2019_LC22.fgb
       FILES        SIZE  FOLDER
          22    14.8 MiB  towns/
          12     2.1 MiB  crops/

@@ -292,6 +292,33 @@ func TestAGroupUnderOnePercentGoesToTheRest(t *testing.T) {
 	}
 }
 
+// Where the patterns do not sum TARGET up, the three printed above the
+// folders are the largest, whatever their place in the answer, and a
+// pattern under 1% is printed when it is among them.
+func TestTheFallbackPrintsTheLargestPatterns(t *testing.T) {
+	row := func(name string, files, size int64) Row {
+		return Row{Template: name + "/f-{1}.bin", Measure: Measure{Count: files, Size: size}, Examples: []string{name + "/f-1.bin"}}
+	}
+	s := Summary{
+		Abstain: true,
+		Total:   Measure{Count: 1000, Size: 100000},
+		Matched: Measure{Count: 33, Size: 5330},
+		Top:     []Row{row("a", 6, 60), row("b", 6, 60), row("c", 6, 60), row("tiny", 5, 150), row("d", 10, 5000)},
+	}
+	var out strings.Builder
+	if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	d, tiny, a := strings.Index(got, "d/f-{"), strings.Index(got, "tiny/f-{"), strings.Index(got, "a/f-{")
+	if d < 0 || tiny < d || a < tiny || strings.Contains(got, "b/f-{") || strings.Contains(got, "c/f-{") {
+		t.Errorf("the three largest patterns are not printed largest first:\n%s", got)
+	}
+	if !strings.Contains(got, "+ 2 smaller patterns · 12 files · 120 B ·") {
+		t.Errorf("the rest does not count the two smallest patterns:\n%s", got)
+	}
+}
+
 // Next: is never cut: a command wider than the terminal is left out, and
 // --all prints it whole.
 func TestNextIsWholeOrNone(t *testing.T) {

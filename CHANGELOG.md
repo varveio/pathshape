@@ -11,6 +11,7 @@ All notable changes to pathshape are documented in this file.
 
 ### Changed
 
+- **Patterns above the folders (`output.go`):** Where the patterns do not sum a scope up, print up to three of the largest above the folders, and one line that says how much all of them hold. Before, the report named a count of patterns found and showed none. `--patterns`, `--folders` and `--all` choose as before.
 - **Folders alike inside (`discover.go`):** Group folders that hold the same structure under names spelled apart (`llama-7b-lr3e-4`, `qwen-ft-v2`, `baseline`). Before, a few such training runs or tables gave each name its own rows, and many collapsed into one `{>256 paths}` row.
 - **Outside sample and `--all` visibility (`pathshape.go`, `output.go`):** Raised `looseSampleSize` from `8` to `32` (up to 16 shallowest/descriptor-first and 16 largest outside entries) and expanded `--all` in the patterns view to display up to 8 outside examples (up from 3) and up to 5 descriptor files (up from 1) while keeping default compact table output unchanged.
 - **Versions:** Bumped `AlgorithmVersion` to `sample-frozen-19` and `EstimateVersion` to `sample-estimate-13`; rules saved under `sample-frozen-18` or earlier are rejected and must be re-learned.

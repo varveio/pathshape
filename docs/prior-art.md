@@ -94,4 +94,4 @@ In exact mode (the default), pathshape separates heuristic discovery from determ
 
 - A learned rule can be too broad, too narrow, or absent if its layout was rare in the sample.
 - Exact recount establishes how many entries and known bytes the selected rules own, and accounts for everything else in `Outside`.
-- If the selected rows fall below the coverage thresholds, the summary abstains. The default table can show folders for further exploration when that information is available.
+- If the selected rows fall below the coverage thresholds, the summary abstains. The default table then shows the largest patterns found and, when that information is available, the folders to explore.
