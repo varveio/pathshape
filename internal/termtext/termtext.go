@@ -62,6 +62,30 @@ func Name(s string) string {
 	return escaped.String()
 }
 
+// Path writes a whole path as Name does, with a space at an end of a component
+// as \u{20} (Ends). It is how every path of a listing is printed.
+func Path(path string) string { return Ends(Name(path)) }
+
+// Ends writes a space that is the first or the last character of a component
+// of an escaped path as \u{20}, since the end of a line or a cell shows none.
+// Every other space is left as it is.
+func Ends(path string) string {
+	if !strings.Contains(path, " ") {
+		return path
+	}
+	components := strings.Split(path, "/")
+	for i, component := range components {
+		if strings.HasPrefix(component, " ") {
+			component = `\u{20}` + component[1:]
+		}
+		if strings.HasSuffix(component, " ") {
+			component = component[:len(component)-1] + `\u{20}`
+		}
+		components[i] = component
+	}
+	return strings.Join(components, "/")
+}
+
 // Clean reports whether s is UTF-8 with no unsafe character.
 func Clean(s string) bool {
 	return utf8.ValidString(s) && strings.IndexFunc(s, Unsafe) < 0

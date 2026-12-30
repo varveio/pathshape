@@ -17,7 +17,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 {
   "scope_mode": "subtree",
   "prefix": "warehouse/",
-  "algorithm_version": "sample-frozen-21",
+  "algorithm_version": "sample-frozen-22",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",
@@ -138,7 +138,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 ```json
 {
   "scope_mode": "subtree",
-  "algorithm_version": "sample-estimate-15",
+  "algorithm_version": "sample-estimate-16",
   "inference": {
     "sample_size": 65536,
     "method": "sample_estimate",

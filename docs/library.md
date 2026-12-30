@@ -53,7 +53,7 @@ For disjoint shards with unique, consistently spelled keys, `Sampler.Merge` sele
 
 ### 2. Learn and serialize (`Learn` and `Rules`)
 
-Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. Pass `""` for the root scope, or a normalized prefix already ending in `/` (the library does not add a trailing `/` or strip `./`, and callers must supply keys matching that scope). `Rules.Prefix()` returns the scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 4):
+Call `Learn(ctx, sampler, prefix)` to freeze candidate rules from the merged sample. Pass `""` for the root scope, or a normalized prefix already ending in `/` (the library does not add a trailing `/` or strip `./`, and callers must supply keys matching that scope). `Rules.Prefix()` returns the scope prefix the rules were learned for, and `Rules` marshals and unmarshals cleanly with `encoding/json` (`RulesFormat` 5):
 
 ```go
 rules, err := pathshape.Learn(ctx, s1, "")

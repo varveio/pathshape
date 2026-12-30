@@ -256,14 +256,14 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 }
 
 func singleRowGroup(row Row) group {
-	title := row.Display()
+	title := printedPattern(row.Display())
 	if row.Measure.Count == 1 && len(row.Examples) == 1 {
-		title = termtext.Name(row.Examples[0])
+		title = termtext.Path(row.Examples[0])
 	}
 	return group{
 		rows:    []Row{row},
 		measure: row.Measure,
-		title:   printedPattern(title),
+		title:   title,
 	}
 }
 
@@ -460,7 +460,7 @@ func (p *page) patternTable(s Summary, selected []group, options TableOptions) [
 			p.fields(g, options.Full)
 		}
 		if i == 0 && len(g.rows[0].Examples) > 0 {
-			p.putFitted(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", printedPath(g.rows[0].Examples[0])))
+			p.putFitted(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", termtext.Path(g.rows[0].Examples[0])))
 		}
 	}
 
@@ -755,7 +755,7 @@ func (p *page) coverage(s Summary, layouts int, full, replayed bool) {
 // most, and so not against the layouts the line counts.
 func (p *page) largestShare(s Summary, line string, branches []BranchHint) string {
 	for i, b := range branches {
-		add := fmt.Sprintf(", %s/ (%s)", printedPath(b.Name), p.cell+sizeText(b.UnexplainedBytes))
+		add := fmt.Sprintf(", %s/ (%s)", termtext.Path(b.Name), p.cell+sizeText(b.UnexplainedBytes))
 		if i == 0 {
 			add = " · largest share in" + add[1:]
 		}
@@ -774,7 +774,7 @@ func (p *page) largestShare(s Summary, line string, branches []BranchHint) strin
 func (p *page) branches(s Summary, branches []BranchHint) {
 	standalone := s.StandaloneFamily()
 	for _, b := range branches {
-		line := fmt.Sprintf("  %s/ · %s · %s", printedPath(b.Name), p.bound+files(b.Total.Count), p.size(b.Total, p.bound))
+		line := fmt.Sprintf("  %s/ · %s · %s", termtext.Path(b.Name), p.bound+files(b.Total.Count), p.size(b.Total, p.bound))
 		switch {
 		case !s.Abstain:
 			line += fmt.Sprintf(" · %s outside the patterns · %s of its bytes in them", p.bound+sizeText(b.UnexplainedBytes), share(b.Covered.Size, b.Total.Size))
@@ -835,7 +835,7 @@ func (p *page) descriptors(s Summary) {
 		if d.Nearest == "" {
 			continue
 		}
-		examples = append(examples, printedPath(d.Nearest))
+		examples = append(examples, termtext.Path(d.Nearest))
 		if len(examples) == allDescriptorLimit {
 			break
 		}
@@ -959,7 +959,7 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 			if hasBytes {
 				indent = 18
 			}
-			p.putFitted(fmt.Sprintf("%*se.g. %s", indent, "", printedPath(g.rows[0].Examples[0])))
+			p.putFitted(fmt.Sprintf("%*se.g. %s", indent, "", termtext.Path(g.rows[0].Examples[0])))
 		}
 	}
 	if len(folded) > 0 {
@@ -1099,7 +1099,7 @@ func (p *page) folderTable(s Summary, options TableOptions, told []BranchHint) {
 	}
 	for _, f := range listed {
 		const mark = "  · has a pattern"
-		title := printedPath(f.name) + "/"
+		title := termtext.Path(f.name) + "/"
 		if f.layout {
 			title += mark
 		}
@@ -1239,7 +1239,7 @@ func (p *page) cappedRest(s Summary, shown []folder, uncertain bool) {
 // file is a file and its size, for a line on which indent columns come before
 // it. A name too long for the line is shortened, and its size is not.
 func (p *page) file(f Example, indent int) string {
-	name := printedPath(f.Key)
+	name := termtext.Path(f.Key)
 	if name == "" {
 		name = "[path omitted]"
 	}

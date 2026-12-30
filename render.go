@@ -99,8 +99,9 @@ func possibleCombinations(r Row) int64 {
 	return product
 }
 
+// rangeDisplay is the template of r with what its fields hold in place of their
+// numbers.
 func rangeDisplay(r Row) string {
-	s := r.Template
 	var b strings.Builder
 	var labels [templateMaxFields]bool
 	for i, f := range r.Fields {
@@ -116,22 +117,29 @@ func rangeDisplay(r Row) string {
 			next++
 		}
 	}
-	for i, f := range r.Fields {
-		marker := "{" + strconv.Itoa(i+1) + "}"
-		prefix, tail, _ := strings.Cut(s, marker)
-		b.WriteString(prefix)
+	// Each field is a token of its own, so that no escape in the names' own text
+	// (\u{1}) is taken for one.
+	for token := range patternTokens(r.Template) {
+		content, _ := braceContent(token)
+		n, err := strconv.Atoi(content)
+		if err != nil || n < 1 || n > len(r.Fields) {
+			b.WriteString(token)
+			continue
+		}
+		i, f := n-1, r.Fields[n-1]
 		if f.SameAsField > 0 && f.SameAsField <= min(i, len(labels)) {
 			b.WriteString("{=" + string(letters[f.SameAsField-1]) + "}")
-		} else {
-			value := fieldDisplay(f)
-			if i < len(labels) && labels[i] {
-				value = "{" + string(letters[i]) + "=" + strings.TrimSuffix(strings.TrimPrefix(value, "{"), "}") + "}"
-			}
-			b.WriteString(value)
+			continue
 		}
-		s = tail
+		value := fieldDisplay(f)
+		if i < len(labels) && labels[i] {
+			if values, ok := braceContent(value); ok {
+				value = values
+			}
+			value = "{" + string(letters[i]) + "=" + value + "}"
+		}
+		b.WriteString(value)
 	}
-	b.WriteString(s)
 	return b.String()
 }
 
@@ -477,30 +485,13 @@ func (s Summary) FirstRowExample() string {
 const rangeLegend = "Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows."
 
 // terminal makes text of the caller's safe to print. Names of a listing are
-// written by termtext.Name instead, so that no two of them print alike.
+// written by termtext.Path and termtext.Name instead, so that no two of them print alike.
 func terminal(s string) string { return termtext.Escape(s) }
 
-// printedPath is a path of the listing as a report prints it.
-func printedPath(path string) string { return printedPattern(termtext.Name(path)) }
-
 // printedPattern is a template, whose names are escaped already, as a report
-// prints it: safe to print where a stored answer's is not, and with a space that is the first or the last character of a component
-// written as \u{20}, since the end of a line or a cell shows none. Every other
-// space is written as it is.
-func printedPattern(template string) string {
-	components := strings.Split(terminal(template), "/")
-	for i, component := range components {
-		if strings.HasPrefix(component, " ") {
-			component = `\u{20}` + component[1:]
-		}
-		if strings.HasSuffix(component, " ") {
-			component = component[:len(component)-1] + `\u{20}`
-		}
-		components[i] = component
-	}
-
-	return strings.Join(components, "/")
-}
+// prints it: safe to print where a stored answer's is not, and as termtext.Path
+// writes a path.
+func printedPattern(template string) string { return termtext.Ends(terminal(template)) }
 
 var (
 	letterText = regexp.MustCompile(`^([A-Z]=)(.*)$`)

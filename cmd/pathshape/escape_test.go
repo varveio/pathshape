@@ -70,6 +70,17 @@ func TestCLIEscapesNames(t *testing.T) {
 	if strings.Contains(out.String(), "\x1b") || out.String() != `odd\u{1B}[2J\u{A}name`+"\x00" {
 		t.Fatalf("tty -0 --outside out=%q, want escaped name", out.String())
 	}
+
+	// It gets them as the report writes them.
+	odd := "a/f-1.txt\na/f-2.txt\na/f-3.txt\na/f-4.txt\nodd /f\\x{1}.dat\n"
+	const written = `odd\u{20}/f\\x\{1\}.dat`
+	for _, args := range [][]string{{"--outside"}, {"--show-outside", "5"}} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(context.Background(), args, strings.NewReader(odd), &out, &errBuf); code != exitOK || !strings.Contains(out.String(), written) {
+			t.Errorf("%v: exit=%d, no %s in %q, stderr=%s", args, code, written, out.String(), errBuf.String())
+		}
+	}
 	isCharDevice = origIsCharDevice
 
 	if runtime.GOOS == "windows" {
@@ -89,7 +100,7 @@ func TestCLIEscapesNames(t *testing.T) {
 
 	// Skipping an unreadable subdirectory escapes its name on stderr.
 	if os.Geteuid() != 0 {
-		blocked := filepath.Join(dir, "locked\x1b[31m")
+		blocked := filepath.Join(dir, "locked\\\x1b[31m")
 		if err := os.Mkdir(blocked, 0o000); err == nil {
 			defer os.Chmod(blocked, 0o755)
 			out.Reset()
@@ -97,7 +108,7 @@ func TestCLIEscapesNames(t *testing.T) {
 			if code := run(context.Background(), []string{"--json", dir}, nil, &out, &errBuf); code != exitOK {
 				t.Fatalf("unreadable subdir exit=%d stderr=%q", code, errBuf.String())
 			}
-			if strings.Contains(errBuf.String(), "\x1b") || !strings.Contains(errBuf.String(), `locked\u{1B}[31m`) {
+			if strings.Contains(errBuf.String(), "\x1b") || !strings.Contains(errBuf.String(), `locked\\\u{1B}[31m: open: permission denied`) {
 				t.Fatalf("unreadable subdir stderr=%q, want escaped warning", errBuf.String())
 			}
 		}

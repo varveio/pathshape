@@ -286,11 +286,11 @@ func trailingDirectoryCounter(s string, start, end int, dir bool) bool {
 
 // delimiter reports whether c separates the tokens of a name. Besides the usual
 // separators it takes the ASCII punctuation that writers put before a counter,
-// as in attempt=1.log or build+12.zip, and the braces of names such as
-// item-{01}.bin.
+// as in attempt=1.log or build+12.zip, the braces of names such as item-{01}.bin,
+// and a backslash, as in the Windows path logs\01.dat that is one name.
 func delimiter(c byte) bool {
 	switch c {
-	case ' ', '_', '-', '.', '=', '@', '+', '~', ',', '#', '{', '}':
+	case ' ', '_', '-', '.', '=', '@', '+', '~', ',', '#', '{', '}', '\\':
 		return true
 	}
 	return false
