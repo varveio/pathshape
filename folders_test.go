@@ -1198,13 +1198,13 @@ func TestAbstainingBaselineKeepsTheFolderAnswer(t *testing.T) {
 // keeps nothing, in either of the two answers.
 func TestRecountKeepsNothingForAFolderNoRowMatchesIn(t *testing.T) {
 	l := lane(0)
-	l.matched = map[string]*routeMeasures{}
+	l.folders.of = map[string]*folderRoute{}
 	for i := range 100 {
 		key := fmt.Sprintf("dataset-%s/%s.parquet", word(i), word(i))
 		l.count(key, "", true, Example{Key: key, Size: 1}, Measure{Count: 1, Size: 1}, nil, "dataset-"+word(i), true)
 	}
-	if len(l.matched) != 0 || l.loose.m.Count != 100 {
-		t.Fatalf("%d folders kept for %d files outside the rows, want none for 100", len(l.matched), l.loose.m.Count)
+	if len(l.folders.of) != 0 || l.loose.m.Count != 100 {
+		t.Fatalf("%d folders kept for %d files outside the rows, want none for 100", len(l.folders.of), l.loose.m.Count)
 	}
 }
 

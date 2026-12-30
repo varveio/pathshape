@@ -609,13 +609,12 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	if !isStdinTarget(cfg.target) {
 		target := cfg.target
 		basePrefix := cfg.prefix
-		opts.FolderCommand = func(folder string) string {
+		opts.NextCommand = func(prefix string) string {
 			if isDir {
-				nextDir := filepath.Join(target, filepath.FromSlash(basePrefix), folder)
+				nextDir := filepath.Join(target, filepath.FromSlash(basePrefix+prefix))
 				return fmt.Sprintf("pathshape %s", shellQuoteArg(nextDir))
 			}
-			nextPrefix := basePrefix + folder + "/"
-			return fmt.Sprintf("pathshape --prefix %s %s", shellQuoteArg(nextPrefix), shellQuoteArg(target))
+			return fmt.Sprintf("pathshape --prefix %s %s", shellQuoteArg(basePrefix+prefix), shellQuoteArg(target))
 		}
 	}
 	headerLabel := label

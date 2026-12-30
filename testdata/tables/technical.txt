@@ -17,10 +17,11 @@ technical  118,663 files · 242.1 TiB · inventory of fixture
       1,242     2.7 TiB  method_development/cSRA/{A=name · 19 values}/{HG,NA}{00096..21144 · >256 values}.ILLUMINA.bwa.{=A}.exome.{20111114,20120522}.csra
       7,476     1.3 TiB  per suffix: ncbi_varpipe_data/alignment/{A=HG,NA}{B=00096..21103 · >256 values}/{=A}{=B}.chrom{11,20}.illumina.mosaik.{code · 19 values}.low_coverage.20111114{.bam,.bam.bai,.bam.bas}
                 .bam 2,492 files · 1.3 TiB | .bam.bai 2,492 files · 678.2 MiB | .bam.bas 2,492 files · 5.1 MiB
-     26,598   926.7 GiB  per suffix: pilot3_exon_targetted_GRCh37_bams/data/NA{A=06986..20828 · >256 values}/alignment/NA{=A}.chrom{1..22}.ILLUMINA.bwa.{code · 6 values}.exon_targetted.{20100311,20100611}{.bam,.bam.bai,.bam.bas}
+     26,598   926.7 GiB  per suffix: pilot3_exon_targetted_GRCh37_bams/data/NA{A=06986..20828 · >256 values}/alignment/NA{=A}.chrom{1..22 · 22 values}.ILLUMINA.bwa.{code · 6 values}.exon_targetted.{20100311,20100611}{.bam,.bam.bai,.bam.bas}
                 .bam 8,866 files · 924.6 GiB | .bam.bai 8,866 files · 2.1 GiB | .bam.bas 8,866 files · 5.4 MiB
       1,363   308.8 GiB  working/20130718_phase3_samples_cortex_graphs/per_sample_vcfs/{HG,NA}{00096..21144 · >256 values}.vcf.gz
-     25,212   193.0 GiB  per suffix: pilot3_exon_targetted_GRCh37_bams/data/NA{A=06984..19475 · >256 values}/alignment/NA{=A}.chrom{1..22}.LS454.ssaha2.{code · 6 values}.exon_targetted.{20100311,20100611}{.bam,.bam.bai,.bam.bas}
+     25,212   193.0 GiB  per suffix: pilot3_exon_targetted_GRCh37_bams/data/NA{A=06984..19475 · >256 values}/alignment/NA{=A}.chrom{1..22 · 22 values}.LS454.ssaha2.{code · 6 values}.exon_targetted.{20100311,20100611}{.bam,.bam.bai,.bam.bas}
                 .bam 8,404 files · 191.3 GiB | .bam.bai 8,404 files · 1.7 GiB | .bam.bas 8,404 files · 4.9 MiB
   Outside all 15 patterns: 44,337 files · 41.6 TiB · 12 empty, invalid or folder-marker names · largest share in working/ (33.1 TiB)
   Key: per suffix = files that differ only in their ending, counted together; {A=…} and {=A} = the same text in both places; {name · N values} = N different names; {code · N values} = N different short codes
+  Gaps and combinations are left out: this answer was made by sample-frozen-8, not sample-frozen-21.

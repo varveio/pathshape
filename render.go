@@ -68,8 +68,8 @@ func renderRow(path []rule, g *tally) Row {
 		title.WriteString(termtext.Name(s))
 	}
 	r.Template = title.String()
-	if n := possibleCombinations(r); n > 0 && len(g.names.seen) > 0 {
-		r.Combinations, r.PossibleCombinations = int64(len(g.names.seen)), n
+	if n := possibleCombinations(r); n > 0 && !g.names.none {
+		r.Combinations, r.PossibleCombinations = int64(g.names.count()), n
 	}
 	return r
 }
@@ -237,13 +237,13 @@ func rangeQualifier(f Evidence) string {
 	return " · endpoints"
 }
 
-// spelledNumbers is FieldStatistics.Numbers, worked out from the range where a
-// summary that was built from another form of the answer lacks it: more
+// spelledNumbers is FieldStatistics.DistinctNumbers, worked out from the range
+// where a summary that was built from another form of the answer lacks it: more
 // spellings than a range has numbers means that some have two.
 func spelledNumbers(f Evidence) int {
 	st := f.Statistics
-	if st.Numbers > 0 || st.Missing == nil || !integerField(f.Type) {
-		return st.Numbers
+	if st.DistinctNumbers > 0 || st.Missing == nil || !integerField(f.Type) {
+		return st.DistinctNumbers
 	}
 	lo, err := strconv.ParseInt(f.Min, 10, 64)
 	hi, hiErr := strconv.ParseInt(f.Max, 10, 64)

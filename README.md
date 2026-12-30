@@ -143,7 +143,7 @@ for group in summary["top"]:
 - [Python guide](docs/python.md) — `summarize`, `summarize_dir`, streaming iterators, and CLI invocation from Python
 - [Architecture](docs/architecture.md) — the 4-layer engine, sibling corroboration gates, memory costs, and limits
 - [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
-- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 4 schema and validation rules
+- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 5 schema and validation rules
 - [Benchmarks](docs/benchmarks.md) — reproducible throughput and peak-RSS scorecard
 - [Testing](docs/testing.md) — unit tests, exhaustive oracle, fuzzers, cliff & RSS sweep
 

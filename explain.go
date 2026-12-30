@@ -4,6 +4,7 @@
 package pathshape
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -26,10 +27,15 @@ var capReasonDescriptions = map[string]string{
 // pathshape summarized, capped, selected, or abstained on s. It inspects the
 // returned Summary without imposing overhead on normal discovery or counting.
 func WriteExplain(w io.Writer, s Summary, label string) error {
+	note := s.omittedClaims()
+	s = s.vetted()
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "Explain: %s\n", terminal(label))
-	fmt.Fprintf(&b, "  Algorithm: %s\n", s.Version)
+	fmt.Fprintf(&b, "  Algorithm: %s\n", cmp.Or(terminal(s.Version), "unknown"))
+	if note != "" {
+		fmt.Fprintf(&b, "  %s\n", note)
+	}
 	method := s.Inference.Method
 	if method == "" {
 		method = "unknown"
@@ -202,8 +208,8 @@ func writeExplainRule(b *strings.Builder, row Row) {
 			fmt.Fprintf(b, "       rule: leaf (%d segments)\n", len(row.Rule.Segments))
 		}
 	}
-	if row.Combinations < row.PossibleCombinations {
-		fmt.Fprintf(b, "       combinations: %s of %s possible\n", count(row.Combinations), count(row.PossibleCombinations))
+	if words := combinationWords(row, "", ""); words != "" {
+		fmt.Fprintf(b, "       combinations: %s\n", words)
 	}
 	for i, f := range row.Fields {
 		var parts []string
@@ -222,8 +228,8 @@ func writeExplainRule(b *strings.Builder, row Row) {
 			case st.Distinct > 0:
 				parts = append(parts, fmt.Sprintf("%d distinct", st.Distinct))
 			}
-			if st.Numbers > 0 {
-				parts = append(parts, fmt.Sprintf("%d numbers", st.Numbers))
+			if st.DistinctNumbers > 0 {
+				parts = append(parts, fmt.Sprintf("%d numbers", st.DistinctNumbers))
 			}
 			if st.Range != "" {
 				if st.Missing != nil && *st.Missing > 0 {

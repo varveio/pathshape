@@ -29,19 +29,19 @@ func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, rea
 		m := child.Measure
 		r.FoldersCapped = folders.add(NamedMeasure{Name: name, Nearest: name, Kind: "folder", Measure: m}, folderCap) || r.FoldersCapped
 		branch := &branchTally{total: m, nonFiles: child.NonFiles.Size}
-		routes := state.matched[name]
+		routes := state.folders.of[name]
 		if routes != nil {
-			branch.matched = *routes
+			branch.matched = routes.matched
 			matched[name] = branch
 		}
 		// A folder whose routes a capped count left out is no branch to
 		// name: nothing says what its rows hold.
-		if branch.notable(r.Total.Size) && (routes != nil || !state.matchedCapped) {
+		if branch.notable(r.Total.Size) && (routes != nil || !state.folders.capped) {
 			branches[name] = branch
 		}
 	}
 	r.Folders = folders.list(folderCap, rankByCountThenBytes)
-	r.FoldersCapped = r.FoldersCapped || state.matchedCapped
+	r.FoldersCapped = r.FoldersCapped || state.folders.capped
 
 	// Direct counts the object of a folder that holds only the object at
 	// its own key. Where folders are capped, a remainder that subtracts
@@ -152,14 +152,14 @@ func publishRows(r *Summary, state *laneState, folders, branches map[string]*bra
 		}
 	}
 	r.UncoveredBranches = branchHints(r.Total, branches, displayed, r.OnDisk)
-	r.NextFolder = nextFolder(r, folders, shown, models)
+	r.NextPrefix = nextPrefix(r, state, folders, shown, models)
 	if r.Abstain {
 		r.FolderLayouts = map[string]bool{}
 		for _, f := range r.Folders {
 			var saved int64
-			if routes := state.matched[f.Name]; routes != nil {
+			if routes := state.folders.of[f.Name]; routes != nil {
 				for _, i := range shown {
-					saved += repeatsWithin(models[i].row, routes.of(i))
+					saved += repeatsWithin(models[i].row, routes.matched.of(i))
 				}
 			}
 			r.FolderLayouts[f.Name] = saved > 0 && saved >= f.Measure.Count/2+f.Measure.Count%2
@@ -168,46 +168,94 @@ func publishRows(r *Summary, state *laneState, folders, branches map[string]*bra
 	return nil
 }
 
-// nextFolder is the immediate folder with the most bytes, or the most files
-// where a size is unknown, that the patterns a report prints leave out, among the
-// folders where at least half of the files left out have names that repeat: they
-// are in patterns that the answer found and the report does not print. In any
-// other folder a report would print the same patterns again, or none. A report
-// prints every row of Top, and the first fallbackGroups groups where the answer
-// abstains. Where it does not, a folder with less than a twentieth of the scope
-// left out is not worth a look.
-func nextFolder(r *Summary, folders map[string]*branchTally, shown []int, models []*model) string {
+// nextPrefix is the folder to look at next, by its path in the scope with a
+// slash at the end, or empty where none would show more: the folder with the
+// most bytes, or the most files where a size is unknown, that the patterns a
+// report prints leave out, among those where at least half of the files left out
+// have names that repeat. These are in patterns that the answer found and the
+// report does not print; in any other folder a report would print the same
+// patterns again, or none. A report prints every row of Top, and the first
+// fallbackGroups groups where the answer abstains. Where it does not, a folder
+// with less than a twentieth of the scope left out is not worth a look.
+//
+// The folders are the immediate ones, unless nearly all that is left out is in
+// one folder further down (Rules.deepest): then they are that one's folders, and
+// else it is that folder itself.
+func nextPrefix(r *Summary, state *laneState, folders map[string]*branchTally, shown []int, models []*model) string {
 	printed := map[int]bool{}
+	var said Measure
+	left := r.Outside.Measure
 	for j, i := range shown {
-		if !r.Abstain || r.Top[j].Group <= fallbackGroups {
+		if m := models[i].row.Measure; !r.Abstain || r.Top[j].Group <= fallbackGroups {
 			printed[i] = true
+			addM(&said, m)
+		} else {
+			addM(&left, m)
 		}
 	}
-	byBytes := knownBytes(r.Total) && !r.Total.Partial()
-	best, most := "", int64(0)
-	for name, b := range folders {
-		left := Measure{Count: b.total.Count, Size: b.total.Size - b.nonFiles}
+	weigh := weight(r.Total)
+
+	// more is how much of a folder's files the report leaves out, or 0 where
+	// a report of the folder would show no more.
+	more := func(files Measure, matched routeMeasures) int64 {
 		var repeated int64
-		for _, x := range b.matched {
+		var here Measure
+		for _, x := range matched {
 			if printed[x.route] {
-				left.Count -= x.m.Count
-				left.Size -= x.m.Size
+				addM(&here, x.m)
 			} else {
 				repeated += repeatsWithin(models[x.route].row, x.m)
 			}
 		}
-		amount, whole := left.Count, r.Total.Count
-		if byBytes {
-			amount, whole = left.Size, r.Total.Size
+		out := Measure{Count: files.Count - here.Count, Size: files.Size - here.Size}
+		again := nearlyAll(files.Count, r.Total.Count) && nearlyAll(here.Count, said.Count)
+		if repeated == 0 || !atLeast(repeated, out.Count, 2) || again || !r.Abstain && !atLeast(weigh(out), weigh(r.Total), branchSlots) {
+			return 0
 		}
-		if repeated == 0 || !atLeast(repeated, left.Count, 2) || !r.Abstain && !atLeast(amount, whole, branchSlots) {
-			continue
-		}
-		if amount > most || amount == most && (best == "" || name < best) {
-			best, most = name, amount
+		return weigh(out)
+	}
+	best, most := "", int64(0)
+	offer := func(prefix string, amount int64) {
+		if amount > most || amount == most && amount > 0 && prefix < best {
+			best, most = prefix, amount
 		}
 	}
+
+	all := state.deepAll
+	out := all.files
+	for _, x := range all.matched {
+		if printed[x.route] {
+			out.Count -= x.m.Count
+			out.Size -= x.m.Size
+		}
+	}
+	if weigh(out) > 0 && nearlyAll(weigh(out), weigh(left)) {
+		for name, folder := range state.deep.of {
+			offer(state.deepest+name+"/", more(folder.files, folder.matched))
+		}
+		if best == "" {
+			offer(state.deepest, more(all.files, all.matched))
+		}
+		return best
+	}
+	for name, b := range folders {
+		offer(name+"/", more(Measure{Count: b.total.Count, Size: b.total.Size - b.nonFiles}, b.matched))
+	}
 	return best
+}
+
+// weight is how the files of a scope of measure total are weighed: by their
+// bytes, or by their number where the size of one is unknown.
+func weight(total Measure) func(Measure) int64 {
+	if knownBytes(total) && !total.Partial() {
+		return func(m Measure) int64 { return m.Size }
+	}
+	return func(m Measure) int64 { return m.Count }
+}
+
+// nearlyAll reports whether part is more than 19 twentieths of whole, or all.
+func nearlyAll(part, whole int64) bool {
+	return part >= whole || !atLeast(whole-part, whole, branchSlots)
 }
 
 // repeatsWithin is what the files of row under one immediate folder, of measure

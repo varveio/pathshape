@@ -1404,7 +1404,7 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 		narrow = min(narrow, len(v))
 	}
 	if !date && r.MoreThan == 0 && len(ints) < r.Distinct {
-		r.Numbers = len(ints)
+		r.DistinctNumbers = len(ints)
 	}
 	lo := number(f.Min)
 	span := new(big.Int).Sub(number(f.Max), lo)
@@ -1419,7 +1419,7 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 		r.Range, r.Missing = "complete", &missing
 	case span.IsInt64() && 5*int64(len(ints)) >= 4*span.Int64():
 		r.Range, r.Missing = "incomplete", &missing
-		for i := int64(0); len(r.MissingValues) < 5 && i < span.Int64(); i++ {
+		for i := int64(0); len(r.MissingExamples) < 5 && i < span.Int64(); i++ {
 			n := new(big.Int).Add(lo, big.NewInt(i))
 			if ints[n.String()] {
 				continue
@@ -1432,7 +1432,19 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 					name = day.Format("2006-01-02")
 				}
 			}
-			r.MissingValues = append(r.MissingValues, name)
+			r.MissingExamples = append(r.MissingExamples, name)
+		}
+	}
+	// Dates that lack each weekend and no other day are working days.
+	if date && r.Range == "incomplete" {
+		weekends := true
+		for i := range span.Int64() {
+			day := lo.Int64() + i
+			off := slices.Contains([]string{"Saturday", "Sunday"}, time.Unix(86400*day, 0).UTC().Weekday().String())
+			weekends = weekends && off != ints[strconv.FormatInt(day, 10)]
+		}
+		if weekends {
+			r.Range, r.Missing, r.MissingExamples = "", nil, nil
 		}
 	}
 	return r

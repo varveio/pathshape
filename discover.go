@@ -1215,7 +1215,7 @@ func (r *leafRun) scan(name string) part {
 // disjoint tallies whose captures align, keeping complete paths in the wire
 // predicate so the union cannot admit combinations absent from both rules.
 // The files each route matched under a folder move with their route.
-func mergeRecountTitles(models []*model, matched map[string]*routeMeasures) []*model {
+func mergeRecountTitles(models []*model, matched []*routeMeasures) []*model {
 	byTitle := map[string][]int{}
 	for i, m := range models {
 		if m.folder == nil {

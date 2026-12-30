@@ -127,13 +127,17 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 - `TableOptions.Full` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files in the patterns view.
 - `TableOptions.ShowOutside` prints up to `ShowOutside` representative filenames from `Summary.Outside.Sample` (up to 32 retained) even when `Full` is false, and overrides `Full`'s default outside example limit when both are set.
 - `TableOptions.NoHeader` leaves out the lines of column heads (`FILES  SIZE  PATTERN`).
-- `TableOptions.FolderCommand` makes the command of the `Next:` line from `Summary.NextFolder`. Without it, or where no folder has patterns that the report does not show, there is no such line.
+- `TableOptions.NextCommand` makes the command of the `Next:` line from `Summary.NextPrefix`, a path in the scope with a slash at its end. Without it, or where no folder has patterns that the report does not show, there is no such line.
 - `TableOptions.FolderSizes` is the command to suggest where the scope has more folders than the answer lists. Without it, the report says only that there are more. Neither command is ever cut to the width.
 - `TableOptions.Replayed` labels the header sample count as `rules learned from N sampled names` when replaying saved rules.
 
 Rows are listed largest first: by bytes where any size is known, by files otherwise. Notation that a report uses (`{hex}`, `{name · N values}`, `{N paths}`, `{A=…}`, `per suffix:`) is explained in one `Key:` line below the table.
 
-`WriteTable` prints gaps and combinations only where `Summary.Version` is this release's: the figures of an answer that another version stored may mean something else. A program that rebuilds a `Summary` from its own storage must carry `Version`, `NextFolder`, `Row.Combinations`, `Row.PossibleCombinations`, and the field statistics as they were.
+### Rebuilding a stored summary
+
+A program that keeps an answer in a form of its own and rebuilds the `Summary` to print it must carry `Version`, and passes it to `RestoreSummary(version, summary)`, which refuses an empty one. `WriteTable`, `WriteExplain`, and the JSON encoding give gaps and combinations only where `Summary.Version` is this release's: the figures of another version may mean something else, and those of an unknown one could. Elsewhere they say that both are left out (a line under the table, `claims_omitted` in JSON, `Summary.ClaimsOmitted()` in Go).
+
+Besides the totals and rows, carry `NextPrefix`, `Outside.Skipped`, `Row.Combinations`, `Row.PossibleCombinations`, and each field's statistics as they were, `DistinctNumbers` and `MissingExamples` included.
 
 `Row.Template` and `Row.Display()` escape the names' own text. See [Escaped names](json.md#escaped-names) for the scheme and how to read the fields out of a template.
 

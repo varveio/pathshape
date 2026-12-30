@@ -6,6 +6,7 @@ package pathshape
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -97,7 +98,7 @@ func TestGapsAreClaimedOfSequencesOnly(t *testing.T) {
 				t.Errorf("a gap is claimed:\n%s", report)
 			}
 			st := s.Top[0].Fields[0].Statistics
-			if st.Range != c.status || (st.Missing == nil) != (c.missing < 0) || st.Missing != nil && *st.Missing != c.missing || !slices.Equal(st.MissingValues, c.gaps) {
+			if st.Range != c.status || (st.Missing == nil) != (c.missing < 0) || st.Missing != nil && *st.Missing != c.missing || !slices.Equal(st.MissingExamples, c.gaps) {
 				t.Errorf("statistics %+v", st)
 			}
 			data, err := json.Marshal(st)
@@ -120,7 +121,7 @@ func TestGapsAreClaimedOfSequencesOnly(t *testing.T) {
 // the same.
 func TestMixedPaddingWithoutItsCount(t *testing.T) {
 	s, _ := reportOf(t, append(spell("f-%d.txt", 1, 2, 3), spell("f-%02d.txt", 1, 2, 3)...), 10, TableOptions{})
-	s.Top[0].Fields[0].Statistics.Numbers = 0
+	s.Top[0].Fields[0].Statistics.DistinctNumbers = 0
 	var out strings.Builder
 	if err := WriteTable(&out, s, "f", "fixture", TableOptions{Values: true}); err != nil {
 		t.Fatal(err)
@@ -210,7 +211,7 @@ func TestUnrelatedFilesAreNoRepeatedFolder(t *testing.T) {
 	var keys []string
 	for _, folder := range []string{"alpha", "beta", "gamma"} {
 		for _, ext := range []string{"docx", "pdf", "txt", "xls", "md"} {
-			keys = append(keys, fmt.Sprintf("%s/unique_%s_%s_doc.%s", folder, folder, ext, ext))
+			keys = append(keys, fmt.Sprintf("%s/unique_%s_%s_doc.%s", folder, word(len(keys)*7919), ext, ext))
 		}
 	}
 	keys = append(keys, spell("small/f%d.tmp", 1, 2, 3, 4)...)
@@ -503,8 +504,8 @@ func TestRepeatedNamesAreNoRepeatedFolder(t *testing.T) {
 }
 
 // A repeated folder needs files that another folder has too: the same path, or
-// the same shape of a name that begins with the folder's own. How many shapes
-// there are does not matter, nor whether the listing was sampled.
+// the same path but for the folder's own name in it. How many paths there are
+// does not matter, nor whether the listing was sampled.
 func TestRepeatedFoldersRestOnSharedFiles(t *testing.T) {
 	folders := []string{"alpha", "beta", "gamma"}
 	exts := strings.Fields("docx pdf txt xls md jpg gif png zip dat tex csv mp3 ppt exe jar rar iso")
@@ -518,19 +519,24 @@ func TestRepeatedFoldersRestOnSharedFiles(t *testing.T) {
 		return keys
 	}
 	tidy := func(_ int, folder, ext string, _ int) string { return folder + "." + ext }
-	messy := func(_ int, folder, ext string, _ int) string {
+	inside := func(_ int, folder, ext string, _ int) string {
 		return "unique_" + folder + "_" + ext + "_doc." + ext
+	}
+	messy := func(f int, _, ext string, i int) string {
+		return "unique_" + word(7919*(100*f+i)) + "_" + ext + "_doc." + ext
 	}
 	numbered := func(f int, _, ext string, i int) string { return fmt.Sprintf("report-%d.%s", 1000+100*f+i, ext) }
 
 	for _, n := range []int{5, 15, 16, 18} {
-		s, report := reportOf(t, listing(n, tidy), 10, TableOptions{})
-		wantLines(t, report, fmt.Sprintf("  {alpha,beta,gamma}/{%d paths}\n", 3*n))
-		if s.Top[0].PossibleCombinations != 0 {
-			t.Errorf("%d of %d combinations of folders and files named after them", s.Top[0].Combinations, s.Top[0].PossibleCombinations)
-		}
-		if s.Abstain || s.Matched.Count != int64(3*n) {
-			t.Errorf("%d endings: abstain %t, %d files matched", n, s.Abstain, s.Matched.Count)
+		for _, name := range []func(int, string, string, int) string{tidy, inside} {
+			s, report := reportOf(t, listing(n, name), 10, TableOptions{})
+			wantLines(t, report, fmt.Sprintf("  {alpha,beta,gamma}/{%d paths}\n", 3*n))
+			if s.Top[0].PossibleCombinations != 0 {
+				t.Errorf("%d of %d combinations of folders and files named after them", s.Top[0].Combinations, s.Top[0].PossibleCombinations)
+			}
+			if s.Abstain || s.Matched.Count != int64(3*n) {
+				t.Errorf("%d endings: abstain %t, %d files matched", n, s.Abstain, s.Matched.Count)
+			}
 		}
 		for _, name := range []func(int, string, string, int) string{messy, numbered} {
 			if _, report := reportOf(t, listing(n, name), 10, TableOptions{}); strings.Contains(report, "paths}") {
@@ -633,7 +639,7 @@ func TestNamesPrintUnambiguously(t *testing.T) {
 	}
 
 	// A stored template that is not escaped is still safe to print.
-	stored := Summary{Total: Measure{Count: 1}, Top: []Row{{Template: "a\x1b[2J{1}.csv", Measure: Measure{Count: 2}, Fields: []Evidence{{Type: "COUNTER", Complete: true, Min: "\x1b[2J", Max: "9", Statistics: &FieldStatistics{Distinct: 9, Range: "incomplete", MissingValues: []string{"\x1b"}, Missing: new(int64(1))}}}}}}
+	stored := Summary{Total: Measure{Count: 1}, Top: []Row{{Template: "a\x1b[2J{1}.csv", Measure: Measure{Count: 2}, Fields: []Evidence{{Type: "COUNTER", Complete: true, Min: "\x1b[2J", Max: "9", Statistics: &FieldStatistics{Distinct: 9, Range: "incomplete", MissingExamples: []string{"\x1b"}, Missing: new(int64(1))}}}}}}
 	if report := patternsReport(stored, TableOptions{Values: true}); strings.Contains(report, "\x1b") {
 		t.Errorf("an escape reaches the terminal:\n%q", report)
 	}
@@ -765,10 +771,10 @@ func TestSamplerListingWithBraces(t *testing.T) {
 	}
 }
 
-// NextFolder is the folder that holds the most of what the report leaves out,
+// NextPrefix is the folder that holds the most of what the report leaves out,
 // among those whose own answer would show a pattern that this one does not.
-func TestNextFolderHasMoreToFind(t *testing.T) {
-	next := func(name string) string { return "look " + name + "/" }
+func TestNextPrefixHasMoreToFind(t *testing.T) {
+	next := func(prefix string) string { return "look " + prefix }
 	listing := func(folders map[string][]string, sizes map[string]int64) []Example {
 		var rows []Example
 		for folder, names := range folders {
@@ -802,14 +808,14 @@ func TestNextFolderHasMoreToFind(t *testing.T) {
 		{"the patterns are printed already", map[string][]string{"big": unrelated, "small": spell("run-%d.bin", 1, 2, 3)},
 			map[string]int64{"big": 1000, "small": 10}, true, ""},
 		{"patterns are left out", map[string][]string{"big": unrelated, "many": kinds(0, 6), "more": kinds(6, 4), "misc": {"x.a", "y.b", "z.c", "u.d", "v.e", "w.f", "q.g", "r.h", "s.i", "t.j", "k.l", "l.m", "m.n", "n.o", "o.p", "p.q", "aa.r", "bb.s", "cc.t", "dd.u", "ee.v", "ff.w", "gg.x", "hh.y", "ii.z"}},
-			map[string]int64{"big": 1000, "many": 50, "more": 20, "misc": 1}, true, "many"},
+			map[string]int64{"big": 1000, "many": 50, "more": 20, "misc": 1}, true, "many/"},
 	} {
-		s, lines := writeReport(t, listing(c.folders, c.sizes), TableOptions{FolderCommand: next, Width: 80})
+		s, lines := writeReport(t, listing(c.folders, c.sizes), TableOptions{NextCommand: next, Width: 80})
 		report := strings.Join(lines, "\n")
-		if s.Abstain != c.abstain || s.NextFolder != c.want {
-			t.Errorf("%s: abstain %t, next %q, want %q:\n%s", c.name, s.Abstain, s.NextFolder, c.want, report)
+		if s.Abstain != c.abstain || s.NextPrefix != c.want {
+			t.Errorf("%s: abstain %t, next %q, want %q:\n%s", c.name, s.Abstain, s.NextPrefix, c.want, report)
 		}
-		if got := strings.Contains(report, "Next:"); got != (c.want != "") || got && !strings.Contains(report, "\n  Next: look "+c.want+"/\n") {
+		if got := strings.Contains(report, "Next:"); got != (c.want != "") || got && !strings.Contains(report, "\n  Next: look "+c.want+"\n") {
 			t.Errorf("%s: %s", c.name, report)
 		}
 	}
@@ -922,4 +928,316 @@ func TestDocumentedExpressionReadsTemplates(t *testing.T) {
 			t.Errorf("%q: fields %q of %s", prefix, got, s.Top[0].Template)
 		}
 	}
+}
+
+// A file is shared where its path, with its folder's name taken out wherever
+// that is, recurs in another folder.
+func TestRepeatedFoldersNamedAnywhere(t *testing.T) {
+	samples := strings.Fields("alpha beta gamma delta omega sigma kappa theta")
+	each := func(folders []string, files ...string) []string {
+		var keys []string
+		for _, folder := range folders {
+			for _, file := range files {
+				keys = append(keys, folder+"/"+strings.ReplaceAll(file, "*", folder))
+			}
+		}
+		return keys
+	}
+	var numbered []string
+	for i, folder := range samples[:4] {
+		for j, ext := range strings.Fields("pdf doc jpg xls txt zip") {
+			numbered = append(numbered, fmt.Sprintf("%s/%s-%d.%s", folder, folder, 1000+(i*6+j)*7919%9000, ext))
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		keys   []string
+		repeat bool
+	}{
+		{"modality first", each(samples, "T1_*.nii", "T2_*.nii", "FLAIR_*.nii", "SWI_*.nii", "DWI_*.nii", "ASL_*.nii"), true},
+		{"sample first", each(samples[:5], "*.bam", "*.bai", "*.bed", "*.vcf", "*.sam"), true},
+		{"sample last", each(samples[:3], "sample_*.bam", "sample_*.bai", "sample_*.bed", "sample_*.vcf", "sample_*.sam"), true},
+		{"sample inside", each(samples[:5], "reads_*_R1.fq", "reads_*_R2.fq", "reads_*_qc.fq", "reads_*_log.fq", "reads_*_trim.fq"), true},
+		{"sample in a folder's name", each(samples, "star_*/Log.out", "star_*/Aligned.bam", "star_*/SJ.tab", "star_*/Unmapped.fq", "star_*/Reads.tab"), true},
+		{"a number of its own in each name", numbered, false},
+	} {
+		s, report := reportOf(t, c.keys, 10, TableOptions{})
+		if c.repeat && (s.Abstain || s.Matched.Count != int64(len(c.keys))) {
+			t.Errorf("%s: %d of %d files in patterns:\n%s", c.name, s.Matched.Count, len(c.keys), report)
+		}
+		if !c.repeat && strings.Contains(report, "paths}") {
+			t.Errorf("%s: unrelated files are a repeated folder:\n%s", c.name, report)
+		}
+	}
+}
+
+// A report on working days does not call their weekends missing.
+func TestWeekendsAreNoGaps(t *testing.T) {
+	days := func(from string, n int, keep func(time.Time) bool) []string {
+		first, err := time.Parse(time.DateOnly, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for i := range n {
+			if day := first.AddDate(0, 0, i); keep(day) {
+				keys = append(keys, "db-"+day.Format("20060102")+".dump")
+			}
+		}
+		return keys
+	}
+	working := func(d time.Time) bool { return d.Weekday() != time.Saturday && d.Weekday() != time.Sunday }
+	for _, c := range []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"two weeks", days("2024-01-01", 12, working), "10 dates in 20240101..20240112 ·"},
+		{"8 of 10 days", days("2024-01-03", 10, working), "8 dates in 20240103..20240112 ·"},
+		{"9 of 11 days", days("2024-01-02", 11, working), "9 dates in 20240102..20240112 ·"},
+		{"before 1970", days("1969-12-29", 12, working), "10 dates in 19691229..19700109 ·"},
+		{"a working day is missing", days("2024-01-01", 12, func(d time.Time) bool { return d.Day() != 3 }), "11 dates in 20240101..20240112, 1 missing: 20240103 ·"},
+		{"a weekend day is missing", days("2024-01-01", 12, func(d time.Time) bool { return d.Day() != 7 }), "11 dates in 20240101..20240112, 1 missing: 20240107 ·"},
+		{"one week", days("2024-01-01", 5, working), "5 dates in 20240101..20240105, none missing ·"},
+	} {
+		if _, report := reportOf(t, c.keys, 10, TableOptions{Values: true}); !strings.Contains(report, c.want) {
+			t.Errorf("%s: no %q in:\n%s", c.name, c.want, report)
+		}
+	}
+}
+
+// oldAnswer is an answer as another version stored it.
+func oldAnswer(t *testing.T, version string) Summary {
+	t.Helper()
+	s, _ := reportOf(t, []string{"dir-20261231/x", "dir-20270101/x", "dir-20270102/x"}, 10, TableOptions{})
+	s.Version = version
+	missing := int64(8869)
+	f := &s.Top[0].Fields[0]
+	f.Type = "COUNTER"
+	f.Statistics.IntegerSpan, f.Statistics.Range, f.Statistics.Missing = "8872", "incomplete", &missing
+	s.Top[0].PossibleCombinations = 30
+	return s
+}
+
+// Every way to write an answer leaves out what another version said of gaps and
+// combinations, and says that it does.
+func TestEveryWriterChecksTheVersion(t *testing.T) {
+	for _, c := range []struct{ version, why string }{
+		{"sample-frozen-19", "made by sample-frozen-19"},
+		{"", "version is unknown"},
+	} {
+		s := oldAnswer(t, c.version)
+		var out strings.Builder
+		if err := WriteExplain(&out, s, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := map[string]string{"explain": out.String(), "json": string(data)}
+		for _, options := range []TableOptions{{}, {Values: true}, {Full: true}, {Width: 40}} {
+			out.Reset()
+			if err := WriteTable(&out, s, "fixture", "", options); err != nil {
+				t.Fatal(err)
+			}
+			written[fmt.Sprintf("table %+v", options)] = strings.Join(strings.Fields(out.String()), " ")
+		}
+		for name, text := range written {
+			for _, claim := range []string{"8869", "8,869", "8872", "incomplete", "possible", "possible_combinations"} {
+				if strings.Contains(text, claim) {
+					t.Errorf("%s of version %q repeats %q:\n%s", name, c.version, claim, text)
+				}
+			}
+			if name == "json" {
+				if !strings.Contains(text, `"claims_omitted":true`) {
+					t.Errorf("the JSON of version %q does not say so: %s", c.version, text)
+				}
+			} else if !strings.Contains(text, "Gaps and combinations are left out") || !strings.Contains(text, c.why) {
+				t.Errorf("%s of version %q does not say so:\n%s", name, c.version, text)
+			}
+		}
+		if *s.Top[0].Fields[0].Statistics.Missing != 8869 || s.Top[0].PossibleCombinations != 30 {
+			t.Error("a writer changed its caller's answer")
+		}
+	}
+
+	restored, err := RestoreSummary("sample-frozen-19", oldAnswer(t, ""))
+	if err != nil || restored.Version != "sample-frozen-19" {
+		t.Errorf("version %q: %v", restored.Version, err)
+	}
+	if _, err := RestoreSummary("", restored); err == nil {
+		t.Error("an answer is restored without its version")
+	}
+
+	s, report := reportOf(t, []string{"p-1", "p-2", "p-4", "p-5"}, 10, TableOptions{})
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(report, "left out") || strings.Contains(string(data), "claims_omitted") || !strings.Contains(string(data), `"incomplete"`) {
+		t.Errorf("an answer of this version:\n%s\n%s", report, data)
+	}
+}
+
+// Next goes down to where the report leaves something to find.
+func TestNextGoesDown(t *testing.T) {
+	var deep []string
+	for f := range 10 {
+		for k := range 30 {
+			for i := range 3 {
+				deep = append(deep, fmt.Sprintf("%s/%s-%d.dat", word(f), word(100+f*30+k), i+1))
+			}
+		}
+	}
+	under := func(prefix string, keys []string, more ...string) []string {
+		var out []string
+		for _, key := range keys {
+			out = append(out, prefix+key)
+		}
+		return append(out, more...)
+	}
+	var home []string
+	for f := range 10 {
+		for i := range 12 {
+			home = append(home, fmt.Sprintf("%s/%s.%s", word(f), word(500+f*12+i), word(900+f*12+i)))
+		}
+	}
+	for k := range 9 {
+		for i := range 5 {
+			home = append(home, fmt.Sprintf("runs/%s-%d.bin", word(1500+k), i))
+		}
+	}
+	for _, c := range []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"alone", deep, word(0) + "/"},
+		{"one folder down", under("big/", deep), "big/" + word(0) + "/"},
+		{"beside a few files", under("big/", deep, "README", "z/notes.txt"), "big/" + word(0) + "/"},
+		{"one top folder", under("home/", home), "home/runs/"},
+		{"absolute", under("/data/proj/", deep), "/data/proj/" + word(0) + "/"},
+		{"an empty component", under("a//", deep), "a//" + word(0) + "/"},
+	} {
+		_, report := reportOf(t, c.keys, 10, TableOptions{NextCommand: func(prefix string) string { return "look " + prefix }})
+		if !strings.Contains(report, "\n  Next: look "+c.want+"\n") {
+			t.Errorf("%s: no look at %s:\n%s", c.name, c.want, report)
+		}
+
+		// A count on lanes against stored rules says the same.
+		sampler := NewSampler(InferenceSampleK)
+		for _, key := range c.keys {
+			if err := sampler.Add(key, 10); err != nil {
+				t.Fatal(err)
+			}
+		}
+		learned, err := Learn(t.Context(), sampler, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(learned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rules Rules
+		if err := json.Unmarshal(data, &rules); err != nil {
+			t.Fatal(err)
+		}
+		count := rules.Count(UnknownCount)
+		lanes := []*CountLane{count.Lane(), count.Lane(), count.Lane()}
+		var tally ScopeTally
+		for i, key := range c.keys {
+			if err := errors.Join(lanes[i%3].Add(key, 10), tally.Add(key, 10)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s, err := count.Summary(t.Context(), tally.Figures())
+		if err != nil || s.NextPrefix != c.want {
+			t.Errorf("%s: next %q on lanes, want %q (%v)", c.name, s.NextPrefix, c.want, err)
+		}
+	}
+	// A first folder with an empty name can be the one to look at.
+	loose := make([]string, 0, 40)
+	for i := range 40 {
+		loose = append(loose, fmt.Sprintf("other/%s.%s", word(2000+i), word(3000+i)))
+	}
+	var kinds []string
+	for k := range 9 {
+		for i := range 5 {
+			kinds = append(kinds, fmt.Sprintf("/%s-%d.bin", word(1500+k), i))
+		}
+	}
+	s, report := reportOf(t, append(loose, kinds...), 10, TableOptions{NextCommand: func(prefix string) string { return "look " + prefix }})
+	if s.NextPrefix != "/" || !strings.Contains(report, "\n  Next: look /\n") {
+		t.Errorf("next %q:\n%s", s.NextPrefix, report)
+	}
+}
+
+// A line that is too wide breaks between its phrases, and never between a
+// number and its unit.
+func TestLinesBreakBetweenPhrases(t *testing.T) {
+	var keys []string
+	for i := range 3000 {
+		keys = append(keys, fmt.Sprintf("part-%05d.csv", i))
+	}
+	_, report := reportOf(t, keys, 299, TableOptions{Width: 40, Values: true})
+	wantLines(t, report, "more than 256 values\n")
+	for _, width := range []int{30, 34, 40, 46, 52} {
+		_, report := reportOf(t, keys, 299, TableOptions{Width: width, Values: true})
+		for _, line := range strings.Split(report, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && slices.Contains([]string{"B", "KiB", "MiB", "files", "file", "values"}, fields[0]) {
+				t.Errorf("a number and its unit are apart at %d columns:\n%s", width, report)
+			}
+		}
+	}
+}
+
+// An estimate reads the dates of folder names as a count does.
+func TestEstimatesReadDatesInFolderNames(t *testing.T) {
+	sampler := NewSampler(64)
+	first := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 200 {
+		if err := sampler.Add("dir-"+first.AddDate(0, 0, i).Format("20060102")+"/x.csv", 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := Learn(t.Context(), sampler, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := rules.Summarize(t.Context(), sampler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Inference.Estimate == nil || len(s.Top) != 1 || s.Top[0].Fields[0].Type != "DATE_COMPACT" {
+		t.Errorf("%+v", s.Top)
+	}
+}
+
+// A grid too large to check says so.
+func TestLargeGridsSayTheyAreUnchecked(t *testing.T) {
+	grid := func(leave int) []string {
+		var keys []string
+		for a := range 100 {
+			for b := range 100 {
+				for c := range 10 {
+					if len(keys) != leave || leave < 0 {
+						keys = append(keys, fmt.Sprintf("run-%03d/step-%03d/rank-%02d.bin", a, b, c))
+					} else {
+						leave = -1
+					}
+				}
+			}
+		}
+		return keys
+	}
+	s, report := reportOf(t, grid(500), 10, TableOptions{})
+	wantLines(t, report, "at most 99,999 of 100,000 possible combinations")
+	if row := s.Top[0]; row.Combinations != 0 || row.PossibleCombinations != 100000 {
+		t.Errorf("%d of %d", row.Combinations, row.PossibleCombinations)
+	}
+	_, report = reportOf(t, grid(-1), 10, TableOptions{})
+	wantLines(t, report, "100,000 possible combinations, too many to check")
 }

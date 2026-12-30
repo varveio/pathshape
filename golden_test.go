@@ -36,7 +36,7 @@ func TestPinnedTables(t *testing.T) {
 	}
 	// At 80 columns, matching narrow-terminal output.
 	for _, name := range []string{"1000G_2504_high_coverage", "release"} {
-		options := TableOptions{Width: 80, FolderCommand: func(folder string) string { return "pathshape " + name + "/" + folder + "/" }}
+		options := TableOptions{Width: 80, NextCommand: func(prefix string) string { return "pathshape " + name + "/" + prefix }}
 		run(name+".80", func(t *testing.T) {
 			checkTable(t, name+".80", tsvScan(name), options)
 		})

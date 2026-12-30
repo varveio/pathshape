@@ -931,7 +931,7 @@ func TestMissingCountAcrossLanes(t *testing.T) {
 				}
 				continue
 			}
-			if stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != int64(missing) || (len(stats.MissingValues) == missing) != (missing <= gapNames) {
+			if stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != int64(missing) || (len(stats.MissingExamples) == missing) != (missing <= gapNames) {
 				t.Errorf("1..%s split=%v: %+v", last, split, stats)
 			}
 		}
@@ -1189,16 +1189,40 @@ func TestAmbiguousTitleBeyondUnionBudget(t *testing.T) {
 		}
 	}
 	result, err := Compute(context.Background(), fromRows(rows))
+	// The 81 rows of file names share one title, of which the union budget
+	// leaves the one of two files. The folders of a pair have shapes in common,
+	// but of their 27 paths only the one of their own names is the same, so
+	// they are no repeated folders.
+	if err != nil || len(result.Top) != 1 || result.Top[0].Template != "{1}/{2}/{3}/{4}/file" || result.Top[0].Measure.Count != 2 ||
+		result.Outside.Measure.Count != 160 || !slices.Contains(result.Inference.Reasons, "ambiguous_title") {
+		t.Fatal(result, err)
+	}
+	if err := auditFolderSummary(result, fromRows(rows)); err != nil {
+		t.Fatal(err)
+	}
+
 	// The pairs 12345/ and 67890/, 2024-10-01/ and 2024-11-02/, and the two
-	// UUIDs each repeat one subtree of 27 shapes, so each pair is a
-	// repeated-folder candidate of the template {1}/{2}. An answer cannot
-	// tell them apart, so the first ranked of them is the row of
-	// its 54 files and the others leave their files to the rows of file
-	// names, of which the union budget leaves the one of two files.
-	if err != nil || len(result.Top) != 2 || result.Top[0].Template != "{1}/{2}" || result.Top[0].Measure.Count != 54 ||
-		result.Top[1].Measure.Count != 2 || result.Outside.Measure.Count != 106 ||
+	// UUIDs each repeat a subtree of their own of 27 files, so each pair is a
+	// repeated-folder candidate of the template {1}/{2}. An answer cannot tell
+	// them apart, so the first ranked of them is the row of its 54 files and
+	// the others leave their files to the rows of file names, of two files each.
+	rows = nil
+	for p, pair := range pairs {
+		for _, folder := range pair {
+			for k := range 27 {
+				rows = append(rows, Example{Key: folder + "/" + word(100*p+k) + "." + word(1000+100*p+k), Size: 1})
+			}
+		}
+	}
+	result, err = Compute(context.Background(), fromRows(rows))
+	if err != nil || len(result.Top) < 2 || result.Top[0].Template != "{1}/{2}" || result.Top[0].Measure.Count != 54 ||
 		!slices.Contains(result.Inference.Reasons, "ambiguous_title") {
 		t.Fatal(result, err)
+	}
+	for _, row := range result.Top[1:] {
+		if row.Template == "{1}/{2}" || row.Measure.Count != 2 {
+			t.Fatal(row)
+		}
 	}
 	if err := auditFolderSummary(result, fromRows(rows)); err != nil {
 		t.Fatal(err)
@@ -1529,7 +1553,7 @@ func TestGenomesRoot(t *testing.T) {
 	}
 
 	var table bytes.Buffer
-	options := TableOptions{FolderCommand: func(name string) string { return "pathshape g1k/" + name + "/" }}
+	options := TableOptions{NextCommand: func(name string) string { return "pathshape g1k/" + name + "/" }}
 	if err := WriteTable(&table, result, "g1k:", "fixture", options); err != nil {
 		t.Fatal(err)
 	}

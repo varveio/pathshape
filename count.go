@@ -143,10 +143,8 @@ func (c *Count) Lane() *CountLane {
 
 func (c *Count) newLane() *CountLane {
 	open := func(rows int) *laneState {
-		state := lane(rows)
-		state.matched = map[string]*routeMeasures{}
-		state.matchedCap = countedFolders
-		state.directory.scopeNames = scopeBound(c.files)
+		state := c.rules.lane(rows, scopeBound(c.files))
+		state.folders.limit = countedFolders
 		return state
 	}
 	state := open(len(c.models))
@@ -249,20 +247,9 @@ func (c *Count) Summary(ctx context.Context, scope ScopeFigures) (Summary, error
 // merge adds the count of another lane of the same read, whose directory
 // was flushed, to l's.
 func (l *laneState) merge(o *laneState) {
-	for child, routes := range o.matched {
-		into := l.matched[child]
-		if into == nil {
-			if !l.admit(child) {
-				continue
-			}
-			l.matched[child] = routes
-			continue
-		}
-		for _, r := range *routes {
-			into.add(r.route, r.m)
-		}
-	}
-	l.matchedCapped = l.matchedCapped || o.matchedCapped
+	l.folders.merge(&o.folders)
+	l.deep.merge(&o.deep)
+	l.deepAll.merge(&o.deepAll)
 	l.loose.merge(&o.loose)
 	for why := range o.reasons {
 		l.reasons[why] = true
@@ -297,8 +284,10 @@ type directoryRow struct {
 	// leafShape and after its last, which a name must have to match.
 	prefix, suffix string
 	index, fields  int
-	parts          []part
-	matches        int64
+	// free is how many captures the rule leaves free.
+	free    int
+	parts   []part
+	matches int64
 	// claim is the index of the row's path in the claims.
 	claim int
 }
@@ -376,7 +365,7 @@ func (d *dirCache) order(models []*model) {
 			continue
 		}
 		leaf := c.path[len(c.path)-1]
-		d.claimRows[ci] = directoryRow{index: c.index, claim: ci, leaf: leaf, leafShape: leaf.Shape, ids: hasIDCapture(leaf.Shape), prefix: literalPrefix(leaf.Shape), suffix: literalSuffix(leaf.Shape)}
+		d.claimRows[ci] = directoryRow{index: c.index, claim: ci, free: c.free, leaf: leaf, leafShape: leaf.Shape, ids: hasIDCapture(leaf.Shape), prefix: literalPrefix(leaf.Shape), suffix: literalSuffix(leaf.Shape)}
 	}
 }
 
@@ -468,7 +457,9 @@ func (d *dirCache) lookup(k string, models []*model, tallies []tally) (row *dire
 	return nil, leaf, d.fields+len(leaf.values)-d.provisional > templateMaxFields
 }
 
-func (d *dirCache) record(k string, x Example, m Measure, models []*model, tallies []tally, reasons map[string]bool, routes func() *routeMeasures) bool {
+// record counts a file in the row of file names that takes it, and returns the
+// row, or -1.
+func (d *dirCache) record(k string, x Example, m Measure, models []*model, tallies []tally, reasons map[string]bool) int {
 	r, leaf, over := d.lookup(k, models, tallies)
 	if over {
 		reasons["field_limit"] = true
@@ -481,16 +472,15 @@ func (d *dirCache) record(k string, x Example, m Measure, models []*model, talli
 		}
 		t.checkEquality(r.parts, leaf.values, p.Fixed)
 		t.countFields([]part{leaf}, r.fields, p.Fixed, d.scopeNames, 1)
-		t.names.add(k)
+		if r.free > 1 {
+			t.names.add(k)
+		}
 		r.observe(t, leaf, m)
 		t.examples = example(t.examples, k)
 		t.bag.addMatched(x)
-		if under := routes(); under != nil {
-			under.add(r.index, m)
-		}
-		return true
+		return r.index
 	}
-	return false
+	return -1
 }
 
 // observe counts in t a file that r takes, of measure m: the captures of
@@ -761,51 +751,84 @@ func addScopeMeasure(dst *Measure, size int64) {
 const distinctCap = 256
 
 // nameLimit bounds the different names that a row counts (nameSet): 65,536,
-// as many as two fields of distinctCap values each have combinations. The set
-// takes about 1.2 MB at most, and a row whose field has more values than are
-// counted keeps none, since nothing is said of its combinations.
+// as many as two fields of distinctCap values each have combinations.
 const nameLimit = distinctCap * distinctCap
 
 // nameSet counts the different names of a row, which are as many as the
 // different combinations of its fields' values, however often a listing
 // repeats a name. It holds their hashes: that any two of 65,536 names share
-// one has a chance of about 1 in 10 billion.
+// one has a chance of about 1 in 10 billion. They take about 1 MB at most: a
+// list that reaches twice nameLimit keeps each hash once (unique).
 type nameSet struct {
-	seen map[uint64]struct{}
-	over bool
+	hashes []uint64
+	// over is whether the row has more different names than are counted, and
+	// none whether nothing is said of its combinations, so that they are not
+	// counted.
+	over, none bool
 }
 
 var nameSeed = maphash.MakeSeed()
 
 func (s *nameSet) add(name string) {
-	if !s.over {
-		s.put(maphash.String(nameSeed, name))
+	if s.over || s.none {
+		return
+	}
+	s.hashes = append(s.hashes, maphash.String(nameSeed, name))
+	if len(s.hashes) >= 2*nameLimit {
+		s.count()
 	}
 }
 
-func (s *nameSet) put(hash uint64) {
-	if s.seen == nil {
-		s.seen = map[uint64]struct{}{}
+// count is how many different names were added, or 0 where they are over the
+// limit or not counted.
+func (s *nameSet) count() int {
+	s.hashes = unique(s.hashes)
+	if len(s.hashes) > nameLimit {
+		s.hashes, s.over = nil, true
 	}
-	s.seen[hash] = struct{}{}
-	if len(s.seen) > nameLimit {
-		s.drop()
-	}
+	return len(s.hashes)
 }
 
 // drop gives the count up.
-func (s *nameSet) drop() { s.seen, s.over = nil, true }
+func (s *nameSet) drop() { s.hashes, s.none = nil, true }
 
 func (s *nameSet) merge(o *nameSet) {
-	if o.over {
+	if o.none {
 		s.drop()
 	}
-	for hash := range o.seen {
-		if s.over {
-			return
-		}
-		s.put(hash)
+	if o.over {
+		s.hashes, s.over = nil, true
 	}
+	if s.over || s.none {
+		return
+	}
+	s.hashes = append(s.hashes, o.hashes...)
+	if len(s.hashes) >= 2*nameLimit {
+		s.count()
+	}
+}
+
+// unique moves the first of each hash to the front of hashes and returns those.
+func unique(hashes []uint64) []uint64 {
+	if len(hashes) < 2 {
+		return hashes
+	}
+	// A table at most half full, in which 0 is a free place.
+	table := make([]uint64, 1<<bits.Len(uint(2*len(hashes)-1)))
+	mask := uint64(len(table) - 1)
+	kept := hashes[:0]
+	for _, hash := range hashes {
+		hash = max(hash, 1)
+		at := hash & mask
+		for table[at] != 0 && table[at] != hash {
+			at = (at + 1) & mask
+		}
+		if table[at] == 0 {
+			table[at] = hash
+			kept = append(kept, hash)
+		}
+	}
+	return kept
 }
 
 // rangeChunks bounds the evidence a field keeps of which numbers it has:
@@ -822,7 +845,7 @@ const (
 	rangeChunkSize = 4096
 )
 
-// gapNames is the most missing values an answer names.
+// gapNames is the most missing values an answer names (MissingExamples).
 const gapNames = 5
 
 // fillsDensely reports whether numbers different numbers (or dates) fill at
@@ -831,7 +854,7 @@ const gapNames = 5
 // that step by two or more fill at most four sevenths of their range from four
 // numbers on, and dates on working days alone five sevenths of three weeks or
 // more, so neither reads as a sequence with holes, and neither do IDs or a few
-// chosen chromosomes.
+// chosen chromosomes. Two weeks of working days do fill it (onlyWeekends).
 func fillsDensely(numbers int64, span *big.Int) bool {
 	left := new(big.Int).Mul(span, big.NewInt(4))
 	return left.Cmp(new(big.Int).Mul(big.NewInt(numbers), big.NewInt(5))) <= 0
@@ -861,8 +884,8 @@ type ValueFrequency struct {
 // smallest to the largest value was seen; incomplete where the ones seen fill
 // at least four fifths of that range, and Missing counts the others; unchecked
 // where the range is too long to check; and empty, with Missing nil, where no
-// claim is made: the values are too sparse to be a sequence, or are neither
-// numbers nor dates.
+// claim is made: the values are too sparse to be a sequence, are dates that
+// lack weekends alone, or are neither numbers nor dates.
 type FieldStatistics struct {
 	Width     int              `json:"fixed_width,omitempty"`
 	Overlong  bool             `json:"overlong,omitempty"` // a value longer than TemplateValueBytes; an answer then gives no endpoints
@@ -871,10 +894,10 @@ type FieldStatistics struct {
 	MoreThan  int              `json:"distinct_more_than,omitempty"`
 	Top       []ValueFrequency `json:"top,omitempty"`
 
-	// Numbers is how many different numbers the Distinct spellings stand
-	// for, set only where it is fewer: 1 and 01 are two spellings of one
-	// number.
-	Numbers int `json:"distinct_numbers,omitempty"`
+	// DistinctNumbers is how many different numbers the Distinct spellings
+	// stand for, set only where it is fewer: 1 and 01 are two spellings of
+	// one number.
+	DistinctNumbers int `json:"distinct_numbers,omitempty"`
 
 	// IntegerSpan is how many whole numbers, or days for a field of dates,
 	// the range holds, seen or not.
@@ -885,8 +908,9 @@ type FieldStatistics struct {
 	// 0 for a complete range, and nil where Range makes no such claim.
 	Missing *int64 `json:"missing_count,omitempty"`
 
-	// MissingValues names the first of them, in order, at most five.
-	MissingValues []string `json:"missing_values,omitempty"`
+	// MissingExamples names the first five of them, in order: all of them
+	// only where Missing is no more than five.
+	MissingExamples []string `json:"missing_examples,omitempty"`
 }
 
 // fieldCounter counts one field's values. Its chunks hold the numbers
@@ -944,6 +968,12 @@ func (b bitChunks) len() int64 {
 		}
 	}
 	return n
+}
+
+// has reports whether n was added.
+func (b bitChunks) has(n uint64) bool {
+	c := b[n/rangeChunkSize]
+	return c != nil && c[n/64%64]&(1<<(n%64)) != 0
 }
 
 // gaps returns the offsets from first of the first limit numbers of a range of
@@ -1208,7 +1238,7 @@ func (s fieldCounter) checkRange(r *FieldStatistics, f Evidence) {
 				numbers[strings.TrimLeft(v, "0")] = true
 			}
 			if len(numbers) < r.Distinct {
-				r.Numbers = len(numbers)
+				r.DistinctNumbers = len(numbers)
 			}
 		}
 	default:
@@ -1230,15 +1260,31 @@ func (s fieldCounter) checkRange(r *FieldStatistics, f Evidence) {
 	case missing == 0:
 		r.Range = "complete"
 	case fillsDensely(numbers, span):
-		r.Range = "incomplete"
 		residue := new(big.Int).And(first, new(big.Int).SetUint64(math.MaxUint64)).Uint64()
+		if dateField(f.Type) && onlyWeekends(first.Int64(), span.Int64(), seen) {
+			return
+		}
+		r.Range = "incomplete"
 		for _, offset := range seen.gaps(residue, span.Int64(), gapNames) {
-			r.MissingValues = append(r.MissingValues, name(offset))
+			r.MissingExamples = append(r.MissingExamples, name(offset))
 		}
 	default:
 		return
 	}
 	r.Missing = &missing
+}
+
+// onlyWeekends reports whether the days seen of the span days from first on, by
+// their numbers (dayNumber), are the working days among them: each Saturday and
+// Sunday is a gap, and there is no other. Files of working days lack nothing.
+func onlyWeekends(first, span int64, seen bitChunks) bool {
+	for day := first; day < first+span; day++ {
+		weekday := time.Unix(day*86400, 0).UTC().Weekday()
+		if working := weekday != time.Saturday && weekday != time.Sunday; working != seen.has(uint64(day)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames uint64, count int64) {

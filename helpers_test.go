@@ -303,7 +303,7 @@ func TestFolderWorkExhaustionStage(t *testing.T) {
 // foldersReport is the part of a report under its header where the patterns do
 // not sum the scope up, for any summary.
 func foldersReport(s Summary, options TableOptions) string {
-	p := newPage(s, options)
+	p := newPage(options)
 	p.folders(s, sortedGroups(s), options)
 	return strings.Join(p.lines, "\n") + "\n"
 }
@@ -311,7 +311,7 @@ func foldersReport(s Summary, options TableOptions) string {
 // patternsReport is the part of a report under its header where the patterns
 // sum the scope up, for any summary.
 func patternsReport(s Summary, options TableOptions) string {
-	p := newPage(s, options)
+	p := newPage(options)
 	groups := sortedGroups(s)
 	selected, rest := budgetGroups(groups, s.Total)
 	p.layouts(s, groups, selected, rest, options)

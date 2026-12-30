@@ -323,9 +323,9 @@ func TestNextIsAlwaysWhole(t *testing.T) {
 	long := strings.Repeat("a", 40) + " " + strings.Repeat("b", 40)
 	keys = append(keys, Example{Key: long + "/x.txt", Size: 50}, Example{Key: long + "/y.csv", Size: 60})
 	command := "pathshape 'archive/runs/" + long + "/'"
-	options := TableOptions{Width: 80, FolderCommand: func(string) string { return command }}
+	options := TableOptions{Width: 80, NextCommand: func(string) string { return command }}
 	s, _ := writeReport(t, keys, options)
-	s.NextFolder = long
+	s.NextPrefix = long + "/"
 	report := func() []string {
 		var out strings.Builder
 		if err := WriteTable(&out, s, "archive:runs", "fixture", options); err != nil {
@@ -407,7 +407,7 @@ func TestEvenValuesDoNotOverflow(t *testing.T) {
 	for n := range 5 {
 		st.Top = append(st.Top, ValueFrequency{Value: fmt.Sprint(n), Paths: each})
 	}
-	detail, values := fieldDetail(Evidence{Statistics: st}, 7*each, true)
+	detail, values := fieldDetail(Evidence{Statistics: st}, 7*each)
 	if strings.Contains(strings.Join(detail, ""), "files each") || len(values) != 5 {
 		t.Errorf("fieldDetail = %q, %q; want the commonest values", detail, values)
 	}
@@ -740,14 +740,14 @@ func TestFieldLineSaysWhatIsMissing(t *testing.T) {
 	}{
 		{FieldStatistics{Distinct: 40, Range: "complete", Missing: missing(0)}, "40 values in 0000..0039, none missing"},
 		{FieldStatistics{Distinct: 33, Range: "incomplete", Missing: missing(7)}, "33 values in 0000..0039, 7 missing"},
-		{FieldStatistics{Distinct: 38, Range: "incomplete", Missing: missing(2), MissingValues: []string{"0007", "0030"}}, "38 values in 0000..0039, 2 missing: 0007, 0030"},
+		{FieldStatistics{Distinct: 38, Range: "incomplete", Missing: missing(2), MissingExamples: []string{"0007", "0030"}}, "38 values in 0000..0039, 2 missing: 0007, 0030"},
 		{FieldStatistics{MoreThan: 256, Range: "incomplete", Missing: missing(12_345)}, "more than 256 values in 0000..0039, 12,345 missing"},
 		{FieldStatistics{MoreThan: 256, Range: "unchecked"}, "more than 256 values in 0000..0039, not checked for gaps"},
 		{FieldStatistics{Distinct: 3}, "3 values in 0000..0039"},
-		{FieldStatistics{Distinct: 60, Numbers: 40, Range: "complete", Missing: missing(0)}, "60 spellings of 40 numbers in 0000..0039, none missing"},
+		{FieldStatistics{Distinct: 60, DistinctNumbers: 40, Range: "complete", Missing: missing(0)}, "60 spellings of 40 numbers in 0000..0039, none missing"},
 	} {
 		st := c.st
-		detail, _ := fieldDetail(Evidence{Statistics: &st, Complete: true, Min: "0000", Max: "0039"}, 0, true)
+		detail, _ := fieldDetail(Evidence{Statistics: &st, Complete: true, Min: "0000", Max: "0039"}, 0)
 		if got := strings.Join(detail, ""); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}

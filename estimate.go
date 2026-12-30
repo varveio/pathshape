@@ -256,6 +256,13 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		} else {
 			t.m = Measure{Count: n, Unsized: n}
 		}
+		// Dates in folder names are read as numbers until a tally of their
+		// values says otherwise.
+		for j := range t.stats {
+			if t.stats[j].dates(t.fields[j]) {
+				t.fields[j].Type = "DATE_COMPACT"
+			}
+		}
 		t.members, t.stats, t.equal, t.names = nil, nil, nil, nameSet{}
 		// A sample cannot show that a capture the rule leaves free is the
 		// same in every file, nor its values.
@@ -376,11 +383,16 @@ func (r *Rules) largest(s *Sampler) ([]Example, error) {
 }
 
 // MarshalJSON encodes a summary. An estimate (Inference.Estimate) gives
-// only what it sets, so that no zero stands for a figure.
+// only what it sets, so that no zero stands for a figure. A summary of another
+// version says claims_omitted in place of its gaps and combinations
+// (ClaimsOmitted).
 func (s Summary) MarshalJSON() ([]byte, error) {
 	type summary Summary
 	if s.Inference.Estimate == nil {
-		return json.Marshal(summary(s))
+		return json.Marshal(struct {
+			summary
+			ClaimsOmitted bool `json:"claims_omitted,omitempty"`
+		}{summary(s.vetted()), s.ClaimsOmitted()})
 	}
 	type field struct {
 		Position int     `json:"position"`

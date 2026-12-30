@@ -223,8 +223,8 @@ func TestCountKeepsFoldersBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(lane.state.matched) != countedFolders {
-		t.Fatalf("a lane keeps %d folders", len(lane.state.matched))
+	if len(lane.state.folders.of) != countedFolders {
+		t.Fatalf("a lane keeps %d folders", len(lane.state.folders.of))
 	}
 	summary, err := count.Summary(context.Background(), scopeOf(t, files, ""))
 	if err != nil {
@@ -298,7 +298,7 @@ func TestCountKeepsTheFirstFoldersOnAnyLanes(t *testing.T) {
 	}
 	for i := range countedFolders + 1000 {
 		name := fmt.Sprintf("item-%05d", i)
-		if _, kept := lane.state.matched[name]; kept != (i < countedFolders) {
+		if _, kept := lane.state.folders.of[name]; kept != (i < countedFolders) {
 			t.Fatalf("a lane keeps %s: %v", name, kept)
 		}
 	}
@@ -1332,7 +1332,7 @@ func TestMissingNumbersAreCountedExactly(t *testing.T) {
 		t.Errorf("1..13: %+v, want no claim", stats)
 	}
 	// 01 and 1 are one number: 3 is missing, of five numbers there.
-	if stats := count([]string{"01", "1", "2", "4", "5", "6"}); stats.Range != "incomplete" || stats.Numbers != 5 || *stats.Missing != 1 || !slices.Equal(stats.MissingValues, []string{"3"}) {
+	if stats := count([]string{"01", "1", "2", "4", "5", "6"}); stats.Range != "incomplete" || stats.DistinctNumbers != 5 || *stats.Missing != 1 || !slices.Equal(stats.MissingExamples, []string{"3"}) {
 		t.Errorf("01, 1, 2, 4, 5, 6: %+v, want 3 missing", stats)
 	}
 
@@ -1342,7 +1342,7 @@ func TestMissingNumbersAreCountedExactly(t *testing.T) {
 			values = append(values, strconv.Itoa(n))
 		}
 	}
-	if stats := count(values); stats.MoreThan == 0 || stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 3 || !slices.Equal(stats.MissingValues, []string{"17", "500", "9000"}) {
+	if stats := count(values); stats.MoreThan == 0 || stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 3 || !slices.Equal(stats.MissingExamples, []string{"17", "500", "9000"}) {
 		t.Errorf("0..9999 but three: %+v, want 3 missing", stats)
 	}
 }
@@ -1442,7 +1442,7 @@ func TestCalendarFieldDetails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		detail, _ := fieldDetail(s.Top[0].Fields[0], 0, true)
+		detail, _ := fieldDetail(s.Top[0].Fields[0], 0)
 		if got := strings.Join(detail, ""); got != c.want {
 			t.Errorf("calendar field: %q, want %q", got, c.want)
 		}
@@ -2071,7 +2071,7 @@ func TestReportTellsAnEndSpace(t *testing.T) {
 	s := Summary{
 		Abstain:       true,
 		FoldersCapped: true,
-		NextFolder:    "atlas ",
+		NextPrefix:    "atlas ",
 		Total:         Measure{Count: 100, Size: 1000},
 		Matched:       Measure{Count: 60, Size: 900},
 		Outside:       OutsideSummary{Measure: Measure{Count: 40, Size: 100}},
@@ -2081,7 +2081,7 @@ func TestReportTellsAnEndSpace(t *testing.T) {
 			{Name: "atlas ", Total: Measure{Count: 50, Size: 800}, UnexplainedBytes: 500, Covered: Measure{Count: 20, Size: 300}},
 		},
 	}
-	options := TableOptions{FolderCommand: func(name string) string { return "pathshape 'plain/" + name + "/'" }}
+	options := TableOptions{NextCommand: func(name string) string { return "pathshape 'plain/" + name + "/'" }}
 	var out strings.Builder
 	if err := WriteTable(&out, s, "plain:", "fixture", options); err != nil {
 		t.Fatal(err)

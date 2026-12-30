@@ -307,13 +307,12 @@ func (t *tally) addFolder(f *FolderRule, key, member, tail string, x Example, m 
 	t.checkEquality(ps[:len(ps)-1], []string{tail}, fixed)
 	t.countFields(ps, 0, fixed, scopeNames, 1)
 	observeFields(t, ps, 0)
-	if maskName(tail, member) == tail {
-		t.names.add(key)
-	} else {
+	if !t.names.none && maskName(tail, member) != tail {
 		// A path that holds its folder's name is no other folder's, so the
 		// files cannot be the product of the folders and the paths.
 		t.names.drop()
 	}
+	t.names.add(key)
 	addM(&t.m, m)
 	t.examples = example(t.examples, key)
 	// The files of a row of repeated folders are at many depths, so the
@@ -1429,31 +1428,29 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 // members repeat one another.
 type sharedNames struct {
 	files int            // different files of all members
-	named int            // of them, those named after their own folder
-	of    map[string]int // members that have a relative path, by it
+	of    map[string]int // members that have a relative path (maskName), by it
 }
 
 // add counts a member's files by their relative paths, each once however often
-// the listing repeats it.
+// the listing repeats it. The member's own name in a path is no difference from
+// another member's path: T1_alpha.nii under alpha is T1_beta.nii under beta.
 func (n *sharedNames) add(member string, tails map[string]bool) {
 	n.files += len(tails)
+	masked := make(map[string]int, len(tails))
 	for tail := range tails {
-		if namedAfter(tail, member) {
-			n.named++
-		} else {
-			n.of[tail]++
-		}
+		masked[maskName(tail, member)]++
+	}
+	for tail := range masked {
+		n.of[tail]++
 	}
 }
 
-// enough reports whether at least half of the files are shared: they have a
-// relative path that another of the members has too, or a name that begins with
-// their folder's own, whose shape another member has (alpha/alpha.bam beside
-// beta/beta.bam). Files that have only names of like shapes, such as
-// report-1000.pdf in one folder and report-1100.pdf in another, are not: patterns
-// of file names can say what they have in common, and the row would count
-// unrelated files as summed up. A name that holds the folder's name further in
-// is no such file either.
+// enough reports whether at least half of the files are shared: another of the
+// members has their relative path too, but for the member's own name. Files that
+// have only names of like shapes, such as report-1000.pdf in one folder and
+// report-1100.pdf in another, or alpha-1000.pdf under alpha and beta-1100.pdf
+// under beta, are not: patterns of file names can say what they have in common,
+// and the row would count unrelated files as summed up.
 //
 // A sample that holds the part rate of the names lacks some of the other files
 // of a path that it holds. A path that all members have is seen in another one
@@ -1470,18 +1467,7 @@ func (n *sharedNames) enough(members int, rate float64) bool {
 	if rate < 1 {
 		shared /= 1 - math.Pow(1-rate, float64(members-1))
 	}
-	return 2*(float64(n.named)+shared) >= float64(n.files)
-}
-
-// namedAfter reports whether a component of path begins with name, and no letter
-// or digit adjoins it.
-func namedAfter(path, name string) bool {
-	for component := range strings.SplitSeq(path, "/") {
-		if rest, ok := strings.CutPrefix(component, name); ok && (rest == "" || !alnum(rest[0])) {
-			return true
-		}
-	}
-	return false
+	return 2*shared >= float64(n.files)
 }
 
 // innerPrefix is the components that every tail begins with before its

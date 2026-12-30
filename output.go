@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -96,10 +97,11 @@ type TableOptions struct {
 	// overrides Full's default limit (8) when both are set.
 	ShowOutside int
 
-	// FolderCommand formats the command that summarizes the named
-	// immediate folder. It gets the name as it is and its result is printed
-	// as it is, so it must quote control characters for the terminal.
-	FolderCommand func(string) string
+	// NextCommand formats the command that summarizes the folder
+	// Summary.NextPrefix. It gets the prefix as it is, with the slash at its
+	// end, and its result is printed as it is, so it must quote control
+	// characters for the terminal.
+	NextCommand func(prefix string) string
 
 	// FolderSizes is the command that lists the folders of TARGET by size,
 	// printed where the answer cannot rank them.
@@ -142,13 +144,12 @@ type page struct {
 	unknown string
 	names   OptionNames
 
-	// heads is whether columns have heads, and claims whether the answer's
-	// evidence of gaps and combinations is by the rules of this release.
-	heads, claims bool
+	// heads is whether columns have heads.
+	heads bool
 }
 
-// newPage is an empty report of s.
-func newPage(s Summary, options TableOptions) *page {
+// newPage is an empty report.
+func newPage(options TableOptions) *page {
 	p := &page{
 		width:   options.Width,
 		color:   options.Color,
@@ -157,8 +158,7 @@ func newPage(s Summary, options TableOptions) *page {
 			Values: cmp.Or(options.Names.Values, "--values"),
 			Full:   cmp.Or(options.Names.Full, "--full"),
 		},
-		heads:  !options.NoHeader,
-		claims: s.Version == countVersion || s.Version == estimateVersion,
+		heads: !options.NoHeader,
 	}
 	if options.Full {
 		p.width = 0
@@ -175,13 +175,16 @@ func newPage(s Summary, options TableOptions) *page {
 // WriteTable prints the adaptive report of a summary: the header, then
 // the layouts that sum TARGET up, the ones with the most bytes first, or,
 // where none do, the folders under it, each line fitted to the width of
-// options. A pattern that is wider is continued on the next line, never cut. When options.Source is empty
-// and observed is non-empty, the header appends "inventory of <observed>";
-// pass empty observed to omit it. An answer of another version
-// (Summary.Version) is printed without its gaps and combinations, which that
-// version may have worked out by other rules.
+// options. A pattern that is wider is continued on the next line, never cut.
+// When options.Source is empty and observed is non-empty, the header appends
+// "inventory of <observed>"; pass empty observed to omit it. An answer of
+// another version, or of none (Summary.Version), is printed without its gaps
+// and combinations, which that version may have worked out by other rules, and
+// with a line that says so.
 func WriteTable(w io.Writer, s Summary, label, observed string, options TableOptions) error {
-	p := newPage(s, options)
+	note := s.omittedClaims()
+	s = s.vetted()
+	p := newPage(options)
 	source := "inventory"
 	if options.Filesystem {
 		source = "filesystem inventory"
@@ -245,6 +248,9 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 		p.folders(s, groups, options)
 	}
 
+	if note != "" {
+		p.wrapStyled("  "+note, p.dim)
+	}
 	_, err := io.WriteString(w, strings.Join(p.lines, "\n")+"\n")
 	return err
 }
@@ -466,15 +472,34 @@ func (p *page) patternTable(s Summary, selected []group, options TableOptions) [
 // product, since at least half of them are there, or each field shows all of its
 // values. Of a sparser row, such as one of dates and serial numbers, it would
 // say only that the numbers are unrelated. Always asks for every row that lacks
-// some.
-func (p *page) possible(row Row, always bool) bool {
+// some. A row with too many to count may lack some, and has no more than files.
+func possible(row Row, always bool) bool {
 	have, all := row.Combinations, row.PossibleCombinations
-	if !p.claims || have >= all {
+	if all == 0 || have >= all {
 		return false
+	}
+	if have == 0 {
+		have = min(row.Measure.Count, all)
 	}
 	return always || have >= all-all/2 || !slices.ContainsFunc(row.Fields, func(f Evidence) bool {
 		return f.SameAsField == 0 && f.Statistics.Missing == nil && shortList(f) == ""
 	})
+}
+
+// combinationWords says how many of the possible combinations of its fields'
+// values row has, and noun what they are, or that they were too many to count.
+// Cell comes before a count of what a listing held that is not complete.
+func combinationWords(row Row, cell, noun string) string {
+	all := count(row.PossibleCombinations) + " possible" + noun
+	switch {
+	case row.PossibleCombinations == 0 || row.Combinations >= row.PossibleCombinations:
+		return ""
+	case row.Combinations > 0:
+		return cell + count(row.Combinations) + " of " + all
+	case cell == "" && row.Measure.Count < row.PossibleCombinations:
+		return "at most " + count(row.Measure.Count) + " of " + all
+	}
+	return all + ", too many to check"
 }
 
 // layouts prints the groups selected, one line each, and the lines after
@@ -646,8 +671,8 @@ func (p *page) legend(titles []string) {
 // fewer than the combinations of the values shown (possible).
 func (p *page) members(g group, always bool) {
 	if len(g.suffixes) == 0 {
-		if row := g.rows[0]; p.possible(row, always) {
-			p.putDim(fmt.Sprintf("%*s%s of %s possible combinations", patternIndent, "", p.cell+count(row.Combinations), count(row.PossibleCombinations)))
+		if row := g.rows[0]; possible(row, always) {
+			p.putDim(fmt.Sprintf("%*s%s", patternIndent, "", combinationWords(row, p.cell, " combinations")))
 		}
 		return
 	}
@@ -656,17 +681,17 @@ func (p *page) members(g group, always bool) {
 	// Endings that miss as many share one line for it.
 	first, short := g.rows[0], true
 	for _, row := range g.rows {
-		short = short && p.possible(row, always) && row.Combinations == first.Combinations && row.PossibleCombinations == first.PossibleCombinations
+		short = short && possible(row, always) && combinationWords(row, p.cell, "") == combinationWords(first, p.cell, "")
 	}
 	line := ""
 	for i, row := range g.rows {
 		of := ""
 		switch {
-		case short || !p.possible(row, always):
+		case short || !possible(row, always):
 		case row.Combinations == row.Measure.Count:
 			of = " of " + count(row.PossibleCombinations) + " possible"
-		default: // The listing repeats some names.
-			of = " (" + p.cell + count(row.Combinations) + " of " + count(row.PossibleCombinations) + " possible)"
+		default: // The listing repeats some names, or has too many.
+			of = " (" + combinationWords(row, p.cell, "") + ")"
 		}
 		part := fmt.Sprintf("%s %s%s · %s", g.suffixes[i], p.cell+files(row.Measure.Count), of, p.size(row.Measure, p.cell))
 		switch {
@@ -681,7 +706,7 @@ func (p *page) members(g group, always bool) {
 	}
 	p.putDim(line)
 	if short {
-		p.putDim(fmt.Sprintf("%s%s of %s possible combinations for each ending", indent, p.cell+count(first.Combinations), count(first.PossibleCombinations)))
+		p.putDim(indent + combinationWords(first, p.cell, " combinations for each ending"))
 	}
 }
 
@@ -1267,7 +1292,7 @@ func (p *page) rowFields(row Row, ending string) {
 			continue
 		}
 		l := line{brace: brace, kind: fieldKind(f.Type)}
-		l.detail, l.commons = fieldDetail(f, row.Measure.Count, p.claims)
+		l.detail, l.commons = fieldDetail(f, row.Measure.Count)
 		lines = append(lines, l)
 		braceWidth = max(braceWidth, cells(l.brace))
 		kindWidth = max(kindWidth, cells(l.kind))
@@ -1284,10 +1309,19 @@ func (p *page) rowFields(row Row, ending string) {
 
 // flow prints head, sep and then parts, each of which begins with its own
 // separator but the first, and goes on in a further line where the width
-// leaves no room for the next, so that no figure is cut.
+// leaves no room for the next, so that no figure is cut. A head that is wider
+// than a line breaks as a pattern does, and a part between its words, if they
+// all fit a line.
 func (p *page) flow(head, sep string, parts []string) {
 	const indent = 18
-	line := head
+	words := func(line string) {
+		if slices.ContainsFunc(units(strings.Fields(line)), func(word string) bool { return cells(word) > p.width-indent-2 }) {
+			p.putWhole(line)
+			return
+		}
+		p.put(line)
+	}
+	line, put := head, p.putWhole
 	for i, part := range parts {
 		if i == 0 {
 			part = sep + part
@@ -1296,13 +1330,13 @@ func (p *page) flow(head, sep string, parts []string) {
 			if strings.HasPrefix(part, ",") {
 				line += ","
 			}
-			p.putWhole(strings.TrimRight(line, " "))
-			line = strings.Repeat(" ", indent) + strings.TrimLeft(part, " ,·")
+			put(strings.TrimRight(line, " "))
+			line, put = strings.Repeat(" ", indent)+strings.TrimLeft(part, " ,·"), words
 			continue
 		}
 		line += part
 	}
-	p.putWhole(line)
+	put(line)
 }
 
 // putWhole prints a line that is broken, and not cut, where it is too wide.
@@ -1323,7 +1357,7 @@ func (p *page) putWhole(line string) {
 func (p *page) fullField(f Evidence) {
 	parts := []string{"values unknown"}
 	if f.Statistics != nil {
-		detail, _ := fieldDetail(f, 0, p.claims)
+		detail, _ := fieldDetail(f, 0)
 		parts = detail
 		for i, v := range f.Statistics.Top {
 			sep := ", "
@@ -1363,9 +1397,8 @@ func fieldKind(kind string) string {
 // gaps, and the commonest values, as parts of one line that each begin with
 // their separator. Equal frequencies are summarized when the top values all have
 // the same count and it accounts for every file in the row, where rowFiles is
-// above 0. Division checks the total without overflowing. It says nothing of gaps
-// unless claims.
-func fieldDetail(f Evidence, rowFiles int64, claims bool) (detail, values []string) {
+// above 0. Division checks the total without overflowing.
+func fieldDetail(f Evidence, rowFiles int64) (detail, values []string) {
 	st := f.Statistics
 	if st == nil {
 		return []string{"no details"}, nil
@@ -1389,7 +1422,7 @@ func fieldDetail(f Evidence, rowFiles int64, claims bool) (detail, values []stri
 		head += " in " + termtext.Name(f.Min) + ".." + termtext.Name(f.Max)
 	}
 	detail = []string{head}
-	if gaps := gapWords(st); claims && f.Complete && gaps != "" {
+	if gaps := gapWords(st); f.Complete && gaps != "" {
 		detail = append(detail, ", "+gaps)
 	}
 
@@ -1416,15 +1449,15 @@ func gapWords(st *FieldStatistics) string {
 		return "none missing"
 	case st.Range == "incomplete" && st.Missing != nil && *st.Missing > 0:
 		words := count(*st.Missing) + " missing"
-		if len(st.MissingValues) == 0 {
+		if len(st.MissingExamples) == 0 {
 			return words
 		}
-		if int64(len(st.MissingValues)) < *st.Missing {
+		if int64(len(st.MissingExamples)) < *st.Missing {
 			words += ", e.g."
 		} else {
 			words += ":"
 		}
-		return words + " " + terminal(strings.Join(st.MissingValues, ", "))
+		return words + " " + terminal(strings.Join(st.MissingExamples, ", "))
 	case st.Range == "unchecked":
 		return "not checked for gaps"
 	}
@@ -1464,10 +1497,10 @@ func (p *page) dominantFile(s Summary, truncated bool) string {
 // next prints the one command the report suggests, if any: a look at the folder
 // that the answer names for it.
 func (p *page) next(s Summary, options TableOptions) {
-	if s.NextFolder == "" || options.FolderCommand == nil {
+	if s.NextPrefix == "" || options.NextCommand == nil {
 		return
 	}
-	if command := options.FolderCommand(s.NextFolder); command != "" {
+	if command := options.NextCommand(s.NextPrefix); command != "" {
 		p.command("  Next:", command)
 	}
 }
@@ -1580,7 +1613,7 @@ func (p *page) wrapProse(indent, text string) {
 		p.put(indent + text)
 		return
 	}
-	words := strings.Fields(text)
+	words := units(strings.Fields(text))
 	if len(words) == 0 {
 		return
 	}
@@ -1600,6 +1633,23 @@ func (p *page) put(line string) {
 	p.lines = append(p.lines, wrapWords(line, p.width)...)
 }
 
+// unit is a word that a number before it counts.
+var unit = regexp.MustCompile(`^([KMGTPE]i)?B\b|^(files?|values?|dates?|names?|numbers|spellings|patterns?|folders?|missing|possible)\b`)
+
+// units joins each number in words with its unit in the word after it, so that
+// no line ends between the two.
+func units(words []string) []string {
+	joined := words[:0:0]
+	for i, word := range words {
+		if i > 0 && unit.MatchString(word) && strings.ContainsAny(words[i-1], "0123456789") {
+			joined[len(joined)-1] += " " + word
+			continue
+		}
+		joined = append(joined, word)
+	}
+	return joined
+}
+
 // wrapWords breaks a line that is wider than width between its words, the lines
 // after the first two columns further in, so that no figure is lost. A
 // separator at a break is left out, and only a word that is wider than a line,
@@ -1614,7 +1664,7 @@ func wrapWords(line string, width int) []string {
 	line = strings.Repeat(" ", indent)
 	indent = min(indent+2, width/2)
 	started := false
-	for _, word := range strings.Split(text, " ") {
+	for _, word := range units(strings.Split(text, " ")) {
 		if started && cells(line)+1+cells(word) > width {
 			lines = append(lines, strings.TrimRight(strings.TrimSuffix(line, " ·"), " "))
 			line, started = strings.Repeat(" ", indent), false
