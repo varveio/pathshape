@@ -126,10 +126,16 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 - `TableOptions.UnknownSize` stands for a size that is not known (`"unknown"` by default).
 - `TableOptions.Full` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files in the patterns view.
 - `TableOptions.ShowOutside` prints up to `ShowOutside` representative filenames from `Summary.Outside.Sample` (up to 32 retained) even when `Full` is false, and overrides `Full`'s default outside example limit when both are set.
-- `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
+- `TableOptions.NoHeader` leaves out the lines of column heads (`FILES  SIZE  PATTERN`).
+- `TableOptions.FolderCommand` makes the command of the `Next:` line from `Summary.NextFolder`. Without it, or where no folder has patterns that the report does not show, there is no such line.
+- `TableOptions.FolderSizes` is the command to suggest where the scope has more folders than the answer lists. Without it, the report says only that there are more. Neither command is ever cut to the width.
 - `TableOptions.Replayed` labels the header sample count as `rules learned from N sampled names` when replaying saved rules.
 
 Rows are listed largest first: by bytes where any size is known, by files otherwise. Notation that a report uses (`{hex}`, `{name · N values}`, `{N paths}`, `{A=…}`, `per suffix:`) is explained in one `Key:` line below the table.
+
+`WriteTable` prints gaps and combinations only where `Summary.Version` is this release's: the figures of an answer that another version stored may mean something else. A program that rebuilds a `Summary` from its own storage must carry `Version`, `NextFolder`, `Row.Combinations`, `Row.PossibleCombinations`, and the field statistics as they were.
+
+`Row.Template` and `Row.Display()` escape the names' own text. See [Escaped names](json.md#escaped-names) for the scheme and how to read the fields out of a template.
 
 `WriteExplain(w, summary, label)` renders a diagnostic breakdown of algorithm version, cap reasons, abstention thresholds, admitted rule types (leaf vs. open/closed repeated-folder), per-field profiles, omitted rules, and top uncovered branches.
 

@@ -307,6 +307,13 @@ func (t *tally) addFolder(f *FolderRule, key, member, tail string, x Example, m 
 	t.checkEquality(ps[:len(ps)-1], []string{tail}, fixed)
 	t.countFields(ps, 0, fixed, scopeNames, 1)
 	observeFields(t, ps, 0)
+	if maskName(tail, member) == tail {
+		t.names.add(key)
+	} else {
+		// A path that holds its folder's name is no other folder's, so the
+		// files cannot be the product of the folders and the paths.
+		t.names.drop()
+	}
 	addM(&t.m, m)
 	t.examples = example(t.examples, key)
 	// The files of a row of repeated folders are at many depths, so the
@@ -392,6 +399,7 @@ const (
 // and the context that ends it.
 type folderWork struct {
 	ctx         context.Context
+	names       int64 // eligible names that the sample was taken from; 0 for those it holds
 	done        int
 	limit       int // 0 uses folderWorkLimit; < 0 is unbounded (tests/bench only)
 	nodeLimit   int // optional per-node ceiling (<= budget()); 0 uses budget()
@@ -415,6 +423,14 @@ func (w *folderWork) budget() int {
 	default:
 		return folderWorkLimit
 	}
+}
+
+// rate is the part of the eligible names that the sample holds.
+func (s *folderSearch) rate() float64 {
+	if held := int64(len(s.items)); held < s.names {
+		return float64(held) / float64(s.names)
+	}
+	return 1
 }
 
 func (w *folderWork) stats() folderWorkStats {
@@ -1307,8 +1323,8 @@ func (s *folderSearch) fitMembers(c *clusterWeight, keep map[int32]bool) ([]stri
 
 // folderModel is the model of the rule of c that takes tails and displaces
 // displaced, or nil where it has folderLeafGroups shapes or fewer, repeats
-// no more than the groups it replaces (replaced), is of few shapes whose
-// relative paths do not recur (recurs), or excluded names it.
+// no more than the groups it replaces (replaced), has members that share too few
+// files (sharedNames), or excluded names it.
 func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [][]int32, replaced []int64, kids []*sibling, at int) *model {
 	leafRepeats := sumLargest(replaced, TemplateMaxRows)
 	tailSet := make(map[string]bool, len(tails))
@@ -1387,9 +1403,9 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 
 	var g tally
 	var claimed []int32
-	owners := map[string]int{} // relative path to the members that have it
-	unique := 0                // names that no other member can have
+	shared := sharedNames{of: map[string]int{}}
 	for _, m := range c.members {
+		of := map[string]bool{}
 		for i := m.lo; i < m.hi; i++ {
 			it := s.items[i]
 			member, tail, ok := f.match(it.x.Key)
@@ -1397,40 +1413,75 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 				continue
 			}
 			claimed = append(claimed, int32(i))
-			owners[tail]++
-			if maskName(tail, member) != tail {
-				unique++
-			}
+			of[tail] = true
 			g.addFolder(f, it.x.Key, member, tail, it.x, it.measure(), uint64(len(s.items)))
 		}
+		shared.add(m.name, of)
 	}
-	if len(tails) <= TemplateMaxRows && !recurs(owners, unique, len(claimed), s.sampled) {
+	if !shared.enough(len(c.members), s.rate()) {
 		return nil
 	}
 	row := renderRow(path, &g)
 	return &model{path: path, guards: g.fields, row: row, folder: f, items: claimed, members: c.members, displaced: displaced}
 }
 
-// recurs reports whether at least half of the claimed files of a repeated
-// folder have a relative path that another member has too. Where fewer do, the
-// files have names of like shapes only, such as notes_a.txt under a and
-// notes_b.txt under b. Patterns of file names can list each of those shapes,
-// unless there are more of them than an answer has rows, and the row would say
-// no more than how many paths there are: it would count unrelated files as
-// summed up. A sample that left names out may lack the other file of a path, so
-// there only the names that hold their own folder's name (unique) are held
-// against the row.
-func recurs(owners map[string]int, unique, claimed int, sampled bool) bool {
-	if sampled {
-		return 2*(claimed-unique) >= claimed
-	}
-	recurring := 0
-	for _, n := range owners {
-		if n > 1 {
-			recurring += n
+// sharedNames counts the different files of a repeated folder that say that its
+// members repeat one another.
+type sharedNames struct {
+	files int            // different files of all members
+	named int            // of them, those named after their own folder
+	of    map[string]int // members that have a relative path, by it
+}
+
+// add counts a member's files by their relative paths, each once however often
+// the listing repeats it.
+func (n *sharedNames) add(member string, tails map[string]bool) {
+	n.files += len(tails)
+	for tail := range tails {
+		if namedAfter(tail, member) {
+			n.named++
+		} else {
+			n.of[tail]++
 		}
 	}
-	return 2*recurring >= claimed
+}
+
+// enough reports whether at least half of the files are shared: they have a
+// relative path that another of the members has too, or a name that begins with
+// their folder's own, whose shape another member has (alpha/alpha.bam beside
+// beta/beta.bam). Files that have only names of like shapes, such as
+// report-1000.pdf in one folder and report-1100.pdf in another, are not: patterns
+// of file names can say what they have in common, and the row would count
+// unrelated files as summed up. A name that holds the folder's name further in
+// is no such file either.
+//
+// A sample that holds the part rate of the names lacks some of the other files
+// of a path that it holds. A path that all members have is seen in another one
+// with the chance 1-(1-rate)^(members-1), so the paths seen twice stand for that
+// many more.
+func (n *sharedNames) enough(members int, rate float64) bool {
+	twice := 0
+	for _, owners := range n.of {
+		if owners > 1 {
+			twice += owners
+		}
+	}
+	shared := float64(twice)
+	if rate < 1 {
+		shared /= 1 - math.Pow(1-rate, float64(members-1))
+	}
+	return 2*(float64(n.named)+shared) >= float64(n.files)
+}
+
+// namedAfter reports whether a component of path begins with name, and no letter
+// or digit adjoins it.
+func namedAfter(path, name string) bool {
+	for component := range strings.SplitSeq(path, "/") {
+		if rest, ok := strings.CutPrefix(component, name); ok && (rest == "" || !alnum(rest[0])) {
+			return true
+		}
+	}
+	return false
 }
 
 // innerPrefix is the components that every tail begins with before its

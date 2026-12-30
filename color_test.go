@@ -60,15 +60,10 @@ func TestWriteTableColorMatchesPlainWhenStripped(t *testing.T) {
 	}
 
 	// Folders view must also round-trip identically when ANSI escapes are stripped.
-	var plainFolders, coloredFolders bytes.Buffer
-	if err := WriteTable(&plainFolders, summary, "bucket", "", TableOptions{View: ViewFolders, Color: false}); err != nil {
-		t.Fatalf("WriteTable folders plain: %v", err)
-	}
-	if err := WriteTable(&coloredFolders, summary, "bucket", "", TableOptions{View: ViewFolders, Color: true}); err != nil {
-		t.Fatalf("WriteTable folders colored: %v", err)
-	}
-	if got := ansiEscape.ReplaceAllString(coloredFolders.String(), ""); got != plainFolders.String() {
-		t.Fatalf("stripped colored folders output differs from plain:\ngot:\n%s\nwant:\n%s", got, plainFolders.String())
+	plainFolders := foldersReport(summary, TableOptions{})
+	coloredFolders := foldersReport(summary, TableOptions{Color: true})
+	if got := ansiEscape.ReplaceAllString(coloredFolders, ""); got != plainFolders || coloredFolders == plainFolders {
+		t.Fatalf("stripped colored folders output differs from plain:\ngot:\n%s\nwant:\n%s", got, plainFolders)
 	}
 }
 

@@ -13,7 +13,6 @@ technical  118,663 files · 242.1 TiB · inventory of fixture
       1,436     6.0 TiB  method_development/cSRA/{A=name · 19 values}/{HG,NA}{00096..21137 · >256 values}.ILLUMINA.bwa.{=A}.low_coverage.{20111114,20120522}.csra
         190     3.7 TiB  working/20130513_p3l_alignment_data/{A=HG,NA}{B=00100..20822 · 187 values}/alignment/{=A}{=B}.mapped.ILLUMINA.bwa.{code · 21 values}.low_coverage.{20120522..20130422 · 4 values}.bam
          23     3.1 TiB  working/20150511_IGSR_highcov_cram_no_alt/{A=HG,NA}{B=00096..20845 · 23 values}/high_cov_alignment/{=A}{=B}.bwamem_GRCh38primary.20150424.high_coverage.bam.cram
-                         23 of 46 possible combinations
         194     3.0 TiB  method_development/cSRA/{A=name · 17 values}/{HG,NA}{00097..21144 · 194 values}.SOLID.bfast.{=A}.low_coverage.20111114.csra
       1,242     2.7 TiB  method_development/cSRA/{A=name · 19 values}/{HG,NA}{00096..21144 · >256 values}.ILLUMINA.bwa.{=A}.exome.{20111114,20120522}.csra
       7,476     1.3 TiB  per suffix: ncbi_varpipe_data/alignment/{A=HG,NA}{B=00096..21103 · >256 values}/{=A}{=B}.chrom{11,20}.illumina.mosaik.{code · 19 values}.low_coverage.20111114{.bam,.bam.bai,.bam.bas}

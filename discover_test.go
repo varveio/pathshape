@@ -1023,7 +1023,7 @@ func TestPublishAfterADroppedTitle(t *testing.T) {
 		addM(&r.Total, m.row.Measure)
 	}
 	reasons := map[string]bool{}
-	if err := publishRows(&r, &laneState{}, nil, models, reasons); err != nil {
+	if err := publishRows(&r, &laneState{}, nil, nil, models, reasons); err != nil {
 		t.Fatal(err)
 	}
 	// The twelfth row by files is published, last as the least in bytes.

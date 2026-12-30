@@ -440,9 +440,14 @@ func TestCLIBOMAndOverwriteGuardAndTrailingSlashSymlinkAndNextHint(t *testing.T)
 	// 4. --prefix appears in the header and abstaining target prints Next: command.
 	abstainFile := filepath.Join(dir, "abstain.tsv")
 	abstainData := strings.Join([]string{
-		"100\troot/scans/page-01.tif",
-		"100\troot/scans/page-02.tif",
-		"100\troot/scans/page-03.tif",
+		"10\troot/scans/page-01.tif",
+		"10\troot/scans/page-02.tif",
+		"10\troot/scans/dark-01.fit",
+		"10\troot/scans/dark-02.fit",
+		"10\troot/scans/flat-01.raw",
+		"10\troot/scans/flat-02.raw",
+		"10\troot/scans/bias-01.dat",
+		"10\troot/scans/bias-02.dat",
 		"10\troot/docs/guide.pdf",
 		"10\troot/docs/notes.txt",
 		"10\troot/img/cover.png",
@@ -780,7 +785,8 @@ func TestCLIErgonomicsFlagsGzipAndDirDrillDown(t *testing.T) {
 	//    and --prefix prunes unrelated sibling directories via fs.SkipDir.
 	tree := filepath.Join(dir, "tree")
 	for _, rel := range []string{
-		"scans/run-01.dat", "scans/run-02.dat", "scans/run-03.dat", "scans/run-04.dat",
+		"scans/run-01.dat", "scans/run-02.dat", "scans/dark-01.fit", "scans/dark-02.fit",
+		"scans/flat-01.raw", "scans/flat-02.raw", "scans/bias-01.tif", "scans/bias-02.tif",
 		"misc/readme.md", "misc/notes.txt", "misc/todo.txt", "misc/changelog.md",
 		"misc/alpha.cfg", "misc/bravo.ini", "misc/charlie.toml", "misc/delta.yaml",
 		"misc/echo.json", "misc/foxtrot.xml",

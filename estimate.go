@@ -256,7 +256,7 @@ func (r *Rules) estimate(ctx context.Context, s *Sampler) (Summary, error) {
 		} else {
 			t.m = Measure{Count: n, Unsized: n}
 		}
-		t.members, t.stats, t.equal = nil, nil, nil
+		t.members, t.stats, t.equal, t.names = nil, nil, nil, nameSet{}
 		// A sample cannot show that a capture the rule leaves free is the
 		// same in every file, nor its values.
 		fixed := models[i].row.Rule.Fixed
@@ -427,6 +427,9 @@ type tally struct {
 	// members counts a repeated-folder row's files by member folder.
 	members map[string]int64
 
+	// names counts the different names of the row, for renderRow.
+	names nameSet
+
 	// files and bytes are an estimate's files and bytes in the row, unrounded;
 	// m holds the rounded figures during finish (Rules.Summarize).
 	files float64
@@ -539,6 +542,7 @@ func (t *tally) merge(b *tally) {
 		}
 	}
 
+	t.names.merge(&b.names)
 	addM(&t.m, b.m)
 	t.files += b.files
 	t.bytes += b.bytes

@@ -33,16 +33,19 @@ func renderRow(path []rule, g *tally) Row {
 			if pos < 0 {
 				break
 			}
-			title.WriteString(escapePattern(s[:pos]))
+			title.WriteString(termtext.Name(s[:pos]))
 			f := g.fields[idx]
 			idx++
 			if f.Complete && !f.Multiple && s[pos+1] != kindPartition {
-				title.WriteString(escapePattern(f.Min))
+				title.WriteString(termtext.Name(f.Min))
 			} else {
 				if len(g.stats) > 0 {
 					c := g.stats[idx-1]
 					if f.Complete && c.byteMin != nil && c.maxWidth <= TemplateValueBytes && mixedValues(f.Min, f.Max) {
 						f.Min, f.Max = string(c.byteMin), string(c.byteMax)
+					}
+					if c.dates(f) {
+						f.Type = "DATE_COMPACT"
 					}
 					f.Statistics = c.summary(f)
 				}
@@ -62,21 +65,17 @@ func renderRow(path []rule, g *tally) Row {
 			}
 			s = s[pos+2:]
 		}
-		title.WriteString(escapePattern(s))
+		title.WriteString(termtext.Name(s))
 	}
 	r.Template = title.String()
-	r.Combinations = combinations(r)
+	if n := possibleCombinations(r); n > 0 && len(g.names.seen) > 0 {
+		r.Combinations, r.PossibleCombinations = int64(len(g.names.seen)), n
+	}
 	return r
 }
 
-var patternEscapes = strings.NewReplacer(`\`, `\\`, `{`, `\{`, `}`, `\}`)
-
-// escapePattern is a part of a file name as a pattern writes it, so that its
-// braces are not read as a field.
-func escapePattern(literal string) string { return patternEscapes.Replace(literal) }
-
-// combinations is Row.Combinations, from the row's fields.
-func combinations(r Row) int64 {
+// possibleCombinations is Row.PossibleCombinations, from the row's fields.
+func possibleCombinations(r Row) int64 {
 	product, varying := int64(1), 0
 	for _, f := range r.Fields {
 		if f.SameAsField > 0 {
@@ -94,8 +93,7 @@ func combinations(r Row) int64 {
 			varying++
 		}
 	}
-	// A listing that repeats a path has more files than combinations.
-	if varying < 2 || product < r.Measure.Count {
+	if varying < 2 {
 		return 0
 	}
 	return product
@@ -260,10 +258,12 @@ func shortList(f Evidence) string {
 	if st.Distinct > 0 && st.Distinct == len(st.Top) {
 		values := make([]string, 0, len(st.Top))
 		for _, v := range st.Top {
-			if v.Value == "" || strings.ContainsAny(v.Value, ",{} \t\r\n") || strings.Contains(v.Value, "..") {
+			// Values are listed only where the list can be read back: an equals
+			// sign would look like the notation of repeated text ({=A}).
+			if v.Value == "" || strings.ContainsAny(v.Value, ",{}= \t\r\n") || strings.Contains(v.Value, "..") {
 				return ""
 			}
-			values = append(values, displayValue(f, v.Value))
+			values = append(values, termtext.Name(displayValue(f, v.Value)))
 		}
 		sort.Slice(values, func(i, j int) bool { return lessValue(values[i], values[j]) })
 		if mixedValues(values[0], values[len(values)-1]) {
@@ -271,7 +271,7 @@ func shortList(f Evidence) string {
 		}
 		list := strings.Join(values, ",")
 		if len(values) == 1 && st.Distinct == 1 && len(list) <= 32 {
-			return escapePattern(list)
+			return list
 		}
 		if len(values) == st.Distinct && len(list) <= 32 {
 			return "{" + list + "}"
@@ -476,17 +476,20 @@ func (s Summary) FirstRowExample() string {
 // the legend says where such a name is counted.
 const rangeLegend = "Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows."
 
+// terminal makes text of the caller's safe to print. Names of a listing are
+// written by termtext.Name instead, so that no two of them print alike.
 func terminal(s string) string { return termtext.Escape(s) }
 
-// terminalPath is a path, or a template of one, made safe for a terminal
-// as terminal makes text, and with a space that is the first or the last
-// character of a component written as \u{20}, since the end of a line or a
-// cell shows none (escaping hostile terminal characters and control codes). Every
-// other space is written as it is.
-func terminalPath(path string) string {
-	components := strings.Split(path, "/")
+// printedPath is a path of the listing as a report prints it.
+func printedPath(path string) string { return printedPattern(termtext.Name(path)) }
+
+// printedPattern is a template, whose names are escaped already, as a report
+// prints it: safe to print where a stored answer's is not, and with a space that is the first or the last character of a component
+// written as \u{20}, since the end of a line or a cell shows none. Every other
+// space is written as it is.
+func printedPattern(template string) string {
+	components := strings.Split(terminal(template), "/")
 	for i, component := range components {
-		component = terminal(component)
 		if strings.HasPrefix(component, " ") {
 			component = `\u{20}` + component[1:]
 		}
@@ -506,18 +509,15 @@ var (
 )
 
 // patternTokens yields a template as the terminal shows it in pieces: each
-// field in braces, each escaped character (\{, \u{20}), and each other
+// field in braces, each escaped character (\{, \u{20}, \x{FF}), and each other
 // character alone.
 func patternTokens(title string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(title) > 0 {
 			n := 0
 			switch {
-			case strings.HasPrefix(title, `\u{`):
-				n = strings.IndexByte(title, '}') + 1
-			case title[0] == '\\' && len(title) > 1:
-				_, size := utf8.DecodeRuneInString(title[1:])
-				n = 1 + size
+			case title[0] == '\\':
+				n = escapeEnd(title)
 			case title[0] == '{':
 				n = fieldEnd(title)
 			}
@@ -532,18 +532,24 @@ func patternTokens(title string) iter.Seq[string] {
 	}
 }
 
+// escapeEnd is the length of the escaped character that begins title: a
+// backslash and one character, or a code in braces after \u or \x.
+func escapeEnd(title string) int {
+	if strings.HasPrefix(title, `\u{`) || strings.HasPrefix(title, `\x{`) {
+		return strings.IndexByte(title, '}') + 1
+	}
+	_, size := utf8.DecodeRuneInString(title[1:])
+	return 1 + size
+}
+
 // fieldEnd is the length of the field in braces that begins title, whose
-// values may hold characters escaped as \u{20}, or 0 where it has no end.
+// values may hold escaped characters, or 0 where it has no end.
 func fieldEnd(title string) int {
 	for i := 1; i < len(title); i++ {
-		switch {
-		case strings.HasPrefix(title[i:], `\u{`):
-			end := strings.IndexByte(title[i:], '}')
-			if end < 0 {
-				return 0
-			}
-			i += end
-		case title[i] == '}':
+		switch title[i] {
+		case '\\':
+			i += max(escapeEnd(title[i:]), 1) - 1
+		case '}':
 			return i + 1
 		}
 	}

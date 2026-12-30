@@ -183,7 +183,7 @@ func RunExperiment(ctx context.Context, files []Example, opts RunOptions) (Exper
 		res.StoredBytes = len(summaryRaw)
 
 		var tb strings.Builder
-		if err := WriteTable(&tb, sum, "bench:", "bench", TableOptions{View: ViewLayouts}); err != nil {
+		if err := WriteTable(&tb, sum, "bench:", "bench", TableOptions{}); err != nil {
 			return fmt.Errorf("render table: %w", err)
 		}
 		res.TableRendered = tb.String()
@@ -223,7 +223,7 @@ func verifyExperiment(ctx context.Context, rules *Rules, rulesRaw []byte, sum Su
 		return 0, err
 	}
 	var reTable strings.Builder
-	if err := WriteTable(&reTable, reSum, "bench:", "bench", TableOptions{View: ViewLayouts}); err != nil {
+	if err := WriteTable(&reTable, reSum, "bench:", "bench", TableOptions{}); err != nil {
 		return 0, fmt.Errorf("render reloaded table: %w", err)
 	}
 	if reTable.String() != tableRendered {

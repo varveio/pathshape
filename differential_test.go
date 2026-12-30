@@ -111,11 +111,16 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 	var previous [][]string
 	a := entries[0]
 	var b strings.Builder
-	// A brace or a backslash of a name has a backslash before it.
+	// A brace or a backslash of a name has a backslash before it, and a
+	// character that is not safe to print has its number instead.
 	literal := func(s string) {
 		for _, r := range s {
-			if strings.ContainsRune(`\{}`, r) {
+			switch {
+			case strings.ContainsRune(`\{}`, r):
 				b.WriteByte('\\')
+			case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029:
+				fmt.Fprintf(&b, `\u{%X}`, r)
+				continue
 			}
 			b.WriteRune(r)
 		}
@@ -186,6 +191,12 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 				}
 			}
 			previous = append(previous, ordered)
+			if recount && f.Type == "COUNTER" && !slices.ContainsFunc(v, func(x string) bool {
+				_, err := time.Parse("20060102", x)
+				return err != nil || x < "1900" || x >= "2200"
+			}) {
+				f.Type = "DATE_COMPACT"
+			}
 			f.Statistics = referenceStats(v, f)
 			g.row.Fields = append(g.row.Fields, f)
 			fmt.Fprintf(&b, "{%d}", len(g.row.Fields))
@@ -193,12 +204,15 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 		literal(s)
 	}
 	g.row.Template = b.String()
+	different := map[string]bool{}
 	for _, e := range entries {
+		different[e.x.Key] = true
 		g.keys = append(g.keys, e.x)
 		g.row.Measure.Count++
 		g.row.Measure.Size += e.x.Size
 		g.row.Examples = append(g.row.Examples, e.x.Key)
 	}
+	g.row.Combinations = int64(len(different))
 	slices.Sort(g.row.Examples)
 	g.row.Examples = slices.Compact(g.row.Examples)
 	g.row.Examples = g.row.Examples[:min(3, len(g.row.Examples))]
@@ -1124,7 +1138,10 @@ func verifyOracle(t *testing.T, in []Example) {
 		actual := got.Top[i]
 
 		actual.Rule = nil // Membership is checked independently above.
-		want[i].Combinations = refCombinations(want[i])
+		want[i].PossibleCombinations = refCombinations(want[i])
+		if want[i].PossibleCombinations == 0 {
+			want[i].Combinations = 0
+		}
 		if !reflect.DeepEqual(want[i], actual) {
 			t.Fatalf("C row %d\nwant %+v\ngot  %+v", i, want[i], got.Top[i])
 		}
@@ -1145,7 +1162,7 @@ func refCombinations(r Row) int64 {
 		varying++
 		product *= int64(f.Statistics.Distinct)
 	}
-	if varying < 2 || product < r.Measure.Count {
+	if varying < 2 {
 		return 0
 	}
 	return product
@@ -1394,15 +1411,15 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 	span.Add(span, big.NewInt(1))
 	r.IntegerSpan = json.Number(span.String())
 	missing := new(big.Int).Sub(span, big.NewInt(int64(len(ints)))).Int64()
-	// Gaps are claimed of a sequence only: no gap at all, or five numbers or
-	// more with at least four of five there.
+	// Gaps are claimed of a sequence only: no gap at all, or at least four of
+	// five numbers there.
 	switch {
 	case r.Timestamp:
 	case missing == 0:
 		r.Range, r.Missing = "complete", &missing
-	case len(ints) >= 5 && span.IsInt64() && 5*int64(len(ints)) >= 4*span.Int64():
+	case span.IsInt64() && 5*int64(len(ints)) >= 4*span.Int64():
 		r.Range, r.Missing = "incomplete", &missing
-		for i := int64(0); missing <= 5 && i < span.Int64(); i++ {
+		for i := int64(0); len(r.MissingValues) < 5 && i < span.Int64(); i++ {
 			n := new(big.Int).Add(lo, big.NewInt(i))
 			if ints[n.String()] {
 				continue

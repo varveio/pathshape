@@ -214,13 +214,18 @@ type Row struct {
 	Fields   []Evidence `json:"fields"`
 	Examples []string   `json:"examples"`
 
-	// Combinations is how many files the row would have if every value of
-	// each of its fields came with every value of the others: the product of
-	// their distinct values, fields that repeat another left out. The row
-	// is a full product where Measure.Count equals it. It is 0 for a row
-	// with fewer than two varying fields, and where a field has more values
-	// than are counted.
-	Combinations int64 `json:"possible_combinations,omitempty"`
+	// Combinations is how many different combinations of its fields' values
+	// the row's files have, and PossibleCombinations how many there would be
+	// if every value of each field came with every value of the others: the
+	// product of their distinct values, fields that repeat another left out.
+	// The row is a full product where the two are equal. Combinations counts
+	// a name that the listing repeats once, so it can be less than
+	// Measure.Count. Both are 0 for a row with fewer than two varying fields,
+	// where a field has more than 256 values or the row more than 65,536
+	// combinations, and for a repeated folder with files that are named after
+	// it, which no other folder can have.
+	Combinations         int64 `json:"combinations,omitempty"`
+	PossibleCombinations int64 `json:"possible_combinations,omitempty"`
 
 	// Share is an estimate's share of the scope's files in the row
 	// (Rules.Summarize), and nil where Measure counts them.
@@ -265,7 +270,7 @@ type OutsideSummary struct {
 
 	// Skipped counts the files, beside the Unnamed ones, whose names were
 	// not compared with any pattern: longer than TemplateKeyBytes, more than
-	// 32 folders deep, with a NUL byte, or ending in a slash with a size.
+	// 31 folders deep, with a NUL byte, or ending in a slash with a size.
 	Skipped int64     `json:"skipped_count,omitempty"`
 	Sample  []Example `json:"sample"`
 }
@@ -322,7 +327,12 @@ type Summary struct {
 	Descriptors     Measure        `json:"descriptor_totals"`
 	DescriptorFiles []NamedMeasure `json:"descriptor_files"`
 	Largest         []Example      `json:"largest_files"`
-	Abstain         bool           `json:"abstain"`
+
+	// NextFolder is the immediate folder to look at next, whose own answer
+	// would show patterns that this one does not (nextFolder), or empty.
+	NextFolder string `json:"next_folder,omitempty"`
+
+	Abstain bool `json:"abstain"`
 
 	// Others is the blocks of a Filesystem's folders and other entries in
 	// Total. Total, Direct, folders and branches are the usage tally's.

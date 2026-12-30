@@ -1442,7 +1442,7 @@ func TestCalendarFieldDetails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		detail, _ := fieldDetail(s.Top[0].Fields[0], 0)
+		detail, _ := fieldDetail(s.Top[0].Fields[0], 0, true)
 		if got := strings.Join(detail, ""); got != c.want {
 			t.Errorf("calendar field: %q, want %q", got, c.want)
 		}
@@ -2071,6 +2071,7 @@ func TestReportTellsAnEndSpace(t *testing.T) {
 	s := Summary{
 		Abstain:       true,
 		FoldersCapped: true,
+		NextFolder:    "atlas ",
 		Total:         Measure{Count: 100, Size: 1000},
 		Matched:       Measure{Count: 60, Size: 900},
 		Outside:       OutsideSummary{Measure: Measure{Count: 40, Size: 100}},
@@ -2115,8 +2116,7 @@ func TestImmediateFolderTellsAnEndSpace(t *testing.T) {
 }
 
 // TestCappedFolderKeepsItsLayout checks that a folder listed among more
-// than the answer names keeps its mark, and that Next names it when the
-// larger folder above it holds one file.
+// than the answer names keeps its mark.
 func TestCappedFolderKeepsItsLayout(t *testing.T) {
 	s := Summary{
 		Abstain:       true,
@@ -2132,16 +2132,13 @@ func TestCappedFolderKeepsItsLayout(t *testing.T) {
 		},
 		FolderLayouts: map[string]bool{"aaa": true},
 	}
-	options := TableOptions{FolderCommand: func(name string) string { return "pathshape plain/" + name + "/" }}
 	var out strings.Builder
-	if err := WriteTable(&out, s, "plain:", "fixture", options); err != nil {
+	if err := WriteTable(&out, s, "plain:", "fixture", TableOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, line := range []string{"         60       300 B  aaa/  · has a pattern\n", "\n  Next: pathshape plain/aaa/\n"} {
-		if !strings.Contains(out.String(), line) {
-			t.Errorf("missing %q:\n%s", line, out.String())
-		}
+	if line := "         60       300 B  aaa/  · has a pattern\n"; !strings.Contains(out.String(), line) {
+		t.Errorf("missing %q:\n%s", line, out.String())
 	}
 }
 

@@ -1589,13 +1589,13 @@ func TestCommitFoldersShareOneLayout(t *testing.T) {
 }
 
 // A commit or a hex-looking word beside dated folders leaves their dates
-// counters.
+// numbers, which the answer gives as dates.
 func TestHexBesideDecimalFolders(t *testing.T) {
 	in := filesUnder([]string{"backup-20260101", "backup-20260102", "backup-a1b2c3d4", "backup-68b9930a74962f3c42eee71f51e6dd2646269199"}, "out.bin")
 	s := checkedSummary(t, in)
 	checkRows(t, s, "2 backup-{20260101,20260102}/out.bin")
-	if s.Top[0].Fields[0].Type != "COUNTER" {
-		t.Fatal(s.Top[0].Fields)
+	if f := s.Top[0].Fields[0]; f.Type != "DATE_COMPACT" || !strings.HasSuffix(s.Top[0].Rule.Segments[0].Shape, mark+string(rune(kindNumberRoute))) {
+		t.Fatalf("%q %+v", s.Top[0].Rule.Segments[0].Shape, s.Top[0].Fields)
 	}
 	verifyOracle(t, in)
 }
@@ -2388,11 +2388,7 @@ func TestCappedFolderWithSoleObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	if err := WriteTable(&out, s, "archive:", "now", TableOptions{View: ViewFolders, Full: true}); err != nil {
-		t.Fatal(err)
-	}
-	report := out.String()
+	report := foldersReport(s, TableOptions{Full: true})
 	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  a/\n") ||
 		!strings.Contains(report, "overlap") || strings.Contains(report, "directly in this folder") {
 		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
@@ -2416,7 +2412,7 @@ func TestCappedFoldersWithSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := folderView(t, s)
+	report := foldersReport(s, TableOptions{Width: 200})
 	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  d01/") ||
 		!strings.Contains(report, "overlap") || strings.Contains(report, "+ other folders") {
 		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
@@ -2439,7 +2435,7 @@ func TestCappedFoldersWithSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := folderView(t, s); !strings.Contains(got, "+ 2 smaller folders\n  1 file directly in this folder · 4.0 KiB") {
+	if got := foldersReport(s, TableOptions{Width: 200}); !strings.Contains(got, "+ 2 smaller folders\n  1 file directly in this folder · 4.0 KiB") {
 		t.Errorf("uncapped report:\n%s", got)
 	}
 }
@@ -2458,7 +2454,7 @@ func TestCappedFoldersWithDirectoryBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := folderView(t, s)
+	report := foldersReport(s, TableOptions{Width: 200})
 	if !strings.Contains(report, "+ other folders and entries · 0 files · 136.0 KiB") || !strings.Contains(report, "1 file directly in this folder · 4.0 KiB") {
 		t.Errorf("report:\n%s", report)
 	}
@@ -2484,11 +2480,7 @@ func TestFolderOverlapOfSymlinkBlocks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out strings.Builder
-		if err := WriteTable(&out, s, "disk:", "now", TableOptions{View: ViewFolders, Full: all}); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+		return foldersReport(s, TableOptions{Full: all})
 	}
 
 	// With the cap, subtracting both children would lose the root's
@@ -2522,11 +2514,7 @@ func TestFolderOverlapWithoutFolderRows(t *testing.T) {
 	for i := range 200 {
 		s.Folders = append(s.Folders, NamedMeasure{Name: fmt.Sprintf("d%03d", i), Measure: Measure{Count: 1, Size: 1}})
 	}
-	var out strings.Builder
-	if err := WriteTable(&out, s, "home:", "now", TableOptions{View: ViewFolders}); err != nil {
-		t.Fatal(err)
-	}
-	report := out.String()
+	report := foldersReport(s, TableOptions{})
 	if strings.Contains(report, "overlap") || !strings.Contains(report, "  + 200 smaller folders\n") {
 		t.Errorf("report:\n%s", report)
 	}

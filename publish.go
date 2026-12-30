@@ -12,12 +12,13 @@ import (
 )
 
 // immediateFolders sets the folders of the scope's children that
-// have a name to show, the first folderCap names, and returns those that
-// hold a twentieth of the scope's bytes or more, wherever their names
-// sort, each with the files that each route matched under it.
-func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, reasons map[string]bool) map[string]*branchTally {
+// have a name to show, the first folderCap names, and returns those that a
+// route matched a file in, each with the files of each route under it, and of all
+// folders the branches, which hold a twentieth of the scope's bytes or more,
+// wherever their names sort.
+func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, reasons map[string]bool) (matched, branches map[string]*branchTally) {
 	folders := names{}
-	branches := map[string]*branchTally{}
+	matched, branches = map[string]*branchTally{}, map[string]*branchTally{}
 	var soleObject bool
 	for _, child := range children {
 		name := strings.TrimSuffix(child.Label, "/")
@@ -31,6 +32,7 @@ func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, rea
 		routes := state.matched[name]
 		if routes != nil {
 			branch.matched = *routes
+			matched[name] = branch
 		}
 		// A folder whose routes a capped count left out is no branch to
 		// name: nothing says what its rows hold.
@@ -47,10 +49,10 @@ func (r *Summary) immediateFolders(children []ScopeFolder, state *laneState, rea
 	if r.FoldersCapped && soleObject {
 		reasons[folderOverlap] = true
 	}
-	return branches
+	return matched, branches
 }
 
-func publishRows(r *Summary, state *laneState, branches map[string]*branchTally, models []*model, reasons map[string]bool) error {
+func publishRows(r *Summary, state *laneState, folders, branches map[string]*branchTally, models []*model, reasons map[string]bool) error {
 	order := rankRows(models, r.Total)
 	var indexes, dropped []int
 	seen := map[string]bool{}
@@ -150,26 +152,75 @@ func publishRows(r *Summary, state *laneState, branches map[string]*branchTally,
 		}
 	}
 	r.UncoveredBranches = branchHints(r.Total, branches, displayed, r.OnDisk)
+	r.NextFolder = nextFolder(r, folders, shown, models)
 	if r.Abstain {
 		r.FolderLayouts = map[string]bool{}
 		for _, f := range r.Folders {
 			var saved int64
 			if routes := state.matched[f.Name]; routes != nil {
 				for _, i := range shown {
-					row := models[i].row
-					switch {
-					case row.instance == 0:
-						saved += max(0, routes.of(i).Count-1)
-					case row.Rule.Folder.Parent != "":
-						// A repeated folder below the scope is in one folder of it.
-						saved += max(0, routes.of(i).Count-row.instance)
-					}
+					saved += repeatsWithin(models[i].row, routes.of(i))
 				}
 			}
 			r.FolderLayouts[f.Name] = saved > 0 && saved >= f.Measure.Count/2+f.Measure.Count%2
 		}
 	}
 	return nil
+}
+
+// nextFolder is the immediate folder with the most bytes, or the most files
+// where a size is unknown, that the patterns a report prints leave out, among the
+// folders where at least half of the files left out have names that repeat: they
+// are in patterns that the answer found and the report does not print. In any
+// other folder a report would print the same patterns again, or none. A report
+// prints every row of Top, and the first fallbackGroups groups where the answer
+// abstains. Where it does not, a folder with less than a twentieth of the scope
+// left out is not worth a look.
+func nextFolder(r *Summary, folders map[string]*branchTally, shown []int, models []*model) string {
+	printed := map[int]bool{}
+	for j, i := range shown {
+		if !r.Abstain || r.Top[j].Group <= fallbackGroups {
+			printed[i] = true
+		}
+	}
+	byBytes := knownBytes(r.Total) && !r.Total.Partial()
+	best, most := "", int64(0)
+	for name, b := range folders {
+		left := Measure{Count: b.total.Count, Size: b.total.Size - b.nonFiles}
+		var repeated int64
+		for _, x := range b.matched {
+			if printed[x.route] {
+				left.Count -= x.m.Count
+				left.Size -= x.m.Size
+			} else {
+				repeated += repeatsWithin(models[x.route].row, x.m)
+			}
+		}
+		amount, whole := left.Count, r.Total.Count
+		if byBytes {
+			amount, whole = left.Size, r.Total.Size
+		}
+		if repeated == 0 || !atLeast(repeated, left.Count, 2) || !r.Abstain && !atLeast(amount, whole, branchSlots) {
+			continue
+		}
+		if amount > most || amount == most && (best == "" || name < best) {
+			best, most = name, amount
+		}
+	}
+	return best
+}
+
+// repeatsWithin is what the files of row under one immediate folder, of measure
+// m, repeat there.
+func repeatsWithin(row Row, m Measure) int64 {
+	switch {
+	case row.instance == 0:
+		return max(0, m.Count-1)
+	case row.Rule.Folder.Parent != "":
+		// A repeated folder below the scope is in one folder of it.
+		return max(0, m.Count-row.instance)
+	}
+	return 0
 }
 
 // abstains reports whether rows that cover covered and repeat repeated

@@ -564,7 +564,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 				withNewline++
 			}
 			if escape {
-				key = termtext.Escape(key)
+				key = termtext.Name(key)
 			}
 			if _, err := bw.WriteString(key); err != nil {
 				return err

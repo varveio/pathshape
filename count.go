@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"math/big"
 	"math/bits"
@@ -480,6 +481,7 @@ func (d *dirCache) record(k string, x Example, m Measure, models []*model, talli
 		}
 		t.checkEquality(r.parts, leaf.values, p.Fixed)
 		t.countFields([]part{leaf}, r.fields, p.Fixed, d.scopeNames, 1)
+		t.names.add(k)
 		r.observe(t, leaf, m)
 		t.examples = example(t.examples, k)
 		t.bag.addMatched(x)
@@ -758,6 +760,54 @@ func addScopeMeasure(dst *Measure, size int64) {
 
 const distinctCap = 256
 
+// nameLimit bounds the different names that a row counts (nameSet): 65,536,
+// as many as two fields of distinctCap values each have combinations. The set
+// takes about 1.2 MB at most, and a row whose field has more values than are
+// counted keeps none, since nothing is said of its combinations.
+const nameLimit = distinctCap * distinctCap
+
+// nameSet counts the different names of a row, which are as many as the
+// different combinations of its fields' values, however often a listing
+// repeats a name. It holds their hashes: that any two of 65,536 names share
+// one has a chance of about 1 in 10 billion.
+type nameSet struct {
+	seen map[uint64]struct{}
+	over bool
+}
+
+var nameSeed = maphash.MakeSeed()
+
+func (s *nameSet) add(name string) {
+	if !s.over {
+		s.put(maphash.String(nameSeed, name))
+	}
+}
+
+func (s *nameSet) put(hash uint64) {
+	if s.seen == nil {
+		s.seen = map[uint64]struct{}{}
+	}
+	s.seen[hash] = struct{}{}
+	if len(s.seen) > nameLimit {
+		s.drop()
+	}
+}
+
+// drop gives the count up.
+func (s *nameSet) drop() { s.seen, s.over = nil, true }
+
+func (s *nameSet) merge(o *nameSet) {
+	if o.over {
+		s.drop()
+	}
+	for hash := range o.seen {
+		if s.over {
+			return
+		}
+		s.put(hash)
+	}
+}
+
 // rangeChunks bounds the evidence a field keeps of which numbers it has:
 // a bit for each number, in chunks of 4,096 consecutive numbers, each
 // about 550 bytes. 1,024 chunks check a range of up to 4,194,304 numbers
@@ -772,21 +822,16 @@ const (
 	rangeChunkSize = 4096
 )
 
-// A gap is claimed only in a dense sequence: at least denseNumbers different
-// numbers (or dates) that fill at least four fifths of the range from the
-// smallest to the largest. Numbers that step by two or more fill at most five
-// ninths of their range from five numbers on, and dates on working days alone
-// settle at five sevenths, so neither reads as a sequence with holes, and
-// neither do IDs, versions or a few chosen chromosomes. Up to four values are
-// listed one by one where they are shown, so their gaps need no claim.
-const (
-	denseNumbers = 5
-	// gapNames is the most missing values an answer names.
-	gapNames = 5
-)
+// gapNames is the most missing values an answer names.
+const gapNames = 5
 
-// fillsDensely reports whether numbers different numbers fill at least four
-// fifths of a range of span.
+// fillsDensely reports whether numbers different numbers (or dates) fill at
+// least four fifths of a range of span. A gap is claimed only of such a
+// sequence, which takes four values at least: 1, 2, 4 and 5 lack 3. Numbers
+// that step by two or more fill at most four sevenths of their range from four
+// numbers on, and dates on working days alone five sevenths of three weeks or
+// more, so neither reads as a sequence with holes, and neither do IDs or a few
+// chosen chromosomes.
 func fillsDensely(numbers int64, span *big.Int) bool {
 	left := new(big.Int).Mul(span, big.NewInt(4))
 	return left.Cmp(new(big.Int).Mul(big.NewInt(numbers), big.NewInt(5))) <= 0
@@ -813,11 +858,11 @@ type ValueFrequency struct {
 //
 // Range and Missing speak of gaps, and only where the values form a sequence.
 // Range is complete where every whole number (or calendar date) from the
-// smallest to the largest value was seen; incomplete where at least five
-// different ones fill at least four fifths of that range, and Missing counts
-// the others; unchecked where the range is too long to check; and empty, with
-// Missing nil, where no claim is made: the values are too sparse to be a
-// sequence, or are neither numbers nor dates.
+// smallest to the largest value was seen; incomplete where the ones seen fill
+// at least four fifths of that range, and Missing counts the others; unchecked
+// where the range is too long to check; and empty, with Missing nil, where no
+// claim is made: the values are too sparse to be a sequence, or are neither
+// numbers nor dates.
 type FieldStatistics struct {
 	Width     int              `json:"fixed_width,omitempty"`
 	Overlong  bool             `json:"overlong,omitempty"` // a value longer than TemplateValueBytes; an answer then gives no endpoints
@@ -840,7 +885,7 @@ type FieldStatistics struct {
 	// 0 for a complete range, and nil where Range makes no such claim.
 	Missing *int64 `json:"missing_count,omitempty"`
 
-	// MissingValues names them, in order, where they are at most five.
+	// MissingValues names the first of them, in order, at most five.
 	MissingValues []string `json:"missing_values,omitempty"`
 }
 
@@ -849,10 +894,12 @@ type FieldStatistics struct {
 type fieldCounter struct {
 	// Consecutive names commonly repeat a directory capture or timestamp.
 	// Own the spelling here so the cache cannot pin an inventory reader block.
-	last              [16]byte
-	lastLength        int
-	lastCount         *int64
-	invalidTimestamp  bool
+	last             [16]byte
+	lastLength       int
+	lastCount        *int64
+	invalidTimestamp bool
+	// undated is whether a value is no compact date.
+	undated           bool
 	counts            map[string]*int64
 	chunks            bitChunks
 	capped, unchecked bool
@@ -1014,8 +1061,12 @@ func (s *fieldCounter) add(v string, numeric bool, scopeNames uint64, count int6
 		_, err := time.Parse("20060102150405", v)
 		s.invalidTimestamp = err != nil
 	}
-	if !seen && validDate(v) {
-		s.days.add(uint64(dayNumber(v)))
+	if !seen {
+		if validDate(v) {
+			s.days.add(uint64(dayNumber(v)))
+		} else {
+			s.undated = true
+		}
 	}
 	if !numeric || seen || s.unchecked {
 		return
@@ -1040,6 +1091,7 @@ func (s *fieldCounter) add(v string, numeric bool, scopeNames uint64, count int6
 
 func (s *fieldCounter) merge(b fieldCounter) {
 	s.invalidTimestamp = s.invalidTimestamp || b.invalidTimestamp
+	s.undated = s.undated || b.undated
 	if b.observations > 0 && (s.observations == 0 || b.minWidth < s.minWidth) {
 		s.minWidth = b.minWidth
 	}
@@ -1079,6 +1131,13 @@ func (s *fieldCounter) merge(b fieldCounter) {
 			}
 		}
 	}
+}
+
+// dates reports whether a field that the scanner reads as a number holds
+// calendar dates alone. The scanner reads YYYYMMDD in a folder's name as any
+// other number, unless it is the whole name.
+func (s fieldCounter) dates(f Evidence) bool {
+	return f.Type == "COUNTER" && f.Complete && s.observations > 0 && !s.undated && s.minWidth == 8 && s.maxWidth == 8
 }
 
 func (s fieldCounter) summary(f Evidence) *FieldStatistics {
@@ -1170,13 +1229,11 @@ func (s fieldCounter) checkRange(r *FieldStatistics, f Evidence) {
 	switch {
 	case missing == 0:
 		r.Range = "complete"
-	case numbers >= denseNumbers && fillsDensely(numbers, span):
+	case fillsDensely(numbers, span):
 		r.Range = "incomplete"
-		if missing <= gapNames {
-			residue := new(big.Int).And(first, new(big.Int).SetUint64(math.MaxUint64)).Uint64()
-			for _, offset := range seen.gaps(residue, span.Int64(), gapNames) {
-				r.MissingValues = append(r.MissingValues, name(offset))
-			}
+		residue := new(big.Int).And(first, new(big.Int).SetUint64(math.MaxUint64)).Uint64()
+		for _, offset := range seen.gaps(residue, span.Int64(), gapNames) {
+			r.MissingValues = append(r.MissingValues, name(offset))
 		}
 	default:
 		return
@@ -1193,6 +1250,9 @@ func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames ui
 				kind := shape[i+1]
 				numeric := kind == kindIsolatedDigit || kind == oneDigit || kind == kindCounter || kind == kindYear || kind == kindDateCompact || (kind == kindPartition && len(v) <= TemplateValueBytes && digits(v))
 				t.stats[idx].add(v, numeric, scopeNames, count)
+				if t.stats[idx].capped {
+					t.names.drop()
+				}
 			}
 			idx++
 			shape = shape[i+2:]

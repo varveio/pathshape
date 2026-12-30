@@ -9,7 +9,6 @@ pilot_data  37,880 files · 12.4 TiB · inventory of fixture
       4,235     1.1 TiB  data/NA{06984..20828 · >256 values}/sequence_read/{ERR,SRR}{000018..017280 · >256 values}.recal.fastq.gz
         396   766.3 GiB  per suffix: data/NA{A=12878..19240 · 6 values}/alignment/NA{=A}.chrom{1..22}.SLX.maq.SRP000032.2009_{07,11}{.bam,.bam.bai,.bam.bas}
                 .bam 132 files · 766.3 GiB | .bam.bai 132 files · 47.5 MiB | .bam.bas 132 files · 5.3 MiB
-                132 of 264 possible combinations for each ending
          35   692.9 GiB  data/NA{A=06985..19210 · 35 values}/alignment/NA{=A}.SOLID.corona.SRP000031.2009_08.bam
       1,080   548.0 GiB  per suffix: data/NA{A=06986..20828 · >256 values}/alignment/NA{=A}.SLX.maq.SRP{000031,000032,000033}.2009_09.unmapped{.bam,.bam.bas}
                 .bam 540 files · 548.0 GiB | .bam.bas 540 files · 937.0 KiB
@@ -18,7 +17,6 @@ pilot_data  37,880 files · 12.4 TiB · inventory of fixture
          32   490.7 GiB  data/NA{A=06985..19210 · 32 values}/alignment/NA{=A}.SOLID.SRP000031.2009_08.unmapped.bam
       4,933   381.7 GiB  data/NA{06984..20828 · >256 values}/{pilot3_unrecal,sequence_read}/{ERR,SRR}{000451..017280 · >256 values}.fastq.gz
          44   268.5 GiB  data/NA{A=12878,19240}/alignment/NA{=A}.chrom{1..22}.SOLID.corona.SRP000032.2009_{08,09}.bam
-                         44 of 88 possible combinations
       1,119   210.8 GiB  per suffix: data/NA{A=06984..19475 · >256 values}/alignment/NA{=A}.454.ssaha.SRP{000031,000033}.2009_10{.bam,.bam.bai,.bam.bas}
                 .bam 373 files · 209.0 GiB | .bam.bai 373 files · 1.8 GiB | .bam.bas 373 files · 394.7 KiB
       1,125    78.0 GiB  per suffix: data/NA{A=06984..19475 · >256 values}/pilot3_alignment/NA{=A}.454.BCM.crossmatch.SRP000033.2009_08{.bam,.bam.bai,.bam.bas}

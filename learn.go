@@ -112,7 +112,7 @@ func learnWithWork(ctx context.Context, s *Sampler, prefix string, workLimit int
 		}
 		return r, folderWorkStats{}, nil
 	}
-	work := &folderWork{ctx: ctx, limit: workLimit}
+	work := &folderWork{ctx: ctx, names: eligible, limit: workLimit}
 	var excluded map[string]bool
 	for {
 		found := maps.Clone(leafReasons)
@@ -612,8 +612,8 @@ func finish(r Summary, children []ScopeFolder, state *laneState, models []*model
 	models = mergeRecountTitles(models, state.matched)
 
 	r.Distinct = distinct
-	branches := r.immediateFolders(children, state, reasons)
-	if err := publishRows(&r, state, branches, models, reasons); err != nil {
+	folders, branches := r.immediateFolders(children, state, reasons)
+	if err := publishRows(&r, state, folders, branches, models, reasons); err != nil {
 		return Summary{}, err
 	}
 	return r, nil

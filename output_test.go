@@ -170,9 +170,8 @@ func TestFieldLinesOfARegularLayout(t *testing.T) {
 	}
 }
 
-// The full report prints every group and fits no line, and a forced view is printed
-// whatever the layouts hold.
-func TestFullAndForcedViews(t *testing.T) {
+// The full report prints every group and fits no line.
+func TestFullReport(t *testing.T) {
 	high, err := Compute(context.Background(), tsvScan("1000G_2504_high_coverage"))
 	if err != nil {
 		t.Fatal(err)
@@ -200,20 +199,14 @@ func TestFullAndForcedViews(t *testing.T) {
 	if got := report(release, TableOptions{Width: 80, Full: true}); !strings.Contains(got, "  PATTERN (largest first)\n") || !strings.Contains(got, "  FOLDER besides those above\n") || !strings.Contains(got, smallest) || strings.Count(got, "\n  20130502/ · ") != 1 || strings.Contains(got, "  20130502/\n") || strings.Contains(got, "smaller folder") {
 		t.Errorf("the full report does not show the patterns and every folder where auto shows the folders:\n%s", got)
 	}
-	if got := report(release, TableOptions{Width: 80, Full: true, View: ViewFolders}); !strings.Contains(got, "  FOLDER\n") || strings.Contains(got, "PATTERN") || strings.Contains(got, "…") || !strings.Contains(got, smallest) || strings.Contains(got, "smaller folder") {
-		t.Errorf("the full folders view does not print every folder whole:\n%s", got)
-	}
 
 	// release abstains, and its branches are measured against one family
 	// at most, not against the layouts the outside line counts.
 	if !release.Abstain || len(release.UncoveredBranches) == 0 {
 		t.Fatalf("release no longer abstains with branches: %+v", release.UncoveredBranches)
 	}
-	if got := report(release, TableOptions{View: ViewLayouts}); !strings.Contains(got, "  PATTERN (largest first)\n") || strings.Contains(got, "largest share in") {
-		t.Errorf("forced patterns are not printed, or name branches of an abstained answer:\n%s", got)
-	}
-	if got := report(high, TableOptions{View: ViewFolders}); !strings.Contains(got, "  FOLDER\n") || strings.Contains(got, "PATTERN") {
-		t.Errorf("forced folders are not printed:\n%s", got)
+	if got := patternsReport(release, TableOptions{}); !strings.Contains(got, "  PATTERN (largest first)\n") || strings.Contains(got, "largest share in") {
+		t.Errorf("patterns are not printed, or name branches of an abstained answer:\n%s", got)
 	}
 }
 
@@ -221,9 +214,9 @@ func TestFullAndForcedViews(t *testing.T) {
 // with its threshold without overflowing.
 func TestThresholdsOfHugeSizes(t *testing.T) {
 	const pib, eib = int64(1) << 50, int64(1) << 60
-	report := func(s Summary, view View) string {
+	report := func(s Summary) string {
 		var out strings.Builder
-		if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{View: view}); err != nil {
+		if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -242,10 +235,10 @@ func TestThresholdsOfHugeSizes(t *testing.T) {
 		},
 		Folders: []NamedMeasure{{Name: "huge", Measure: huge}, {Name: "rest", Measure: rest}},
 	}
-	if got := report(s, ViewLayouts); !strings.Contains(got, "  huge/a.bin\n") || strings.Contains(got, "smaller") {
+	if got := report(s); !strings.Contains(got, "  huge/a.bin\n") || strings.Contains(got, "smaller") {
 		t.Errorf("a pattern of 60%% of the bytes is not selected:\n%s", got)
 	}
-	if got := report(s, ViewFolders); !strings.Contains(got, "  huge/\n") || strings.Contains(got, "smaller") {
+	if got := foldersReport(s, TableOptions{}); !strings.Contains(got, "  huge/\n") || strings.Contains(got, "smaller") {
 		t.Errorf("a folder of 60%% of the bytes is not listed:\n%s", got)
 	}
 
@@ -260,7 +253,7 @@ func TestThresholdsOfHugeSizes(t *testing.T) {
 		Outside: OutsideSummary{Measure: file},
 		Largest: []Example{{Key: "dump.tar", Size: file.Size}},
 	}
-	got := report(s, ViewAuto)
+	got := report(s)
 	if !strings.Contains(got, "\n  1 pattern holds 1,000 files (>99%) · 2.0 EiB (33%)\n") || !strings.Contains(got, "\n  One file is 67% of the bytes: dump.tar (4.0 EiB)\n") {
 		t.Errorf("a pattern of a third of the bytes or a file of two thirds is missed:\n%s", got)
 	}
@@ -281,7 +274,7 @@ func TestAGroupUnderOnePercentGoesToTheRest(t *testing.T) {
 		},
 	}
 	var out strings.Builder
-	if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{View: ViewLayouts}); err != nil {
+	if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -331,14 +324,23 @@ func TestNextIsAlwaysWhole(t *testing.T) {
 	keys = append(keys, Example{Key: long + "/x.txt", Size: 50}, Example{Key: long + "/y.csv", Size: 60})
 	command := "pathshape 'archive/runs/" + long + "/'"
 	options := TableOptions{Width: 80, FolderCommand: func(string) string { return command }}
+	s, _ := writeReport(t, keys, options)
+	s.NextFolder = long
+	report := func() []string {
+		var out strings.Builder
+		if err := WriteTable(&out, s, "archive:runs", "fixture", options); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(out.String(), "\n")
+	}
 
-	_, lines := writeReport(t, keys, options)
+	lines := report()
 	at := slices.Index(lines, "  Next:")
 	if at < 0 || at+1 >= len(lines) || lines[at+1] != "    "+command {
 		t.Errorf("a command wider than the terminal is not printed whole on its own line:\n%s", strings.Join(lines, "\n"))
 	}
 	options.Full = true
-	if _, lines := writeReport(t, keys, options); !slices.Contains(lines, "  Next: "+command) {
+	if lines := report(); !slices.Contains(lines, "  Next: "+command) {
 		t.Errorf("the full report does not print the command whole:\n%s", strings.Join(lines, "\n"))
 	}
 }
@@ -405,7 +407,7 @@ func TestEvenValuesDoNotOverflow(t *testing.T) {
 	for n := range 5 {
 		st.Top = append(st.Top, ValueFrequency{Value: fmt.Sprint(n), Paths: each})
 	}
-	detail, values := fieldDetail(Evidence{Statistics: st}, 7*each)
+	detail, values := fieldDetail(Evidence{Statistics: st}, 7*each, true)
 	if strings.Contains(strings.Join(detail, ""), "files each") || len(values) != 5 {
 		t.Errorf("fieldDetail = %q, %q; want the commonest values", detail, values)
 	}
@@ -534,7 +536,7 @@ func TestNoNumberIsCut(t *testing.T) {
 				t.Errorf("at %d columns, line %q", width, line)
 			}
 		}
-		for _, want := range []string{"6,659 files", "from 6,659 sampled names", "--full shows them", "--values shows", "inventory of 2026-11-24 03:10 UTC"} {
+		for _, want := range []string{"6,659 files", "from 6,659 sampled names", "--full shows them", "--values shows ranges and counts", "inventory of 2026-11-24 03:10 UTC"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at %d columns, %q is cut in:\n%s", width, want, got)
 			}
@@ -567,8 +569,9 @@ func TestFullReportShowsCappedImmediateFolders(t *testing.T) {
 	for i := range 42 {
 		keys = append(keys, Example{Key: fmt.Sprintf("folder-%02d/README", i), Size: 100})
 	}
-	options := TableOptions{Full: true, View: ViewFolders, FolderSizes: "varve du archive:runs"}
-	s, lines := writeReport(t, keys, options)
+	options := TableOptions{Full: true, FolderSizes: "varve du archive:runs"}
+	s, _ := writeReport(t, keys, options)
+	lines := strings.Split(foldersReport(s, options), "\n")
 	if !s.FoldersCapped || len(s.Folders) != 32 {
 		t.Fatalf("fixture yielded %d folders, capped = %t", len(s.Folders), s.FoldersCapped)
 	}
@@ -651,29 +654,6 @@ func TestFullEmptyReportIncludesSampleAndGroupCounts(t *testing.T) {
 	}
 }
 
-func TestFullReportIncludesEveryBranchCommand(t *testing.T) {
-	s, err := Compute(context.Background(), tsvScan("release"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := TableOptions{
-		Full: true,
-		FolderCommand: func(name string) string {
-			return "pathshape release/" + name + "/"
-		},
-	}
-	var out strings.Builder
-	if err := WriteTable(&out, s, "release", "fixture", options); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, name := range []string{"20130502", "20100804"} {
-		if want := options.FolderCommand(name); !strings.Contains(out.String(), want) {
-			t.Errorf("full report lacks branch command %q", want)
-		}
-	}
-}
-
 func TestFullReportExplainsCoverageAndRanges(t *testing.T) {
 	r := Summary{
 		Total:     Measure{Count: 8},
@@ -714,23 +694,14 @@ func TestAbstainingReleaseExplainsDisplayedRanges(t *testing.T) {
 		t.Fatal("release fixture did not abstain")
 	}
 
-	for _, tc := range []struct {
-		name    string
-		options TableOptions
-	}{
-		{"all", TableOptions{Full: true}},
-		{"patterns", TableOptions{View: ViewLayouts}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var out strings.Builder
-			if err := WriteTable(&out, s, "release", "fixture", tc.options); err != nil {
-				t.Fatal(err)
-			}
-			lines := strings.Split(out.String(), "\n")
+	for _, full := range []bool{true, false} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			report := patternsReport(s, TableOptions{Full: full})
+			lines := strings.Split(report, "\n")
 			if !slices.Contains(lines, "  Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows.") {
 				t.Error("release report lacks the range legend")
 			}
-			if tc.options.Full && !strings.Contains(out.String(), "{1..22}") {
+			if full && !strings.Contains(report, "{1..22}") {
 				t.Error("full release report lacks the chromosome range")
 			}
 		})
@@ -776,7 +747,7 @@ func TestFieldLineSaysWhatIsMissing(t *testing.T) {
 		{FieldStatistics{Distinct: 60, Numbers: 40, Range: "complete", Missing: missing(0)}, "60 spellings of 40 numbers in 0000..0039, none missing"},
 	} {
 		st := c.st
-		detail, _ := fieldDetail(Evidence{Statistics: &st, Complete: true, Min: "0000", Max: "0039"}, 0)
+		detail, _ := fieldDetail(Evidence{Statistics: &st, Complete: true, Min: "0000", Max: "0039"}, 0, true)
 		if got := strings.Join(detail, ""); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}
@@ -1499,28 +1470,6 @@ func TestCappedFamilyIsCountedOutside(t *testing.T) {
 	}
 }
 
-// A folder of one file is not offered to be summarized alone; one of two is.
-func TestOneFileFolderHasNoAdvice(t *testing.T) {
-	var keys []Example
-	for n := range 40 {
-		keys = append(keys, Example{Key: fmt.Sprintf("runs/run-%03d.bin", n), Size: 10})
-	}
-	keys = append(keys, Example{Key: "solo/huge.bin", Size: 100}, Example{Key: "pair/a.txt", Size: 50}, Example{Key: "pair/b.csv", Size: 60})
-	options := TableOptions{FolderCommand: func(name string) string { return "pathshape archive/" + name + "/" }}
-	r, lines := writeReport(t, keys, options)
-
-	if len(r.UncoveredBranches) != 2 {
-		t.Fatalf("want hints for solo/ and pair/, have %+v", r.UncoveredBranches)
-	}
-	report := strings.Join(lines, "\n")
-	if strings.Contains(report, "solo/") {
-		t.Fatalf("a one-file folder is offered:\n%s", report)
-	}
-	if !strings.Contains(report, "\n  Outside the pattern: 3 files · 210 B · largest share in pair/ (110 B)\n") || !slices.Contains(lines, "  Next: pathshape archive/pair/") {
-		t.Fatalf("a two-file folder is not offered:\n%s", report)
-	}
-}
-
 // Exercise the public row and suffix titles with exact, independently known
 // sets. The same folder and leaf capture also exercise the equality rendering.
 func TestSparseRangeParity(t *testing.T) {
@@ -1717,17 +1666,14 @@ func writeReport(t *testing.T, keys []Example, options TableOptions) (Summary, [
 	return r, strings.Split(out.String(), "\n")
 }
 
-func TestEmptyFirstComponentGetsGuidance(t *testing.T) {
-	options := TableOptions{FolderCommand: func(name string) string { return "pathshape archive/runs" + name + "/" }}
-	r, lines := writeReport(t, []Example{{Key: "/README", Size: 100}, {Key: "/notes.txt", Size: 50}}, options)
+func TestEmptyFirstComponentIsAFolder(t *testing.T) {
+	r, lines := writeReport(t, []Example{{Key: "/README", Size: 100}, {Key: "/notes.txt", Size: 50}}, TableOptions{})
 
 	if len(r.UncoveredBranches) != 1 || r.UncoveredBranches[0].Name != "" || r.UncoveredBranches[0].UnexplainedBytes != 150 {
 		t.Fatalf("uncovered branches = %+v", r.UncoveredBranches)
 	}
-	for _, want := range []string{"          2       150 B  /", "  Next: pathshape archive/runs/"} {
-		if !slices.Contains(lines, want) {
-			t.Fatalf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
-		}
+	if want := "          2       150 B  /"; !slices.Contains(lines, want) {
+		t.Fatalf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
 	}
 }
 
@@ -2110,7 +2056,7 @@ func TestLargestFilesOmittedNamePathOrder(t *testing.T) {
 	})
 }
 
-func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
+func TestWriteTableEstimateAndPartial(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("incomplete_estimate_renders_shares_not_empty_folder", func(t *testing.T) {
@@ -2138,8 +2084,6 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 			{name: "default", opts: TableOptions{}},
 			{name: "all", opts: TableOptions{Full: true}},
 			{name: "fields", opts: TableOptions{Values: true}},
-			{name: "folders", opts: TableOptions{View: ViewFolders}},
-			{name: "patterns", opts: TableOptions{View: ViewLayouts}},
 		} {
 			var out strings.Builder
 			if err := WriteTable(&out, est, "parts.tsv", "", tc.opts); err != nil {
@@ -2253,28 +2197,6 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), `"unsized_files":1`) {
 			t.Fatalf("expected unsized_files in Measure JSON, got %s", raw)
-		}
-	})
-
-	t.Run("forced_folders_view_uses_neutral_heading", func(t *testing.T) {
-		var entries []Entry
-		for i := 1; i <= 10; i++ {
-			entries = append(entries, Entry{Path: fmt.Sprintf("runs/part-%04d.csv", i), Size: 100})
-		}
-		sum, err := Compute(ctx, FromSlice(entries))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out strings.Builder
-		if err := WriteTable(&out, sum, "runs", "", TableOptions{View: ViewFolders}); err != nil {
-			t.Fatal(err)
-		}
-		got := out.String()
-		if strings.Contains(got, "No pattern sums this up") {
-			t.Fatalf("forced ViewFolders falsely said no pattern sums this up:\n%s", got)
-		}
-		if !strings.Contains(got, "1 pattern holds 100% of the files") {
-			t.Fatalf("unexpected forced folders heading:\n%s", got)
 		}
 	})
 }
@@ -2445,11 +2367,7 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 			t.Fatalf("precondition failed: want abstaining summary with patterns, got abstain=%v top=%d", sum.Abstain, len(sum.Top))
 		}
 		for _, w := range []int{80, 120, 160} {
-			var out strings.Builder
-			if err := WriteTable(&out, sum, "mixed", "", TableOptions{View: ViewLayouts, Width: w}); err != nil {
-				t.Fatal(err)
-			}
-			got := out.String()
+			got := patternsReport(sum, TableOptions{Width: w})
 			if strings.Contains(got, "…") {
 				t.Fatalf("width %d truncated legend line:\n%s", w, got)
 			}
@@ -2471,7 +2389,8 @@ func TestFullFoldersViewIncludesNotableBranchBeyondCap(t *testing.T) {
 		keys = append(keys, Example{Key: fmt.Sprintf("a%02d/readme.txt", i), Size: 100})
 	}
 	keys = append(keys, Example{Key: "zzzz/huge.bin", Size: 100 * 1024 * 1024})
-	s, lines := writeReport(t, keys, TableOptions{Full: true, View: ViewFolders})
+	s, _ := writeReport(t, keys, TableOptions{})
+	lines := strings.Split(foldersReport(s, TableOptions{Full: true}), "\n")
 	if !s.FoldersCapped {
 		t.Fatalf("expected FoldersCapped=true")
 	}
@@ -2636,10 +2555,10 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 		t.Fatalf("All+ShowOutside=15 listed %d items, want 15", len(got))
 	}
 
-	// Folders view (forced or abstaining) also honors ShowOutside.
-	foldersOut := render(TableOptions{View: ViewFolders, ShowOutside: 5})
+	// The folders of an answer that abstains also honor ShowOutside.
+	foldersOut := foldersReport(s, TableOptions{ShowOutside: 5})
 	if !strings.Contains(foldersOut, "  Outside, e.g. ") || !strings.Contains(foldersOut, "deep/sub/amber.tar") {
-		t.Fatalf("ViewFolders with ShowOutside=5 missing outside line:\n%s", foldersOut)
+		t.Fatalf("folders with ShowOutside=5 missing outside line:\n%s", foldersOut)
 	}
 
 	// Hostile control sequences in outside names and empty descriptor Nearest are handled safely.
