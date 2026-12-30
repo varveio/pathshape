@@ -140,7 +140,7 @@ func TestRepeatedFoldersSumUpSampleReports(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("want two repeated-folder rows, got %d:\n%s", len(rows), strings.Join(lines, "\n"))
 	}
-	samples := rows[0]
+	samples := rows[1]
 	if samples.Template != "{1}/bamQC/{2}/{3}" || samples.Measure.Count != 11*50+7*2 {
 		t.Fatalf("sample row %q holds %d files", samples.Template, samples.Measure.Count)
 	}
@@ -148,7 +148,7 @@ func TestRepeatedFoldersSumUpSampleReports(t *testing.T) {
 		f[0].Statistics.Distinct != 11 || f[2].Statistics.Distinct != 52 {
 		t.Fatalf("sample row fields %+v", samples.Fields)
 	}
-	if pair := rows[1]; pair.Template != "{1}/{2}" || pair.Measure.Count != 2*41 || pair.Display() != "{1234N,9876T}/{82 paths}" {
+	if pair := rows[0]; pair.Template != "{1}/{2}" || pair.Measure.Count != 2*41 || pair.Display() != "{1234N,9876T}/{82 paths}" {
 		t.Fatalf("tumor and normal row %q (%s) holds %d files", pair.Template, pair.Display(), pair.Measure.Count)
 	}
 	if !slices.ContainsFunc(lines, func(line string) bool {
@@ -2327,7 +2327,7 @@ func TestIdenticalSiblingsClusterWithinTheBudget(t *testing.T) {
 }
 
 func TestNoFilesInPartialSummary(t *testing.T) {
-	for _, options := range []TableOptions{{Incomplete: true}, {Truncated: true, All: true}} {
+	for _, options := range []TableOptions{{Incomplete: true}, {Truncated: true, Full: true}} {
 		_, lines := writeReport(t, nil, options)
 		if !slices.Contains(lines, "  No files observed.") || slices.Contains(lines, "  No files here.") {
 			t.Errorf("partial report:\n%s", strings.Join(lines, "\n"))
@@ -2389,7 +2389,7 @@ func TestCappedFolderWithSoleObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := WriteTable(&out, s, "archive:", "now", TableOptions{View: ViewFolders, All: true}); err != nil {
+	if err := WriteTable(&out, s, "archive:", "now", TableOptions{View: ViewFolders, Full: true}); err != nil {
 		t.Fatal(err)
 	}
 	report := out.String()
@@ -2485,7 +2485,7 @@ func TestFolderOverlapOfSymlinkBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out strings.Builder
-		if err := WriteTable(&out, s, "disk:", "now", TableOptions{View: ViewFolders, All: all}); err != nil {
+		if err := WriteTable(&out, s, "disk:", "now", TableOptions{View: ViewFolders, Full: all}); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -2610,7 +2610,7 @@ func TestFiveFoldersGetGuidanceInOrder(t *testing.T) {
 		{Key: "echo/wren.tar", Size: 600},
 		{Key: "echo/stoat.yaml", Size: 600},
 	}
-	_, lines := writeReport(t, keys, TableOptions{All: true})
+	_, lines := writeReport(t, keys, TableOptions{Full: true})
 
 	var got []string
 	for _, line := range lines {

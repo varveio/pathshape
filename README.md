@@ -98,7 +98,7 @@ func main() {
 		os.Exit(1)
 	}
 	_ = pathshape.WriteTable(os.Stdout, summary, "runs", "", pathshape.TableOptions{
-		Fields: true,
+		Values: true,
 	})
 }
 ```

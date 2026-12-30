@@ -98,23 +98,26 @@ Pass 2 counts every entry against the frozen rules and derives field evidence fr
 - **Observed capture equality (`checkEquality` in [estimate.go](../estimate.go)):** On a rule's first owned entry, pathshape records every pair of free captures (within or across segments) holding identical spellings. Any subsequent owned entry where a pair disagrees removes that pair. Merging nonempty lanes intersects surviving pairs. A displayed `{=A}` back-reference means the two captures had identical spellings on every entry that row owned. The display adds no constraint to the frozen rule. A folder rule can independently require a member's own name in its relative path.
 - **Exact conservation ([scanner.go](../scanner.go)):** In a successful exact recount of an additive inventory, `Matched.Count + Outside.Measure.Count == Total.Count` and `Matched.Size + Outside.Measure.Size == Total.Size` for known file bytes. `Outside` counts everything outside the selected display rows, including entries matched by rows omitted past `TemplateMaxRows`. For POSIX filesystems where caller-supplied totals reflect hard-linked files sharing an inode across rows, `SharedIdentities` flags the non-additive overlap.
 - **Recount fast paths ([count.go](../count.go), [discover.go](../discover.go)):** `dirCache` reuses directory matches while consecutive entries share a directory prefix (sorted inputs maximize locality without affecting correctness). `leafRun` reuses a filename's tokenization when only a qualifying final fixed-width decimal capture (`width >= 5`, `width != 8`, preceded by a delimiter, excluding calendar-sensitive spellings) changes between entries.
-- **Parallel recount ([count.go](../count.go), [scanner.go](../scanner.go), [output.go](../output.go)):** Workers can merge disjoint tallies in any order. Each frozen rule retains exact file counts and known byte totals. `UnknownCount` can preserve numeric gap counts that a bounded count drops.
+- **Parallel recount ([count.go](../count.go), [scanner.go](../scanner.go), [output.go](../output.go)):** Workers can merge disjoint tallies in any order. Each frozen rule retains exact file counts and known byte totals. `UnknownCount` gives the same answer as a bounded count.
 
   `CountLane` tracks routes for the 4,096 lexicographically smallest matched immediate folders (`countedFolders`). Single-lane `Rules.Recount` tracks all of them. Missing routes can suppress branch hints and prevent a branch exchange, changing `Top`, `Matched`, and `Outside`.
 
 #### Integer range evidence and `range_status`
 
-Each field tracks exact distinct spellings up to `distinctCap` (`256`), retaining up to 5 top values while uncapped ([count.go](../count.go)). For fields with complete evidence and type `COUNTER`, `YEAR`, or `DATE_COMPACT`, pathshape computes `integer_span = max - min + 1` in arbitrary precision and tracks observed integers in a sparse bitmap of up to `rangeChunks` (`1,024`) chunks × `rangeChunkSize` (`4,096`) bits. If the circular numeric distance from the first observed value reaches `scopeNames + 4,096` or more than 1,024 distinct chunks are needed, pathshape drops the bitmap. The span can still prove a gap, as the table shows.
+Each field tracks exact distinct spellings up to `distinctCap` (`256`), retaining up to 5 top values while uncapped ([count.go](../count.go)). For fields with complete evidence and type `COUNTER`, `YEAR`, `DATE_COMPACT`, or `DATE_ISO`, pathshape computes `integer_span = max - min + 1` in arbitrary precision (in calendar days for the two date types) and tracks observed integers in a sparse bitmap of up to `rangeChunks` (`1,024`) chunks × `rangeChunkSize` (`4,096`) bits. If the circular numeric distance from the first observed value reaches `scopeNames + 4,096` or more than 1,024 distinct chunks are needed, pathshape drops the bitmap: values that far apart are too sparse for a claim.
+
+A gap is claimed only in a **dense sequence**: at least five different numbers (or dates) that fill at least four fifths of their range. Numbers that step by two or more fill at most five ninths of a range from five numbers on, and dates on working days alone settle at five sevenths, so neither reads as a sequence with holes. Neither do run IDs, versions, or a few chosen chromosomes.
 
 | Condition | `range_status` | `missing_count` |
 | --- | --- | --- |
-| Unsupported field type or unusable endpoints | Omitted | Omitted |
-| `integer_span` exceeds matched observations (pigeonhole) | `"incomplete"` | Exact when recoverable from bitmap or distinct map, else omitted |
-| `integer_span <= observations`, bitmap abandoned | `"unchecked"` | Omitted |
-| Retained bitmap covers every integer in `integer_span` | `"complete"` | `0` |
-| Retained bitmap proves at least one gap | `"incomplete"` | Exact when recoverable, else omitted |
+| Unsupported field type, unusable endpoints, or a 14-digit calendar timestamp | Omitted | Omitted |
+| Matched observations fill less than four fifths of `integer_span` | Omitted | Omitted |
+| Enough observations, bitmap abandoned | `"unchecked"` | Omitted |
+| Bitmap covers every integer in `integer_span` | `"complete"` | `0` |
+| Five or more integers fill at least four fifths of `integer_span` | `"incomplete"` | Exact; `missing_values` names up to five |
+| Any other gaps | Omitted | Omitted |
 
-`01` and `1` count as distinct spellings but the same integer, and `DATE_COMPACT` uses plain decimal arithmetic (for example, `20260131` to `20260201` has `integer_span = 71` and `missing_count = 69` in JSON; the table renderer suppresses misleading decimal gap prose for `DATE_COMPACT` and recognized 14-digit calendar timestamps in [output.go](../output.go)).
+`01` and `1` count as distinct spellings but the same integer; `distinct_numbers` reports the integers where they are fewer. `20260131` and `20260201` are consecutive dates (`integer_span = 2`).
 
 ### Finding repeated folders with missing or optional files
 
@@ -193,7 +196,7 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 
 ## Known limits
 
-- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing `{`, `}`, or NUL (excluded so literal braces never collide with `{1}` template markers), keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
+- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing NUL, keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). `Outside.Skipped` counts those of them that have a name to print, and the report says how many there are. These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
 - **Unseen layouts:** Discovery samples up to *k* paths. A layout absent from the sample receives no dedicated rule; its entries still participate in recount and may match a broader rule or contribute to `Outside`.
 - **Repeated-folder core under sampling or missing files:** Repeated-folder clustering currently requires a cluster's core relative shapes to appear in every sampled member folder. Past the 65,536-path sample limit (where path-hash sampling drops different files from different folders), or when even a small fraction of files is randomly missing across many folders, the strict intersection shrinks and repeated-folder detection falls back to per-file leaf rows.
 - **Open repeated-folder matching:** Repeated-folder rules generalize past 512 sibling folders using open sibling matching (`open: true` with explicit `exclude` for colliding non-members seen at discovery time) and fall back to a closed `names` allowlist when colliding non-member siblings exceed 512—or on an incomplete sample (`sample_limit`) whenever any colliding non-member appears in the sample ([folders.go](../folders.go)). Pairwise clustering still caps seed candidates at 512 per parent and reports `folder_sibling_limit` when unclustered heavy overflow siblings remain.
@@ -205,7 +208,7 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 Field statistics are **marginal per-field summaries**, not full Cartesian expansions of multi-dimensional grids. Consider a checkpoint layout with 271 irregular steps × 64 ranks (`0..63`) × 16 shards (`0..15`), totaling 277,504 files:
 
 - **Remove `rank 37` everywhere:** The `rank` field reports `range_status: "incomplete"` and `missing_count: 1` within `0..63`.
-- **Remove one file:** The `rank` and `shard` ranges remain `"complete"`. If you expect one file per combination, the row's `measure.file_count` (`277,503`) cannot fill a whole number of `64 × 16` grids, but the summary cannot identify which combination is missing.
-- **Remove one irregular interior step:** `measure.file_count` drops by `1,024`, and the step field's `missing_count` may increase even past `distinct_more_than: 256` (while the bitmap remains active). Without an external step schedule, the summary cannot tell whether that step was expected—and removing an endpoint step shrinks the observed range without creating an internal gap.
+- **Remove one file:** The `rank` and `shard` ranges remain `"complete"`. If you expect one file per combination, the row's `measure.file_count` (`277,503`) cannot fill a whole number of `64 × 16` grids. With 256 steps or fewer, whose values are all counted, the row also reports how many combinations are possible. The summary cannot identify which one is missing.
+- **Remove one irregular interior step:** `measure.file_count` drops by `1,024`, and the step field makes no claim about gaps, since irregular steps are no dense sequence. Without an external step schedule, the summary cannot tell whether that step was expected. Removing an endpoint step shrinks the observed range without creating an internal gap.
 
 For comparisons with log parsers, string profilers, and disk-usage tools, see [Prior art and related work](prior-art.md).

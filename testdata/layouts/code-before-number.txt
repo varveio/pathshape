@@ -1,6 +1,6 @@
 code-before-number  48 files · 97.8 KiB · inventory of fixture
   8 patterns hold 48 files (100%) · 97.8 KiB (100%) · from 48 sampled names
-      FILES        SIZE  PATTERN
+      FILES        SIZE  PATTERN (largest first)
           6    13.4 KiB  pedigrees/TV{011..069 · 6 values}_SM{13483..17927 · 6 values}.ped
                          e.g. pedigrees/TV011_SM16699.ped
           6    13.2 KiB  pedigrees/DF{007,012,022,030,041}_SM{12244..18121 · 6 values}.ped

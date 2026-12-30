@@ -406,10 +406,8 @@ func TestCountAndRecountUnbounded(t *testing.T) {
 		t.Fatalf("Count(UnknownCount) != Compute:\n got %s\nwant %s", got, want)
 	}
 
-	// Sparse numbers fitting within rangeChunks (<= 1,024 distinct chunks) but
-	// exceeding bounded scopeNames+rangeChunkSize keep chunk evidence under
-	// UnknownCount (giving an exact Missing count), whereas bounded Compute
-	// drops chunks and leaves Missing nil.
+	// Sparse numbers are no sequence, so nothing is said of their gaps,
+	// whether or not the number of files is known.
 	var twoChunk []file
 	for i := range 299 {
 		twoChunk = append(twoChunk, file{fmt.Sprintf("runs/part-%07d.csv", i), 100})
@@ -426,13 +424,12 @@ func TestCountAndRecountUnbounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("twoChunk Recount(UnknownCount): %v", err)
 	}
-	if st := twoChunkRec.Top[0].Fields[0].Statistics; st.Range != "incomplete" || st.Missing == nil || *st.Missing != 999701 {
-		t.Fatalf("twoChunk Recount(UnknownCount): range=%q missing=%v, want incomplete/999701", st.Range, st.Missing)
+	if st := twoChunkRec.Top[0].Fields[0].Statistics; st.Range != "" || st.Missing != nil {
+		t.Fatalf("twoChunk Recount(UnknownCount): range=%q missing=%v, want no claim", st.Range, st.Missing)
 	}
 
 	// Sparse numbers exceeding rangeChunks (1,024 distinct chunks) still cap
-	// memory cleanly; pigeonhole proves the range is incomplete while leaving
-	// Missing nil because chunk tracking was dropped.
+	// memory cleanly, and their files are too few for a sequence.
 	var sparse []file
 	for i := range rangeChunks + 50 {
 		sparse = append(sparse, file{fmt.Sprintf("runs/part-%09d.csv", i*rangeChunkSize), 100})
@@ -448,8 +445,8 @@ func TestCountAndRecountUnbounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sparse Recount(UnknownCount): %v", err)
 	}
-	if st := sparseSum.Top[0].Fields[0].Statistics; st.Missing != nil || st.Range != "incomplete" {
-		t.Fatalf("expected incomplete range with nil Missing past rangeChunks, got range=%q missing=%v", st.Range, st.Missing)
+	if st := sparseSum.Top[0].Fields[0].Statistics; st.Missing != nil || st.Range != "" {
+		t.Fatalf("expected no claim past rangeChunks, got range=%q missing=%v", st.Range, st.Missing)
 	}
 
 	// MaxInt64 bound works cleanly without overflowing uint64 addition.
@@ -1294,10 +1291,9 @@ func TestRangeEvidenceIsBounded(t *testing.T) {
 	if len(c.chunks) > rangeChunks {
 		t.Fatalf("%d values kept %d chunks", paths, len(c.chunks))
 	}
-	// The range holds more numbers than there are files: some are missing,
-	// though how many is not known.
+	// The range holds far more numbers than there are files: no sequence.
 	stats := c.summary(Evidence{Type: "COUNTER", Complete: true, Min: "0", Max: strconv.Itoa(4096 * (paths - 1))})
-	if stats.Range != "incomplete" || stats.Missing != nil {
+	if stats.Range != "" || stats.Missing != nil {
 		t.Fatalf("sparse field: %+v", stats)
 	}
 }
@@ -1320,9 +1316,8 @@ func TestDenseRangeIsCheckedToTheBound(t *testing.T) {
 	}
 }
 
-// The numbers missing are counted exactly from the values while every one
-// is kept, a number spelled two ways counting once, and from the chunks
-// past that.
+// The numbers missing from a sequence are counted exactly, a number spelled two
+// ways counting once, and named where they are few.
 func TestMissingNumbersAreCountedExactly(t *testing.T) {
 	count := func(values []string) *FieldStatistics {
 		// Of files not known, so that no gap is proven from how far
@@ -1333,12 +1328,12 @@ func TestMissingNumbersAreCountedExactly(t *testing.T) {
 		}
 		return c.summary(Evidence{Type: "COUNTER", Complete: true, Min: values[0], Max: values[len(values)-1]})
 	}
-	if stats := count([]string{"1", "2", "3", "5", "8", "13"}); stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 7 {
-		t.Errorf("1..13: %+v, want 7 missing", stats)
+	if stats := count([]string{"1", "2", "3", "5", "8", "13"}); stats.Range != "" || stats.Missing != nil || stats.IntegerSpan != "13" {
+		t.Errorf("1..13: %+v, want no claim", stats)
 	}
-	// 01 and 1 are one number: 2 and 3 are missing, not one number.
-	if stats := count([]string{"01", "1", "4"}); stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 2 {
-		t.Errorf("01, 1, 4: %+v, want 2 missing", stats)
+	// 01 and 1 are one number: 3 is missing, of five numbers there.
+	if stats := count([]string{"01", "1", "2", "4", "5", "6"}); stats.Range != "incomplete" || stats.Numbers != 5 || *stats.Missing != 1 || !slices.Equal(stats.MissingValues, []string{"3"}) {
+		t.Errorf("01, 1, 2, 4, 5, 6: %+v, want 3 missing", stats)
 	}
 
 	var values []string
@@ -1347,7 +1342,7 @@ func TestMissingNumbersAreCountedExactly(t *testing.T) {
 			values = append(values, strconv.Itoa(n))
 		}
 	}
-	if stats := count(values); stats.MoreThan == 0 || stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 3 {
+	if stats := count(values); stats.MoreThan == 0 || stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != 3 || !slices.Equal(stats.MissingValues, []string{"17", "500", "9000"}) {
 		t.Errorf("0..9999 but three: %+v, want 3 missing", stats)
 	}
 }
@@ -1356,7 +1351,7 @@ func TestFieldCounterMergeAdoptsAnchor(t *testing.T) {
 	// Merging a populated counter into an empty receiver adopts the source
 	// anchor so any post-merge add near those numbers does not trigger a false
 	// gap overflow against anchor 0.
-	const base = 20260101000000
+	const base = 1_000_000_000_000_000
 	var lane fieldCounter
 	for i := range 5 {
 		lane.add(strconv.Itoa(base+i), true, 100, 1)
@@ -1436,18 +1431,20 @@ func FuzzParseUint64Residue(f *testing.F) {
 	})
 }
 
+// Neither the days across a new year nor the seconds of a compact timestamp
+// are counted as whole numbers.
 func TestCalendarFieldDetails(t *testing.T) {
-	// The wire counts integers. None of the 8,869 between December 31
-	// and January 1 is a missing day.
-	for _, field := range []Evidence{
-		{Type: "DATE_COMPACT", Min: "20261231", Max: "20270101"},
-		{Type: "COUNTER", Min: "20261231235959", Max: "20270101000000"},
+	for _, c := range []struct{ name, first, last, want string }{
+		{"db-%s.dump", "20261231", "20270101", "2 dates in 20261231..20270101, none missing"},
+		{"db-%s.dump", "20261231235959", "20270101000000", "2 values in 20261231235959..20270101000000"},
 	} {
-		field.Complete = true
-		field.Statistics = &FieldStatistics{Timestamp: field.Type == "COUNTER", Range: "incomplete", Distinct: 2, Missing: new(int64(8869))}
-		detail, _ := fieldDetail(field, 2)
-		if strings.Contains(detail, "missing") || !strings.Contains(detail, field.Min+".."+field.Max) {
-			t.Errorf("calendar field: %s", detail)
+		s, err := Compute(context.Background(), FromPaths([]string{fmt.Sprintf(c.name, c.first), fmt.Sprintf(c.name, c.last)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail, _ := fieldDetail(s.Top[0].Fields[0], 0)
+		if got := strings.Join(detail, ""); got != c.want {
+			t.Errorf("calendar field: %q, want %q", got, c.want)
 		}
 	}
 }
@@ -2042,9 +2039,10 @@ func TestCappedFolderFallbackAddsUp(t *testing.T) {
 		t.Errorf("report:\n%s\nwant the lines:\n%s", got, want)
 	}
 
-	// With every folder of the answer, the head says how many it names.
-	_, lines = writeReport(t, keys, TableOptions{All: true, FolderSizes: "varve du archive:runs"})
-	if got, want := strings.Join(lines, "\n"), "      FILES        SIZE  FOLDER (32 of more than 32)"; !strings.Contains(got, want) {
+	// With every folder of the answer, the head says how many it names. The
+	// three that hold the most have lines of their own above it.
+	_, lines = writeReport(t, keys, TableOptions{Full: true, FolderSizes: "varve du archive:runs"})
+	if got, want := strings.Join(lines, "\n"), "      FILES        SIZE  FOLDER (29 of more than 32) besides those above"; !strings.Contains(got, want) {
 		t.Errorf("report with every folder:\n%s\nwant the head:\n%s", got, want)
 	}
 }

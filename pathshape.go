@@ -198,9 +198,13 @@ type Evidence struct {
 // examples. Where two learned rules match one file, the file is the row's
 // whose path comes first in claimOrder.
 type Row struct {
-	Rule     *Predicate `json:"rule,omitempty"`
-	Template string     `json:"template"`
-	Measure  Measure    `json:"measure"`
+	Rule *Predicate `json:"rule,omitempty"`
+
+	// Template is the row's path with each field as its number in braces,
+	// {1} for the first. A brace or a backslash of a file name is written
+	// with a backslash before it: \{, \} and \\.
+	Template string  `json:"template"`
+	Measure  Measure `json:"measure"`
 
 	// Group is the one-based number of the row's selected rowGroups group,
 	// ordered by each group's first shown row and assigned by group selection
@@ -209,6 +213,14 @@ type Row struct {
 
 	Fields   []Evidence `json:"fields"`
 	Examples []string   `json:"examples"`
+
+	// Combinations is how many files the row would have if every value of
+	// each of its fields came with every value of the others: the product of
+	// their distinct values, fields that repeat another left out. The row
+	// is a full product where Measure.Count equals it. It is 0 for a row
+	// with fewer than two varying fields, and where a field has more values
+	// than are counted.
+	Combinations int64 `json:"possible_combinations,omitempty"`
 
 	// Share is an estimate's share of the scope's files in the row
 	// (Rules.Summarize), and nil where Measure counts them.
@@ -230,7 +242,9 @@ type Row struct {
 	estimatedBytes float64
 }
 
-// Display renders the observed field ranges and small code sets for a table row.
+// Display renders the observed field ranges and small code sets for a table
+// row. As in Template, a brace or a backslash of a file name is written with a
+// backslash before it.
 func (r Row) Display() string { return rangeDisplay(r) }
 
 // Example identifies an observed inventory entry, its size as Measure.Size
@@ -245,10 +259,15 @@ type Example struct {
 
 // OutsideSummary accounts for entries outside the selected rows, including ineligible names.
 type OutsideSummary struct {
-	Measure       Measure   `json:"measure"`
-	Unnamed       int64     `json:"unnamed_count"`
-	FolderMarkers int64     `json:"folder_marker_count,omitempty"`
-	Sample        []Example `json:"sample"`
+	Measure       Measure `json:"measure"`
+	Unnamed       int64   `json:"unnamed_count"`
+	FolderMarkers int64   `json:"folder_marker_count,omitempty"`
+
+	// Skipped counts the files, beside the Unnamed ones, whose names were
+	// not compared with any pattern: longer than TemplateKeyBytes, more than
+	// 32 folders deep, with a NUL byte, or ending in a slash with a size.
+	Skipped int64     `json:"skipped_count,omitempty"`
+	Sample  []Example `json:"sample"`
 }
 
 // Inference records discovery sample size and the limits reached during a
@@ -294,12 +313,16 @@ type Summary struct {
 	Direct            Measure        `json:"-"`
 	Covered           Shares         `json:"covered"`
 	Distinct          int            `json:"distinct"`
-	Top               []Row          `json:"top"`
-	Outside           OutsideSummary `json:"outside"`
-	Descriptors       Measure        `json:"descriptor_totals"`
-	DescriptorFiles   []NamedMeasure `json:"descriptor_files"`
-	Largest           []Example      `json:"largest_files"`
-	Abstain           bool           `json:"abstain"`
+
+	// Top is the rows shown, group by group, in the order a table prints
+	// them: the group that holds the most bytes first, or the most files
+	// where no size is known, and then the most files.
+	Top             []Row          `json:"top"`
+	Outside         OutsideSummary `json:"outside"`
+	Descriptors     Measure        `json:"descriptor_totals"`
+	DescriptorFiles []NamedMeasure `json:"descriptor_files"`
+	Largest         []Example      `json:"largest_files"`
+	Abstain         bool           `json:"abstain"`
 
 	// Others is the blocks of a Filesystem's folders and other entries in
 	// Total. Total, Direct, folders and branches are the usage tally's.

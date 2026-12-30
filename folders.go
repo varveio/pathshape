@@ -1307,7 +1307,8 @@ func (s *folderSearch) fitMembers(c *clusterWeight, keep map[int32]bool) ([]stri
 
 // folderModel is the model of the rule of c that takes tails and displaces
 // displaced, or nil where it has folderLeafGroups shapes or fewer, repeats
-// no more than the groups it replaces (replaced), or excluded names it.
+// no more than the groups it replaces (replaced), is of few shapes whose
+// relative paths do not recur (recurs), or excluded names it.
 func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [][]int32, replaced []int64, kids []*sibling, at int) *model {
 	leafRepeats := sumLargest(replaced, TemplateMaxRows)
 	tailSet := make(map[string]bool, len(tails))
@@ -1386,6 +1387,8 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 
 	var g tally
 	var claimed []int32
+	owners := map[string]int{} // relative path to the members that have it
+	unique := 0                // names that no other member can have
 	for _, m := range c.members {
 		for i := m.lo; i < m.hi; i++ {
 			it := s.items[i]
@@ -1394,11 +1397,40 @@ func (s *folderSearch) folderModel(c *clusterWeight, tails []string, displaced [
 				continue
 			}
 			claimed = append(claimed, int32(i))
+			owners[tail]++
+			if maskName(tail, member) != tail {
+				unique++
+			}
 			g.addFolder(f, it.x.Key, member, tail, it.x, it.measure(), uint64(len(s.items)))
 		}
 	}
+	if len(tails) <= TemplateMaxRows && !recurs(owners, unique, len(claimed), s.sampled) {
+		return nil
+	}
 	row := renderRow(path, &g)
 	return &model{path: path, guards: g.fields, row: row, folder: f, items: claimed, members: c.members, displaced: displaced}
+}
+
+// recurs reports whether at least half of the claimed files of a repeated
+// folder have a relative path that another member has too. Where fewer do, the
+// files have names of like shapes only, such as notes_a.txt under a and
+// notes_b.txt under b. Patterns of file names can list each of those shapes,
+// unless there are more of them than an answer has rows, and the row would say
+// no more than how many paths there are: it would count unrelated files as
+// summed up. A sample that left names out may lack the other file of a path, so
+// there only the names that hold their own folder's name (unique) are held
+// against the row.
+func recurs(owners map[string]int, unique, claimed int, sampled bool) bool {
+	if sampled {
+		return 2*(claimed-unique) >= claimed
+	}
+	recurring := 0
+	for _, n := range owners {
+		if n > 1 {
+			recurring += n
+		}
+	}
+	return 2*recurring >= claimed
 }
 
 // innerPrefix is the components that every tail begins with before its

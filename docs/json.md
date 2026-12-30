@@ -17,7 +17,7 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 {
   "scope_mode": "subtree",
   "prefix": "warehouse/",
-  "algorithm_version": "sample-frozen-19",
+  "algorithm_version": "sample-frozen-20",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",
@@ -96,13 +96,19 @@ Check `inference.method` (or whether `inference.estimate` is present) first:
 - **`covered` (`Shares`):** Fractions in `[0, 1]` covered by the selected rows in `top`:
   - `file_share` is `sum(top[].measure.file_count) / descriptive_totals.file_count` (or `0` on an empty scope).
   - `size_share` is `null` whenever `descriptive_totals.unsized_files > 0` (partial sizes cannot yield an exact byte share).
-- **`top` (`[]Row`):** Selected pattern rows in display order.
+- **`top` (`[]Row`):** Selected pattern rows in display order: group after group, the group with the most bytes first, or the most files where no size is known.
+  - `template` writes each field as `{1}`, `{2}`, and so on. A brace or a backslash of the file names themselves has a backslash before it: `item-\{{1}\}.bin` stands for `item-{01}.bin`, `item-{02}.bin`, and so on.
+  - `possible_combinations` is how many files the row would have if every combination of its fields' values existed, for a row with two or more fields that vary independently and whose values are all counted. It is omitted otherwise. Compare it with `measure.file_count`: 1,203 files of 1,240 possible combinations are no full grid.
   - `group` is a 1-based display group ID. Sidecar/per-suffix rows that share a base stem (such as `.vcf.gz` and `.vcf.gz.tbi`) share the same `group` number, and `--select N` selects all rows with `group == N`.
   - `rule` uses sentinel-free `literals`/`captures` JSON (safe for PostgreSQL `jsonb`).
   - `measure` is exact and exclusive across rows for additive listings: `sum(top[].measure.file_count) + outside.measure.file_count == descriptive_totals.file_count`.
+- **`top[].fields[].statistics`:** What the values of a field are.
+  - `distinct` counts spellings. `distinct_numbers` appears where fewer whole numbers are behind them, as `1` and `01` are one.
+  - `range_status` and `missing_count` appear only where the values form a sequence: `"complete"` (no gap) or `"incomplete"` (five or more numbers or dates that fill at least four fifths of the range, with gaps). `missing_values` names the gaps where there are five or fewer. Dates are counted in calendar days. `"unchecked"` says that the range was too large to check. All three are omitted for values such as run IDs, versions, or weekly dates, where a hole in the range is no missing file.
 - **`outside` (`OutsideSummary`):** Every entry not owned by a row in `top`, including entries matched by omitted rows (beyond the 15-group limit) and ineligible keys.
   - `unnamed_count` counts ineligible keys whose names are never printed (empty keys, invalid UTF-8, and zero-byte trailing-slash object-store folder markers).
   - `folder_marker_count` (omitted when `0`) counts zero-byte trailing-slash folder markers (e.g., `"logs/"` with size `0`). These markers stay in `descriptive_totals` and `outside` for exact object accounting, and are excluded from the abstention denominator.
+  - `skipped_count` (omitted when `0`) counts names that were compared with no pattern: longer than 1,024 bytes, 32 or more folders deep, holding a NUL byte, or ending in a slash with a size.
   - `sample` holds up to 32 representative outside entries (up to 16 shallowest/descriptor-first and up to 16 largest; `name_omitted: true` with `key: null` when a key was omitted for length or validity).
 - **`abstain` (`bool`):** `true` when the selected rows repeat fewer than half of the non-marker files or cover less than a quarter of known bytes. Even when `abstain` is `true`, `top` still contains any rows found (the default table prints up to three of the largest, `--patterns` and `--all` more). Check `abstain` before presenting `top` as a summary of the scope.
 - **`inference.capped` and `inference.cap_reasons`:** Sorted list of any bounds or fallbacks reached (`sample_limit`, `model_limit`, `field_limit`, `key_length`, `depth_limit`, `folder_sibling_limit`, `folder_work_limit`, `ambiguous_title`, `folder_rules_dropped`, `folder_overlap`). Consumers should accept unknown reason strings.
@@ -115,7 +121,7 @@ When `inference.method == "sample_estimate"`, the JSON contains only the fields 
 ```json
 {
   "scope_mode": "subtree",
-  "algorithm_version": "sample-estimate-13",
+  "algorithm_version": "sample-estimate-14",
   "inference": {
     "sample_size": 65536,
     "method": "sample_estimate",

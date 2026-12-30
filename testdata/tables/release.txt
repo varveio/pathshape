@@ -1,6 +1,6 @@
 release  2,207 files · 3.1 TiB · inventory of fixture
   15 patterns hold 24% of the files · 72% of the bytes, too few to sum it up
-      FILES        SIZE  PATTERN
+      FILES        SIZE  PATTERN (largest first)
          44     1.1 TiB  per suffix: 20130502/supporting/genotype_likelihoods/shapeit2/ALL.chr{1..22}.phase3_bc_union.20130502.biallelic_svm_snps_indelsAF0.005_svs.gl.vcf{.gz,.gz.tbi}
                 .gz 22 files · 1.1 TiB | .gz.tbi 22 files · 2.8 MiB
                          e.g. 20130502/supporting/genotype_likelihoods/shapeit2/ALL.chr1.phase3_bc_union.20130502.biallelic_svm_snps_indelsAF0.005_svs.gl.vcf.gz
@@ -8,7 +8,8 @@ release  2,207 files · 3.1 TiB · inventory of fixture
                 .gz 22 files · 432.9 GiB | .gz.tbi 22 files · 2.5 MiB
          44   236.7 GiB  per suffix: 20130502/supporting/genotype_likelihoods/mvncall_input/ALL.chr{1..22}.snps_indels_complex_STRs_svs.genotype_likelihoods.vcf{.gz,.gz.tbi}
                 .gz 22 files · 236.7 GiB | .gz.tbi 22 files · 3.0 MiB
-  + 12 smaller patterns · 408 files · 466.1 GiB · --all shows them
+  + 12 smaller patterns · 408 files · 466.1 GiB · --full shows them
+  Key: per suffix = files that differ only in their ending, counted together
       FILES        SIZE  FOLDER
       1,976     2.6 TiB  20130502/
          56   290.2 GiB  20100804/

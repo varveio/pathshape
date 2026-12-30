@@ -49,7 +49,7 @@ func TestDiscoveryBackfillsAfterTitleCollisions(t *testing.T) {
 
 func TestScannerGoldens(t *testing.T) {
 	for dir, cases := range map[bool]map[string]string{
-		false: {"v2": "v@n", "s3": "s@n", "md5": "md@n", "utf8": "utf@n", "x86_64": "x@n_@n", "h264": "h@n", "2024": "@y", "2100": "@y", "part-0001": "part-@n", "20250307": "@D", "2025-03-07": "@d", "2024-02-29": "@d", "2025-02-29": "@y-@n-@n", "2100-01-01": "@d", "18500101T000000Z.nc": "@t.nc", "20250231T1200Z.log": "@nT@nZ.log", "deadbeef": "deadbeef", "550E8400-E29B-41D4-A716-446655440000": "@u", "ERR000001": "@a@n", "run-001": "run-@n", "step1000": "step@n", "a.tar.gz": "a.tar.gz", "x.snappy.parquet": "x.snappy.parquet", "part-00000-550e8400-e29b-41d4-a716-446655440000-c000.snappy.parquet": "part-@n-@u-c@n.snappy.parquet", "syslog.1.gz": "syslog.@i.gz", "a.7z.001": "a.@jz.@n", ".bashrc": ".bashrc", ".env": ".env", "name.": "name.", "README": "README", "file{1}.txt": "file{1}.txt", "2025-02-31T03:04:05Z.log": "@y-@n-31T03:04:05Z.log"},
+		false: {"v2": "v@n", "s3": "s@n", "md5": "md@n", "utf8": "utf@n", "x86_64": "x@n_@n", "h264": "h@n", "2024": "@y", "2100": "@y", "part-0001": "part-@n", "20250307": "@D", "2025-03-07": "@d", "2024-02-29": "@d", "2025-02-29": "@y-@n-@n", "2100-01-01": "@d", "18500101T000000Z.nc": "@t.nc", "20250231T1200Z.log": "@nT@nZ.log", "deadbeef": "deadbeef", "550E8400-E29B-41D4-A716-446655440000": "@u", "ERR000001": "@a@n", "run-001": "run-@n", "step1000": "step@n", "a.tar.gz": "a.tar.gz", "x.snappy.parquet": "x.snappy.parquet", "part-00000-550e8400-e29b-41d4-a716-446655440000-c000.snappy.parquet": "part-@n-@u-c@n.snappy.parquet", "syslog.1.gz": "syslog.@i.gz", "a.7z.001": "a.@jz.@n", ".bashrc": ".bashrc", ".env": ".env", "name.": "name.", "README": "README", "file{1}.txt": "file{@i}.txt", "2025-02-31T03:04:05Z.log": "@y-@n-31T03:04:05Z.log"},
 		true:  {"key=": "key=", "a=b=c": "a=@p", "a-b=7": "a-b=@p", "9bad=x": "9bad=x", "𐐀=x": "𐐀=x", "2100": "@y", "21000101": "@D", "deadbeef": "deadbeef"},
 	} {
 		for s, want := range cases {
@@ -685,7 +685,7 @@ func TestUpperCodesDelimiterNeutralAndCorroborated(t *testing.T) {
 		"trades/CAD_2025-03-06.parquet",
 	)
 	sl := checkedSummary(t, leading)
-	checkRows(t, sl, "6 trades/{code · 6 values}_{2025-03-01..2025-03-06 · 6 values}.parquet")
+	checkRows(t, sl, "6 trades/{code · 6 values}_{2025-03-01..2025-03-06}.parquet")
 	verifyOracle(t, leading)
 
 	hyphen := keysOf(
@@ -697,7 +697,7 @@ func TestUpperCodesDelimiterNeutralAndCorroborated(t *testing.T) {
 		"metrics/2025-03-06-BER-stats.csv",
 	)
 	shy := checkedSummary(t, hyphen)
-	checkRows(t, shy, "6 metrics/{2025-03-01..2025-03-06 · 6 values}-{code · 6 values}-stats.csv")
+	checkRows(t, shy, "6 metrics/{2025-03-01..2025-03-06}-{code · 6 values}-stats.csv")
 	verifyOracle(t, hyphen)
 
 	// 3 distinct codes with >= 2 repeated opens cleanly.
@@ -906,11 +906,12 @@ func TestSelectWholeSuffixGroup(t *testing.T) {
 	}
 }
 
-// Split just before the last value so a lane may never see the gap.
-// Below the evidence limit both counts know its size, above it neither does.
+// Split just before the last value so a lane may never see the gap. Both
+// counts know its size, and that a range of which more than a fifth is missing
+// is no sequence.
 func TestMissingCountAcrossLanes(t *testing.T) {
 	const files = distinctCap + 1
-	for _, missing := range []int{143, 4096, 4097} {
+	for _, missing := range []int{3, 64, 65, 4096, 4097} {
 		last := strconv.Itoa(files + missing)
 		for _, split := range []bool{false, true} {
 			var a, b fieldCounter
@@ -924,8 +925,13 @@ func TestMissingCountAcrossLanes(t *testing.T) {
 				a.add(last, true, files, 1)
 			}
 			stats := a.summary(Evidence{Type: "COUNTER", Min: "1", Max: last, Complete: true})
-			if stats.Range != "incomplete" || (stats.Missing != nil) != (missing <= 4096) ||
-				stats.Missing != nil && *stats.Missing != int64(missing) {
+			if missing > 64 {
+				if stats.Range != "" || stats.Missing != nil {
+					t.Errorf("1..%s split=%v: %+v, want no claim", last, split, stats)
+				}
+				continue
+			}
+			if stats.Range != "incomplete" || stats.Missing == nil || *stats.Missing != int64(missing) || (len(stats.MissingValues) == missing) != (missing <= gapNames) {
 				t.Errorf("1..%s split=%v: %+v", last, split, stats)
 			}
 		}
@@ -972,7 +978,7 @@ func TestRankRowsKeepsTiedRowsInPathOrder(t *testing.T) {
 }
 
 // A row of 257 files in a scope of 20,000 keeps its evidence of a range
-// up to 10,000, as the scope's own bound allows, on any split.
+// up to 320, of which four fifths are there, on any split.
 func TestMissingCountWithinTheScopeBound(t *testing.T) {
 	const scope = 20000
 	for _, split := range []bool{false, true} {
@@ -981,13 +987,13 @@ func TestMissingCountWithinTheScopeBound(t *testing.T) {
 			a.add(strconv.Itoa(i), true, scope, 1)
 		}
 		if split {
-			b.add("10000", true, scope, 1)
+			b.add("320", true, scope, 1)
 			a.merge(b)
 		} else {
-			a.add("10000", true, scope, 1)
+			a.add("320", true, scope, 1)
 		}
-		stats := a.summary(Evidence{Type: "COUNTER", Min: "1", Max: "10000", Complete: true})
-		if stats.Missing == nil || *stats.Missing != 10000-distinctCap-1 {
+		stats := a.summary(Evidence{Type: "COUNTER", Min: "1", Max: "320", Complete: true})
+		if stats.Missing == nil || *stats.Missing != 320-distinctCap-1 {
 			t.Errorf("split=%v: %+v", split, stats)
 		}
 	}
@@ -1020,8 +1026,8 @@ func TestPublishAfterADroppedTitle(t *testing.T) {
 	if err := publishRows(&r, &laneState{}, nil, models, reasons); err != nil {
 		t.Fatal(err)
 	}
-	// The twelfth row by files is published twelfth, before the rows by share.
-	if !reasons["ambiguous_title"] || len(r.Top) != TemplateMaxRows || r.Top[countFirst-1].Template != "x-{1}.log" {
+	// The twelfth row by files is published, last as the least in bytes.
+	if !reasons["ambiguous_title"] || len(r.Top) != TemplateMaxRows || r.Top[TemplateMaxRows-1].Template != "x-{1}.log" {
 		t.Fatalf("rows %v", templates(r.Top))
 	}
 }

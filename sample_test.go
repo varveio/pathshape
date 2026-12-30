@@ -395,13 +395,16 @@ func TestOneDigitFoldersOfThePreviousReleaseAreOneRow(t *testing.T) {
 }
 
 // previousRecord is testdata/sampler/main.json with this release's
-// algorithm versions.
+// algorithm versions. Its listing has a name with braces where goldenListing
+// has one with a NUL: the previous release compared neither with a pattern, and
+// this one compares braces.
 func previousRecord(t *testing.T) goldenRecord {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "sampler", "main.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	data = bytes.ReplaceAll(data, []byte("{part}"), []byte(`\u0000part`))
 	data = bytes.ReplaceAll(data, []byte("sample-frozen-8"), []byte(countVersion))
 	data = bytes.ReplaceAll(data, []byte("sample-estimate-1"), []byte(estimateVersion))
 	var r goldenRecord
@@ -447,7 +450,7 @@ func goldenListing() []Example {
 		key, size := fmt.Sprintf("set-%d/part-%05d.csv", i%7, i), int64(i*7919%6007+1)
 		switch i % 9 {
 		case 1:
-			key = fmt.Sprintf("set-%d/{part}-%d.csv", i%7, i)
+			key = fmt.Sprintf("set-%d/\x00part-%d.csv", i%7, i)
 		case 2:
 			key = fmt.Sprintf("set-%d/%s-%d.bin", i%7, strings.Repeat("x", TemplateKeyBytes), i)
 		case 3:
@@ -812,11 +815,8 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 				yIdx = i
 			}
 		}
-		if zIdx < countFirst || yIdx < countFirst {
-			t.Fatalf("expected both giants promoted via preferShare at >= countFirst (%d): zIdx=%d yIdx=%d", countFirst, zIdx, yIdx)
-		}
-		if zIdx >= yIdx {
-			t.Fatalf("near-MaxInt64 competing giant order inverted: z_giant at %d, y_medium at %d", zIdx, yIdx)
+		if zIdx != 0 || yIdx != 1 {
+			t.Fatalf("want both giants promoted via preferShare and listed first, by their bytes: zIdx=%d yIdx=%d", zIdx, yIdx)
 		}
 		if bs := msum.Top[zIdx].ByteShare; bs == nil || *bs < 0.55 || *bs > 0.75 {
 			t.Fatalf("z_giant ByteShare = %v, want ~0.65", bs)

@@ -69,13 +69,13 @@ func TestFoldedFieldCardinalityIsPerSuffix(t *testing.T) {
 	// Each part is in 12 files of the group and 6 of each suffix, which
 	// the lines name.
 	var out strings.Builder
-	if err := WriteTable(&out, r, "fixture", "fixture", TableOptions{Fields: true}); err != nil {
+	if err := WriteTable(&out, r, "fixture", "fixture", TableOptions{Values: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range []string{
 		"         24        24 B  per suffix: {name · 6 values}/part-{10,11}{.bam,.bam.bai}\n",
 		"\n                in the .bam files:\n",
-		"\n                {10,11}            number  2 values, 10..11, none missing · 6 files each\n",
+		"\n                {10,11}            number  2 values in 10..11, none missing · 6 files each\n",
 	} {
 		if !strings.Contains(out.String(), line) {
 			t.Fatalf("missing %q in %s", line, out.String())
@@ -115,10 +115,10 @@ func TestFieldProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := WriteTable(&out, s, "chrom", "fixture", TableOptions{Fields: true}); err != nil {
+	if err := WriteTable(&out, s, "chrom", "fixture", TableOptions{Values: true}); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"  chrom{11,20}-run{01,02}.csv\n", "\n                {11,20}  number  2 values, 11..20, 8 missing · commonest 20 (2 files), 11 (1 file)\n"} {
+	for _, line := range []string{"  chrom{11,20}-run{01,02}.csv\n", "\n                {11,20}  number  2 values in 11..20 · commonest 20 (2 files), 11 (1 file)\n"} {
 		if !strings.Contains(out.String(), line) {
 			t.Fatalf("missing %q in %s", line, out.String())
 		}
@@ -142,7 +142,7 @@ func TestWriteTableOneObservedPath(t *testing.T) {
 	}
 }
 
-// The summary note's --fields example: one line for each field that
+// The summary note's --values example: one line for each field that
 // varies, named by its brace, and the files of each value where every
 // value has as many.
 func TestFieldLinesOfARegularLayout(t *testing.T) {
@@ -156,23 +156,23 @@ func TestFieldLinesOfARegularLayout(t *testing.T) {
 			}
 		}
 	}
-	_, lines := writeReport(t, keys, TableOptions{Fields: true})
+	_, lines := writeReport(t, keys, TableOptions{Values: true})
 
 	at := slices.Index(lines, "     24,192    23.6 KiB  logs/{2024,2025,2026}/{01..12}/{01..28}/app-{00..23}.log.gz")
 	want := []string{
-		"                {2024,2025,2026}  year    3 values, 2024..2026, none missing · 8,064 files each",
-		"                {01..12}          number  12 values, 01..12, none missing · 2,016 files each",
-		"                {01..28}          number  28 values, 01..28, none missing · 864 files each",
-		"                {00..23}          number  24 values, 00..23, none missing · 1,008 files each",
+		"                {2024,2025,2026}  year    3 values in 2024..2026, none missing · 8,064 files each",
+		"                {01..12}          number  12 values in 01..12, none missing · 2,016 files each",
+		"                {01..28}          number  28 values in 01..28, none missing · 864 files each",
+		"                {00..23}          number  24 values in 00..23, none missing · 1,008 files each",
 	}
 	if at < 0 || len(lines) < at+5 || !slices.Equal(lines[at+1:at+5], want) {
 		t.Fatalf("want the row and under it:\n%s\nin:\n%s", strings.Join(want, "\n"), strings.Join(lines, "\n"))
 	}
 }
 
-// --all prints every group and fits no line, and a forced view is printed
+// The full report prints every group and fits no line, and a forced view is printed
 // whatever the layouts hold.
-func TestAllAndForcedViews(t *testing.T) {
+func TestFullAndForcedViews(t *testing.T) {
 	high, err := Compute(context.Background(), tsvScan("1000G_2504_high_coverage"))
 	if err != nil {
 		t.Fatal(err)
@@ -189,18 +189,19 @@ func TestAllAndForcedViews(t *testing.T) {
 		return out.String()
 	}
 
-	all := report(high, TableOptions{Width: 80, All: true})
+	all := report(high, TableOptions{Width: 80, Full: true})
 	if !strings.Contains(all, "\n  9 patterns hold ") || strings.Contains(all, "smaller patterns") || strings.Contains(all, "…") || strings.Contains(all, "{#}") {
-		t.Errorf("--all does not print every group whole:\n%s", all)
+		t.Errorf("the full report does not print every group whole:\n%s", all)
 	}
-	// The folders of an abstained answer follow its layouts with --all,
-	// every one of them, as with --all and --folders.
+	// The folders of an abstained answer follow its layouts in the full
+	// report, each once: those with a line of what they leave out are not in
+	// the table.
 	smallest := "\n          1       256 B  2010_11/\n"
-	if got := report(release, TableOptions{Width: 80, All: true}); !strings.Contains(got, "  PATTERN\n") || !strings.Contains(got, smallest) || strings.Contains(got, "smaller folder") {
-		t.Errorf("--all does not show the patterns and every folder where auto shows the folders:\n%s", got)
+	if got := report(release, TableOptions{Width: 80, Full: true}); !strings.Contains(got, "  PATTERN (largest first)\n") || !strings.Contains(got, "  FOLDER besides those above\n") || !strings.Contains(got, smallest) || strings.Count(got, "\n  20130502/ · ") != 1 || strings.Contains(got, "  20130502/\n") || strings.Contains(got, "smaller folder") {
+		t.Errorf("the full report does not show the patterns and every folder where auto shows the folders:\n%s", got)
 	}
-	if got := report(release, TableOptions{Width: 80, All: true, View: ViewFolders}); !strings.Contains(got, "  FOLDER\n") || strings.Contains(got, "PATTERN") || strings.Contains(got, "…") || !strings.Contains(got, smallest) || strings.Contains(got, "smaller folder") {
-		t.Errorf("--all with --folders does not print every folder whole:\n%s", got)
+	if got := report(release, TableOptions{Width: 80, Full: true, View: ViewFolders}); !strings.Contains(got, "  FOLDER\n") || strings.Contains(got, "PATTERN") || strings.Contains(got, "…") || !strings.Contains(got, smallest) || strings.Contains(got, "smaller folder") {
+		t.Errorf("the full folders view does not print every folder whole:\n%s", got)
 	}
 
 	// release abstains, and its branches are measured against one family
@@ -208,7 +209,7 @@ func TestAllAndForcedViews(t *testing.T) {
 	if !release.Abstain || len(release.UncoveredBranches) == 0 {
 		t.Fatalf("release no longer abstains with branches: %+v", release.UncoveredBranches)
 	}
-	if got := report(release, TableOptions{View: ViewLayouts}); !strings.Contains(got, "  PATTERN\n") || strings.Contains(got, "largest share in") {
+	if got := report(release, TableOptions{View: ViewLayouts}); !strings.Contains(got, "  PATTERN (largest first)\n") || strings.Contains(got, "largest share in") {
 		t.Errorf("forced patterns are not printed, or name branches of an abstained answer:\n%s", got)
 	}
 	if got := report(high, TableOptions{View: ViewFolders}); !strings.Contains(got, "  FOLDER\n") || strings.Contains(got, "PATTERN") {
@@ -319,9 +320,9 @@ func TestTheFallbackPrintsTheLargestPatterns(t *testing.T) {
 	}
 }
 
-// Next: is never cut: a command wider than the terminal is left out, and
-// --all prints it whole.
-func TestNextIsWholeOrNone(t *testing.T) {
+// The suggested command is never cut nor left out: one wider than the terminal
+// has a line of its own.
+func TestNextIsAlwaysWhole(t *testing.T) {
 	var keys []Example
 	for n := range 40 {
 		keys = append(keys, Example{Key: fmt.Sprintf("runs/run-%03d.bin", n), Size: 10})
@@ -332,23 +333,24 @@ func TestNextIsWholeOrNone(t *testing.T) {
 	options := TableOptions{Width: 80, FolderCommand: func(string) string { return command }}
 
 	_, lines := writeReport(t, keys, options)
-	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "  Next:") }) {
-		t.Errorf("a command wider than the terminal is printed:\n%s", strings.Join(lines, "\n"))
+	at := slices.Index(lines, "  Next:")
+	if at < 0 || at+1 >= len(lines) || lines[at+1] != "    "+command {
+		t.Errorf("a command wider than the terminal is not printed whole on its own line:\n%s", strings.Join(lines, "\n"))
 	}
-	options.All = true
+	options.Full = true
 	if _, lines := writeReport(t, keys, options); !slices.Contains(lines, "  Next: "+command) {
-		t.Errorf("--all does not print the command whole:\n%s", strings.Join(lines, "\n"))
+		t.Errorf("the full report does not print the command whole:\n%s", strings.Join(lines, "\n"))
 	}
 }
 
-// A field printed as its one value, outside braces, has no --fields line;
+// A field printed as its one value, outside braces, has no line of values;
 // the numbered field beside it keeps its line.
 func TestFieldLinesSkipLiteralValues(t *testing.T) {
 	var keys []Example
 	for n := range 40 {
 		keys = append(keys, Example{Key: fmt.Sprintf("day=2026-11-24/part-%03d.csv", n), Size: 1})
 	}
-	_, lines := writeReport(t, keys, TableOptions{Fields: true})
+	_, lines := writeReport(t, keys, TableOptions{Values: true})
 
 	var details []string
 	for _, line := range lines {
@@ -404,7 +406,7 @@ func TestEvenValuesDoNotOverflow(t *testing.T) {
 		st.Top = append(st.Top, ValueFrequency{Value: fmt.Sprint(n), Paths: each})
 	}
 	detail, values := fieldDetail(Evidence{Statistics: st}, 7*each)
-	if strings.Contains(detail, "files each") || len(values) != 5 {
+	if strings.Contains(strings.Join(detail, ""), "files each") || len(values) != 5 {
 		t.Errorf("fieldDetail = %q, %q; want the commonest values", detail, values)
 	}
 }
@@ -425,7 +427,7 @@ func TestSuffixGroupKeepsEachEndingsFigures(t *testing.T) {
 
 	got := out.String()
 	for _, line := range []string{
-		"\n      5,008    37.6 TiB  per suffix: data/…/{HG,NA}{#}.final{.cram,.cram.crai}\n",
+		"\n      5,008    37.6 TiB  per suffix: data/ERR{#}/\n                           {HG,NA}{#}.final{.cram,.cram.crai}\n",
 		"\n                .cram 2,504 files · 37.6 TiB | .cram.crai 2,504 files · 3.2 GiB\n",
 		"\n  9 patterns hold 6,624 files (99%) · 49.2 TiB (>99%) · from 6,659 sampled names\n",
 	} {
@@ -448,7 +450,7 @@ func TestSuffixGroupMembersWrap(t *testing.T) {
 		suffixes: []string{".cram", ".cram.crai"},
 	}
 	p := page{width: 60}
-	p.members(g)
+	p.members(g, false)
 	want := []string{"                .cram 2,504 files · 37.6 TiB", "                .cram.crai 2,504 files · 3.2 GiB"}
 	if !slices.Equal(p.lines, want) {
 		t.Errorf("members = %q, want %q", p.lines, want)
@@ -485,8 +487,8 @@ func TestCoverageCountsEveryLayout(t *testing.T) {
 // files and their bytes, and the flag that shows them.
 func TestFoldedLayoutsLineNamesItsFigures(t *testing.T) {
 	for width, want := range map[int]string{
-		60: "\n  + 6 smaller patterns · 176 files · 76.1 GiB\n    --all shows them\n",
-		80: "\n  + 6 smaller patterns · 176 files · 76.1 GiB · --all shows them\n",
+		60: "\n  + 6 smaller patterns · 176 files · 76.1 GiB\n    --full shows them\n",
+		80: "\n  + 6 smaller patterns · 176 files · 76.1 GiB · --full shows them\n",
 	} {
 		if got, _ := report1000G(t, TableOptions{Width: width}); !strings.Contains(got, want) {
 			t.Errorf("at %d columns, missing %q in:\n%s", width, want, got)
@@ -494,10 +496,10 @@ func TestFoldedLayoutsLineNamesItsFigures(t *testing.T) {
 	}
 }
 
-// Rule (c): --all prints every figure that the report of main printed for
-// this inventory, and --fields the fields of every ending.
-func TestAllPrintsEveryFigure(t *testing.T) {
-	got, _ := report1000G(t, TableOptions{Width: 80, All: true, Fields: true})
+// Rule (c): the full report prints every figure of
+// this inventory, and its values the fields of every ending.
+func TestFullPrintsEveryFigure(t *testing.T) {
+	got, _ := report1000G(t, TableOptions{Width: 80, Full: true, Values: true})
 	for _, want := range []string{
 		"\n  9 patterns hold 6,624 files (99%) · 49.2 TiB (>99%) · from 6,659 sampled names\n",
 		"\n                .cram 2,504 files · 37.6 TiB | .cram.crai 2,504 files · 3.2 GiB\n",
@@ -513,10 +515,10 @@ func TestAllPrintsEveryFigure(t *testing.T) {
 		"\n  Outside, e.g. 1000G_2504_high_coverage.sequence.index (947.8 KiB), additional_698_related/1000G_698_related_high_coverage.sequence.index (286.1 KiB), additional_698_related/20130606_g1k_3202_samples_ped_population.txt (95.2 KiB), additional_698_related/20200526_1000G_2504plus698_high_cov_data_reuse_README.txt (2.3 KiB), working/20201028_3202_phased/1000G_2020Oct26_NYGC_Phasing_README.pdf (15.8 KiB), working/20201028_3202_phased/1000G_NYGC_phasing_CHANGE_LOG.pdf (30.2 KiB), working/20201028_3202_phased/CCDG_14151_B01_GRM_WGS_2020-08-05_chrX.filtered.eagle2-phased.v2.vcf.gz (0 B), working/20201028_3202_raw_GT_with_annot/20201028_CCDG_14151_B01_GRM_WGS_2020-08-05_chrX.recalibrated_variants.vcf.gz (56.5 GiB)\n",
 		"\n                         e.g. data/ERR3239276/NA06985.final.cram\n",
 		"\n                in the .cram.crai files:\n",
-		"\n                Field 1 · COUNTER · 22 distinct · range 1..22 (complete) · top values 1 (1 file), 10 (1 file), 11 (1 file), 12 (1 file), 13 (1 file)\n",
+		"\n                Field 1 · COUNTER · 22 values in 1..22, none missing · commonest 1 (1 file), 10 (1 file), 11 (1 file), 12 (1 file), 13 (1 file)\n",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("--all is missing %q in:\n%s", want, got)
+			t.Errorf("the full report is missing %q in:\n%s", want, got)
 		}
 	}
 }
@@ -532,7 +534,7 @@ func TestNoNumberIsCut(t *testing.T) {
 				t.Errorf("at %d columns, line %q", width, line)
 			}
 		}
-		for _, want := range []string{"6,659 files", "from 6,659 sampled names", "--all shows them", "--fields shows ranges and counts", "inventory of 2026-11-24 03:10 UTC"} {
+		for _, want := range []string{"6,659 files", "from 6,659 sampled names", "--full shows them", "--values shows", "inventory of 2026-11-24 03:10 UTC"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at %d columns, %q is cut in:\n%s", width, want, got)
 			}
@@ -551,7 +553,7 @@ func TestFullReportNamesLargestRepeatedFamilyShare(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if err := WriteTable(&out, s, "release", "fixture", TableOptions{All: true}); err != nil {
+	if err := WriteTable(&out, s, "release", "fixture", TableOptions{Full: true}); err != nil {
 		t.Fatal(err)
 	}
 	const want = "  Largest repeated family (36% of scope): 20130502/supporting/genotype_likelihoods/shapeit2/ALL.chr{1..22}.phase3_bc_union.20130502.biallelic_svm_snps_indelsAF0.005_svs.gl.vcf.gz"
@@ -565,7 +567,7 @@ func TestFullReportShowsCappedImmediateFolders(t *testing.T) {
 	for i := range 42 {
 		keys = append(keys, Example{Key: fmt.Sprintf("folder-%02d/README", i), Size: 100})
 	}
-	options := TableOptions{All: true, View: ViewFolders, FolderSizes: "varve du archive:runs"}
+	options := TableOptions{Full: true, View: ViewFolders, FolderSizes: "varve du archive:runs"}
 	s, lines := writeReport(t, keys, options)
 	if !s.FoldersCapped || len(s.Folders) != 32 {
 		t.Fatalf("fixture yielded %d folders, capped = %t", len(s.Folders), s.FoldersCapped)
@@ -593,9 +595,9 @@ func TestFullFieldReportNamesEvenTopValues(t *testing.T) {
 			keys = append(keys, Example{Key: fmt.Sprintf("sample-%04d/sample-%04d.chrom%d.vcf.gz", sample, sample, chromosome), Size: 100})
 		}
 	}
-	_, lines := writeReport(t, keys, TableOptions{All: true, Fields: true, Width: 60})
+	_, lines := writeReport(t, keys, TableOptions{Full: true, Values: true, Width: 60})
 
-	const want = " · top values 0003 (3 files), 0010 (3 files), 0017 (3 files), 0024 (3 files), 0031 (3 files)"
+	const want = " · commonest 0003 (3 files), 0010 (3 files), 0017 (3 files), 0024 (3 files), 0031 (3 files)"
 	if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasSuffix(line, want) }) {
 		t.Fatalf("full field report missing %q in:\n%s", want, strings.Join(lines, "\n"))
 	}
@@ -630,9 +632,9 @@ func TestFullFieldReportIncludesLiteralField(t *testing.T) {
 	for i := 1; i <= 6; i++ {
 		rows = append(rows, Example{Key: fmt.Sprintf("day=2026-11-24/run-%02d.txt", i), Size: 15})
 	}
-	_, lines := writeReport(t, rows, TableOptions{All: true, Fields: true})
+	_, lines := writeReport(t, rows, TableOptions{Full: true, Values: true})
 
-	const want = "                Field 1 · DATE_ISO · 1 distinct · range 2026-11-24..2026-11-24 (unknown) · top values 2026-11-24 (6 files)"
+	const want = "                Field 1 · DATE_ISO · 1 date, 2026-11-24 · commonest 2026-11-24 (6 files)"
 	if !slices.Contains(lines, want) {
 		t.Fatalf("full report lacks literal field profile %q:\n%s", want, strings.Join(lines, "\n"))
 	}
@@ -640,11 +642,11 @@ func TestFullFieldReportIncludesLiteralField(t *testing.T) {
 
 func TestFullEmptyReportIncludesSampleAndGroupCounts(t *testing.T) {
 	for _, fields := range []bool{false, true} {
-		_, lines := writeReport(t, nil, TableOptions{All: true, Fields: fields})
+		_, lines := writeReport(t, nil, TableOptions{Full: true, Values: fields})
 		body := strings.Join(lines[1:], "\n")
 		const want = "  0 names sampled · 0 pattern groups shown\n  No files here.\n"
 		if body != want {
-			t.Errorf("Fields=%v: full empty report body = %q, want %q", fields, body, want)
+			t.Errorf("Values=%v: full empty report body = %q, want %q", fields, body, want)
 		}
 	}
 }
@@ -655,7 +657,7 @@ func TestFullReportIncludesEveryBranchCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := TableOptions{
-		All: true,
+		Full: true,
 		FolderCommand: func(name string) string {
 			return "pathshape release/" + name + "/"
 		},
@@ -678,16 +680,15 @@ func TestFullReportExplainsCoverageAndRanges(t *testing.T) {
 		Matched:   Measure{Count: 6},
 		Inference: Inference{Reasons: []string{"ambiguous_title"}},
 	}
-	options := TableOptions{All: true}
+	options := TableOptions{Full: true}
 	var out strings.Builder
 	if err := WriteTable(&out, r, "archive:", "fixture", options); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, want := range []string{
-		"Some families share a title. At most one is shown per title.",
+		"Some patterns would print as the same line. Only the one with the most files is shown",
 		"0 B of 0 B",
-		"Ranges show the smallest and largest values seen.",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("full report lacks %q:\n%s", want, out.String())
@@ -717,7 +718,7 @@ func TestAbstainingReleaseExplainsDisplayedRanges(t *testing.T) {
 		name    string
 		options TableOptions
 	}{
-		{"all", TableOptions{All: true}},
+		{"all", TableOptions{Full: true}},
 		{"patterns", TableOptions{View: ViewLayouts}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -729,7 +730,7 @@ func TestAbstainingReleaseExplainsDisplayedRanges(t *testing.T) {
 			if !slices.Contains(lines, "  Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows.") {
 				t.Error("release report lacks the range legend")
 			}
-			if tc.options.All && !strings.Contains(out.String(), "{1..22}") {
+			if tc.options.Full && !strings.Contains(out.String(), "{1..22}") {
 				t.Error("full release report lacks the chromosome range")
 			}
 		})
@@ -747,36 +748,37 @@ func TestAbstainingLayoutsExplainSharedLetters(t *testing.T) {
 		}},
 	}
 	var out strings.Builder
-	if err := WriteTable(&out, s, "archive:", "fixture", TableOptions{All: true}); err != nil {
+	if err := WriteTable(&out, s, "archive:", "fixture", TableOptions{Full: true}); err != nil {
 		t.Fatal(err)
 	}
 
-	const want = "  A shared letter means the two fields have the same spelling on every path in that row."
+	const want = "  Key: {A=…} and {=A} = the same text in both places"
 	if !slices.Contains(strings.Split(out.String(), "\n"), want) {
 		t.Errorf("abstaining pattern report lacks the shared-letter legend:\n%s", out.String())
 	}
 }
 
-// A field line says of the whole numbers its range misses none, how many
-// where that is known, some where it is not, or that they were not
-// checked; and nothing of a range of no status.
+// A field line says of the gaps in its range that there are none, which they
+// are where they are few, how many otherwise, or that they were not checked;
+// and nothing where the answer makes no claim.
 func TestFieldLineSaysWhatIsMissing(t *testing.T) {
 	missing := func(n int64) *int64 { return &n }
 	for _, c := range []struct {
 		st   FieldStatistics
 		want string
 	}{
-		{FieldStatistics{Distinct: 40, Range: "complete", Missing: missing(0)}, "40 values, 0000..0039, none missing"},
-		{FieldStatistics{Distinct: 6, Range: "incomplete", Missing: missing(7)}, "6 values, 0000..0039, 7 missing"},
-		{FieldStatistics{MoreThan: 256, Range: "incomplete", Missing: missing(12_345)}, "more than 256 values, 0000..0039, 12,345 missing"},
-		{FieldStatistics{MoreThan: 256, Range: "incomplete"}, "more than 256 values, 0000..0039, some missing"},
-		{FieldStatistics{MoreThan: 256, Range: "unchecked"}, "more than 256 values, 0000..0039, not checked for gaps"},
-		{FieldStatistics{Distinct: 3}, "3 values, 0000..0039"},
+		{FieldStatistics{Distinct: 40, Range: "complete", Missing: missing(0)}, "40 values in 0000..0039, none missing"},
+		{FieldStatistics{Distinct: 33, Range: "incomplete", Missing: missing(7)}, "33 values in 0000..0039, 7 missing"},
+		{FieldStatistics{Distinct: 38, Range: "incomplete", Missing: missing(2), MissingValues: []string{"0007", "0030"}}, "38 values in 0000..0039, 2 missing: 0007, 0030"},
+		{FieldStatistics{MoreThan: 256, Range: "incomplete", Missing: missing(12_345)}, "more than 256 values in 0000..0039, 12,345 missing"},
+		{FieldStatistics{MoreThan: 256, Range: "unchecked"}, "more than 256 values in 0000..0039, not checked for gaps"},
+		{FieldStatistics{Distinct: 3}, "3 values in 0000..0039"},
+		{FieldStatistics{Distinct: 60, Numbers: 40, Range: "complete", Missing: missing(0)}, "60 spellings of 40 numbers in 0000..0039, none missing"},
 	} {
 		st := c.st
 		detail, _ := fieldDetail(Evidence{Statistics: &st, Complete: true, Min: "0000", Max: "0039"}, 0)
-		if detail != c.want {
-			t.Errorf("%+v: %q, want %q", c.st, detail, c.want)
+		if got := strings.Join(detail, ""); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}
 	}
 }
@@ -1640,9 +1642,10 @@ func TestCalendarRangeSpelling(t *testing.T) {
 			if !dashed {
 				want = "app-{20250226..20250303"
 			}
-			// The answer gives no calendar evidence, so a range of days
-			// shows its count as a client of the answer shows it.
-			want += fmt.Sprintf(" · %d values", len(input))
+			// Days in a row need no count beside them.
+			if len(input) < 6 {
+				want += fmt.Sprintf(" · %d values", len(input))
+			}
 			if got := r.Top[0].Display(); got != want+"}.log" {
 				t.Fatal(got)
 			}
@@ -1819,7 +1822,7 @@ func TestUnreadFolderPreservesDirectFileFigures(t *testing.T) {
 func TestCompleteReportClaimsOneDirectFile(t *testing.T) {
 	_, lines := writeReport(t, []Example{{Key: "data", Size: 6}}, TableOptions{Filesystem: true})
 
-	if want := "  All 1 file is directly in this folder, in no folder under it."; !slices.Contains(lines, want) {
+	if want := "  The only file is directly in this folder, in no folder under it."; !slices.Contains(lines, want) {
 		t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
 	}
 }
@@ -2133,8 +2136,8 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 			opts TableOptions
 		}{
 			{name: "default", opts: TableOptions{}},
-			{name: "all", opts: TableOptions{All: true}},
-			{name: "fields", opts: TableOptions{Fields: true}},
+			{name: "all", opts: TableOptions{Full: true}},
+			{name: "fields", opts: TableOptions{Values: true}},
 			{name: "folders", opts: TableOptions{View: ViewFolders}},
 			{name: "patterns", opts: TableOptions{View: ViewLayouts}},
 		} {
@@ -2216,7 +2219,7 @@ func TestWriteTableEstimateAndPartialAndForcedFolders(t *testing.T) {
 		if err := WriteTable(&smOut, smEst, "sizeless-many.txt", "", TableOptions{Width: 80}); err != nil {
 			t.Fatal(err)
 		}
-		if gotSM := smOut.String(); !strings.Contains(gotSM, "smaller pattern") || !strings.Contains(gotSM, "--all shows them") || strings.Contains(gotSM, "BYTES%") || strings.Contains(gotSM, "of bytes") {
+		if gotSM := smOut.String(); !strings.Contains(gotSM, "smaller pattern") || !strings.Contains(gotSM, "--full shows them") || strings.Contains(gotSM, "BYTES%") || strings.Contains(gotSM, "of bytes") {
 			t.Fatalf("sizeless folded estimate table unexpected:\n%s", gotSM)
 		}
 	})
@@ -2291,7 +2294,7 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 		if len(sum.Top) != 1 {
 			t.Fatalf("top=%d, want 1", len(sum.Top))
 		}
-		if got := sum.Top[0].Display(); got != "events/dt={2026-09-01..2026-09-10 · 10 values}/part-0001.parquet" {
+		if got := sum.Top[0].Display(); got != "events/dt={2026-09-01..2026-09-10}/part-0001.parquet" {
 			t.Fatalf("display=%q", got)
 		}
 		if got := sum.Top[0].Fields[0].Type; got != "DATE_ISO" {
@@ -2312,7 +2315,7 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 		if len(sum.Top) != 1 {
 			t.Fatalf("top=%d, want 1", len(sum.Top))
 		}
-		if got := sum.Top[0].Display(); got != "events/dt={20260901..20260908 · 8 values}/part-0001.parquet" {
+		if got := sum.Top[0].Display(); got != "events/dt={20260901..20260908}/part-0001.parquet" {
 			t.Fatalf("display=%q", got)
 		}
 		if got := sum.Top[0].Fields[0].Type; got != "DATE_COMPACT" {
@@ -2428,7 +2431,10 @@ func TestDatePartitionRangesAndWrappedLegend(t *testing.T) {
 			{Key: "logs/part-0002.log", Size: 100},
 			{Key: "logs/part-0003.log", Size: 100},
 		}
-		for i := 1; i <= 10; i++ {
+		for i := 4; i <= 8; i++ {
+			rows = append(rows, Example{Key: fmt.Sprintf("logs/part-%04d.log", i), Size: 100})
+		}
+		for i := 1; i <= 20; i++ {
 			rows = append(rows, Example{Key: fmt.Sprintf("misc/unique-file-%c.dat", 'a'+i), Size: 500})
 		}
 		sum, err := Compute(ctx, fromRows(rows))
@@ -2465,7 +2471,7 @@ func TestFullFoldersViewIncludesNotableBranchBeyondCap(t *testing.T) {
 		keys = append(keys, Example{Key: fmt.Sprintf("a%02d/readme.txt", i), Size: 100})
 	}
 	keys = append(keys, Example{Key: "zzzz/huge.bin", Size: 100 * 1024 * 1024})
-	s, lines := writeReport(t, keys, TableOptions{All: true, View: ViewFolders})
+	s, lines := writeReport(t, keys, TableOptions{Full: true, View: ViewFolders})
 	if !s.FoldersCapped {
 		t.Fatalf("expected FoldersCapped=true")
 	}
@@ -2590,7 +2596,7 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 	}
 
 	// All shows 8 outside examples and up to 5 descriptor files.
-	allOut := render(TableOptions{All: true})
+	allOut := render(TableOptions{Full: true})
 	var allOutside, allDesc string
 	for _, line := range strings.Split(allOut, "\n") {
 		if strings.HasPrefix(line, "  Outside, e.g. ") {
@@ -2615,7 +2621,7 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 	}
 
 	// All + ShowOutside overrides All's default of 8.
-	allShow15 := render(TableOptions{All: true, ShowOutside: 15})
+	allShow15 := render(TableOptions{Full: true, ShowOutside: 15})
 	var allShow15Line string
 	for _, line := range strings.Split(allShow15, "\n") {
 		if strings.HasPrefix(line, "  Outside, e.g. ") {
@@ -2647,7 +2653,7 @@ func TestShowOutsideAndDescriptors(t *testing.T) {
 		},
 	}
 	var synthOut strings.Builder
-	if err := WriteTable(&synthOut, synthetic, "hostile", "", TableOptions{All: true}); err != nil {
+	if err := WriteTable(&synthOut, synthetic, "hostile", "", TableOptions{Full: true}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(synthOut.String(), "\x1b") {

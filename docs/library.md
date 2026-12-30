@@ -119,13 +119,17 @@ Unlike evaluating an individual `Predicate.Matches` in isolation, `Matcher` repr
 
 `WriteTable(w, summary, label, observed, options)` renders the summary into a terminal-safe report (pass `""` for `observed` to omit the `"inventory of …"` header suffix):
 
-- `TableOptions.Width` sets the target column width (`0` for unlimited; narrow widths switch inline ranges to `{#}` / `{*}` placeholders and word-wrap legend prose).
+- `TableOptions.Width` sets the target column width (`0` for unlimited). A pattern wider than the column goes on in further lines and is never cut; one that would take more than two lines has its long fields written `{#}`, `{date}`, or `{*}`, unless another pattern would then print the same. A `Next:` command that does not fit has a line of its own, whole.
 - `TableOptions.Color` enables restrained ANSI styling for terminal output (cyan variable placeholders, amber cross-segment back-references, dimmed headers and notes); width fitting and control-character escaping always run on plain text before styling.
-- `TableOptions.Fields` adds per-field profiles (observed ranges, continuity, and top values) beneath each printed layout.
-- `TableOptions.All` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files in the patterns view.
-- `TableOptions.ShowOutside` prints up to `ShowOutside` representative filenames from `Summary.Outside.Sample` (up to 32 retained) even when `All` is false, and overrides `All`'s default outside example limit when both are set.
+- `TableOptions.Values` adds, beneath each printed layout, a line for each field: how many values, their range and its gaps, and the commonest.
+- `TableOptions.Names` holds the names of the options that hints mention, as the calling program spells them: `OptionNames{Values: "--values", Full: "--full"}` by default. A hint for an option that is on is not printed.
+- `TableOptions.UnknownSize` stands for a size that is not known (`"unknown"` by default).
+- `TableOptions.Full` disables folding of smaller rows and displays up to 8 outside examples and up to 5 descriptor files in the patterns view.
+- `TableOptions.ShowOutside` prints up to `ShowOutside` representative filenames from `Summary.Outside.Sample` (up to 32 retained) even when `Full` is false, and overrides `Full`'s default outside example limit when both are set.
 - `TableOptions.FolderCommand` formats `Next:` drill-down commands for abstaining summaries.
 - `TableOptions.Replayed` labels the header sample count as `rules learned from N sampled names` when replaying saved rules.
+
+Rows are listed largest first: by bytes where any size is known, by files otherwise. Notation that a report uses (`{hex}`, `{name · N values}`, `{N paths}`, `{A=…}`, `per suffix:`) is explained in one `Key:` line below the table.
 
 `WriteExplain(w, summary, label)` renders a diagnostic breakdown of algorithm version, cap reasons, abstention thresholds, admitted rule types (leaf vs. open/closed repeated-folder), per-field profiles, omitted rules, and top uncovered branches.
 

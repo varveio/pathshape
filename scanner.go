@@ -76,10 +76,13 @@ type laneState struct {
 	reasons                          map[string]bool
 	descriptor                       Measure
 	recorded, unnamed, folderMarkers int64
-	descs                            names
-	child                            string
-	largest                          []largestEntry
-	models                           []tally
+	// skipped counts the files whose names could not be compared with the
+	// rows, other than the unnamed.
+	skipped int64
+	descs   names
+	child   string
+	largest []largestEntry
+	models  []tally
 
 	// A recount with repeated-folder rows counts a second answer in the
 	// same read: baseline, the rows of file names alone (baselineModels),
@@ -220,8 +223,11 @@ func (l *laneState) count(k, why string, ok bool, x Example, m Measure, models [
 	if ok && l.directory.record(k, x, m, models, l.models, l.reasons, routes) {
 		return
 	}
-	if why != "" && why != "literal" {
-		l.reasons[why] = true
+	if !ok {
+		l.skipped++
+		if why != "literal" {
+			l.reasons[why] = true
+		}
 	}
 	addM(&l.loose.m, m)
 	if len(k) <= TemplateKeyBytes {

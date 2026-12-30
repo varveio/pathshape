@@ -48,13 +48,13 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--explain` | `false` | Print a diagnostic report explaining caps, abstention thresholds, admitted rules, field profiles, and uncovered branches. |
 | `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 4) to `FILE` (or `-` for rules-only stdout). |
 | `--rules FILE` | `""` | Load saved `Rules` JSON and run a single-pass exact recount. |
-| `--select N` | `0` | Print the exact paths owned by 1-based pattern group `N` (the `group` of the JSON rows and the order of the `--all` table; the default table leaves out groups under 1% and, for an abstaining summary, lists the largest first, so its position is not `N`; same claim priority, omitted rules, and folder fallback; NUL-delimited with `-0`). |
+| `--select N` | `0` | Print the exact paths owned by 1-based pattern group `N` (the `group` of the JSON rows and the position in the table, whose default form leaves out the smallest groups; same claim priority, omitted rules, and folder fallback; NUL-delimited with `-0`). |
 | `--outside` | `false` | Print the exact paths falling in `Outside` (unmatched or claimed by omitted rules; NUL-delimited with `-0`). |
 | `--estimate` | `false` | Single-pass sampled estimate without a second pass. |
 | `--workers N` | `1` | Concurrent recount lanes (`>= 1`, capped at `2 * GOMAXPROCS`; past 4,096 immediate folders, per-folder route capping can affect displayed row selection while per-rule counts stay exact). |
 | `--all` | `false` | Show all retained pattern groups (up to 15) and retained immediate folders (up to 32) without folding smaller rows, plus up to 8 outside examples and up to 5 descriptor files in the patterns view. |
 | `--show-outside N` | `0` | Show up to `N` representative outside-pattern filenames (from `Outside.Sample`, up to 32 retained) in the table, even without `--all`, or override `--all`'s default outside display count. Emits a stderr note when `--estimate` produces an incomplete-sample estimate (which omits outside examples). |
-| `--fields` | `false` | Show per-field profiles (ranges, continuity, and observed values) beneath each pattern. |
+| `--fields` | `false` | Show the values of each field beneath its pattern: how many, their range and its gaps, and the commonest. |
 | `--folders` | `false` | Show immediate folders and no patterns. An incomplete `--estimate` has no folders and prints its estimated patterns. |
 | `--patterns` | `false` | Show the full patterns view, without the folders, even when the summary abstains. |
 | `--width N` | `0` | Table width in terminal columns (`0` for unlimited). |
@@ -76,7 +76,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 
 ## Output
 
-- **Terminal table (default):** Renders top pattern groups, per-suffix breakdowns for sidecar families, exact outside counts (or estimated file and byte shares for incomplete `--estimate` runs, where default output shows pattern groups holding at least `1%` of estimated files or bytes and folds smaller patterns into a summary line unless `--all` is set), `--prefix` in the header when set, a stderr note when file sizes are partially unknown, and, when abstaining, at most three of the largest patterns above the folders, with actionable `Next:` folder commands on a local directory or file target. Untrusted names escape control characters and leading or trailing spaces (`\u{20}`).
+- **Terminal table (default):** Renders top pattern groups, the ones with the most bytes first (the most files where no size is known; the head of the table says which), per-suffix breakdowns for sidecar families, exact outside counts (or estimated file and byte shares for incomplete `--estimate` runs, where default output shows pattern groups holding at least `1%` of estimated files or bytes and folds smaller patterns into a summary line unless `--all` is set), `--prefix` in the header when set, a stderr note when file sizes are partially unknown, and, when abstaining, at most three of the largest patterns above the folders, with actionable `Next:` folder commands on a local directory or file target. Untrusted names escape control characters and leading or trailing spaces (`\u{20}`).
 - **JSON (`--json`):** Emits the `Summary` struct (distinct from the replayable `Rules` JSON written by `--emit-rules`; see [Summary JSON consumer guide](json.md) and [Rules JSON format](rules-format.md)). Rule predicates inside `top[].rule` use the same sentinel-free `literals`/`captures` encoding as `Rules` JSON (no NUL bytes), `prefix` is included when `--prefix` is set, `covered` reports `file_share` and `size_share` fractions, and `outside.measure` reports outside totals; incomplete `--estimate` summaries omit `covered` and `outside` and report estimated shares under `inference.estimate` (`covered_file_share` and, when sizes are complete and positive, `covered_byte_share`), `top[].estimated_file_share`, and `top[].estimated_byte_share`. `unsized_files` appears on `Measure` objects when sizes are partially or wholly unknown.
 
 ### Summary JSON example
@@ -89,7 +89,7 @@ Excerpt of the `Summary` JSON produced:
 
 ```json
 {
-  "algorithm_version": "sample-frozen-19",
+  "algorithm_version": "sample-frozen-20",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",

@@ -610,9 +610,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	opts := pathshape.TableOptions{
 		Width:       cfg.width,
 		Color:       stdoutColor(stdout, cfg.noColor),
-		All:         cfg.all,
+		Full:        cfg.all,
 		ShowOutside: cfg.showOutside,
-		Fields:      cfg.fields,
+		Values:      cfg.fields,
+		Names:       pathshape.OptionNames{Values: "--fields", Full: "--all"},
 		Replayed:    loadedRules != nil,
 	}
 	if cfg.folders {

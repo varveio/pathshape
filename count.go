@@ -66,10 +66,10 @@ type CountLane struct {
 // evidence remains bounded by rangeChunks rather than an upfront file bound.
 const UnknownCount int64 = -1
 
-// unboundedScopeNames is the largest scopeNames bound that does not overflow
-// when rangeChunkSize is added, disabling the upfront file-count span cutoff
-// while preserving rangeChunks as the memory ceiling.
-const unboundedScopeNames uint64 = math.MaxUint64 - rangeChunkSize
+// unboundedScopeNames is the scopeNames bound of a stream whose files are not
+// counted ahead of time. It disables the upfront file-count span cutoff
+// (spanLimit) while preserving rangeChunks as the memory ceiling.
+const unboundedScopeNames uint64 = math.MaxUint64
 
 func scopeBound(files int64) uint64 {
 	if files == UnknownCount {
@@ -84,9 +84,8 @@ func scopeBound(files int64) uint64 {
 // soon as two of its values are further apart than any range of that many
 // files can be. A count with files >= 0 that reads more files fails, and
 // values below UnknownCount fail. Passing UnknownCount removes the upfront
-// file bound while keeping rangeChunks as the memory ceiling (which can
-// report an exact Missing count for sparse gaps fitting in rangeChunks that
-// a bounded Count or Compute would leave nil).
+// file bound while keeping rangeChunks as the memory ceiling; the answer is the
+// same.
 func (r *Rules) Count(files int64) *Count {
 	models, baseline := r.fresh()
 	return &Count{rules: r, models: models, baseline: baseline, files: files}
@@ -97,11 +96,8 @@ func (r *Rules) Count(files int64) *Count {
 // once or twice: when the rules have repeated folders, a second pass counts
 // the rows of file names alone if a folder rule and a row of file names both
 // match a file. The listing is assumed to have at most files files under the
-// scope, as for Count; pass UnknownCount where no bound is known (which
-// removes the upfront file bound while keeping rangeChunks as the bitmap
-// memory ceiling and may report exact Missing counts on sparse gaps that a
-// bounded count leaves nil). Passing files < UnknownCount or exceeding a
-// nonnegative bound fails. Rules learned here or loaded count alike.
+// scope, as for Count; pass UnknownCount where no bound is known. Passing
+// files < UnknownCount or exceeding a nonnegative bound fails. Rules learned here or loaded count alike.
 func (r *Rules) Recount(ctx context.Context, scan Scan, files int64) (Summary, error) {
 	if scan == nil {
 		return Summary{}, errors.New("missing inventory scan")
@@ -274,6 +270,7 @@ func (l *laneState) merge(o *laneState) {
 	l.recorded += o.recorded
 	l.unnamed += o.unnamed
 	l.folderMarkers += o.folderMarkers
+	l.skipped += o.skipped
 	for _, x := range o.descs {
 		l.descs.add(*x, descriptorCap)
 	}
@@ -769,13 +766,42 @@ const distinctCap = 256
 // so one count's fields hold at most about 450 MB, and a field reaches its
 // bound only with numbers in 1,024 chunks, from at least 1,024 files. A
 // field whose numbers fill more chunks gives the evidence up
-// (fieldCounter.unchecked): its range is not checked for missing numbers,
-// unless one is missing anyway because the range holds more numbers
-// than the field has files.
+// (fieldCounter.unchecked): its range is not checked for missing numbers.
 const (
 	rangeChunks    = 1024
 	rangeChunkSize = 4096
 )
+
+// A gap is claimed only in a dense sequence: at least denseNumbers different
+// numbers (or dates) that fill at least four fifths of the range from the
+// smallest to the largest. Numbers that step by two or more fill at most five
+// ninths of their range from five numbers on, and dates on working days alone
+// settle at five sevenths, so neither reads as a sequence with holes, and
+// neither do IDs, versions or a few chosen chromosomes. Up to four values are
+// listed one by one where they are shown, so their gaps need no claim.
+const (
+	denseNumbers = 5
+	// gapNames is the most missing values an answer names.
+	gapNames = 5
+)
+
+// fillsDensely reports whether numbers different numbers fill at least four
+// fifths of a range of span.
+func fillsDensely(numbers int64, span *big.Int) bool {
+	left := new(big.Int).Mul(span, big.NewInt(4))
+	return left.Cmp(new(big.Int).Mul(big.NewInt(numbers), big.NewInt(5))) <= 0
+}
+
+// spanLimit is the distance between two numbers of a field from which on no
+// range of names files can be dense (fillsDensely); one chunk's worth more is
+// kept.
+func spanLimit(names uint64) uint64 {
+	limit := names + names/4
+	if limit < names || limit > math.MaxUint64-rangeChunkSize {
+		return math.MaxUint64
+	}
+	return limit + rangeChunkSize
+}
 
 // ValueFrequency counts matched path names carrying a field value.
 type ValueFrequency struct {
@@ -784,18 +810,38 @@ type ValueFrequency struct {
 }
 
 // FieldStatistics describes observations across all names matching the row.
+//
+// Range and Missing speak of gaps, and only where the values form a sequence.
+// Range is complete where every whole number (or calendar date) from the
+// smallest to the largest value was seen; incomplete where at least five
+// different ones fill at least four fifths of that range, and Missing counts
+// the others; unchecked where the range is too long to check; and empty, with
+// Missing nil, where no claim is made: the values are too sparse to be a
+// sequence, or are neither numbers nor dates.
 type FieldStatistics struct {
-	Width       int              `json:"fixed_width,omitempty"`
-	Overlong    bool             `json:"overlong,omitempty"` // a value longer than TemplateValueBytes; an answer then gives no endpoints
-	Timestamp   bool             `json:"calendar_timestamp,omitempty"`
-	Distinct    int              `json:"distinct,omitempty"`
-	MoreThan    int              `json:"distinct_more_than,omitempty"`
-	Top         []ValueFrequency `json:"top,omitempty"`
-	IntegerSpan json.Number      `json:"integer_span,omitempty"`
-	Range       string           `json:"range_status,omitempty"`
-	// Missing is how many whole numbers of the range no name has, where
-	// that is known exactly: 0 for a complete range.
+	Width     int              `json:"fixed_width,omitempty"`
+	Overlong  bool             `json:"overlong,omitempty"` // a value longer than TemplateValueBytes; an answer then gives no endpoints
+	Timestamp bool             `json:"calendar_timestamp,omitempty"`
+	Distinct  int              `json:"distinct,omitempty"`
+	MoreThan  int              `json:"distinct_more_than,omitempty"`
+	Top       []ValueFrequency `json:"top,omitempty"`
+
+	// Numbers is how many different numbers the Distinct spellings stand
+	// for, set only where it is fewer: 1 and 01 are two spellings of one
+	// number.
+	Numbers int `json:"distinct_numbers,omitempty"`
+
+	// IntegerSpan is how many whole numbers, or days for a field of dates,
+	// the range holds, seen or not.
+	IntegerSpan json.Number `json:"integer_span,omitempty"`
+	Range       string      `json:"range_status,omitempty"`
+
+	// Missing is how many whole numbers or dates of the range no name has:
+	// 0 for a complete range, and nil where Range makes no such claim.
 	Missing *int64 `json:"missing_count,omitempty"`
+
+	// MissingValues names them, in order, where they are at most five.
+	MissingValues []string `json:"missing_values,omitempty"`
 }
 
 // fieldCounter counts one field's values. Its chunks hold the numbers
@@ -808,19 +854,88 @@ type fieldCounter struct {
 	lastCount         *int64
 	invalidTimestamp  bool
 	counts            map[string]*int64
-	chunks            map[uint64]*[64]uint64
+	chunks            bitChunks
 	capped, unchecked bool
 	anchor            uint64
 	observations      int64
 
-	// bound is the most names of the scope the field is counted over,
-	// the same in every lane of one count.
-	bound              uint64
+	// days holds the calendar dates seen, each by its days since 1970. The
+	// dates of validYear fill at most 28 chunks, so days needs no limit.
+	days bitChunks
+
 	minWidth, maxWidth int
 
 	// A field may mix numbers with text, even after its counts are lost.
 	// For fixed-width counters the ordinary extrema already give byte order.
 	byteMin, byteMax []byte
+}
+
+// bitChunks is a set of numbers: a bit for each, in chunks of rangeChunkSize.
+type bitChunks map[uint64]*[64]uint64
+
+// set adds the numbers of mask in word word of chunk chunk.
+func (b *bitChunks) set(chunk uint64, word int, mask uint64) {
+	c := (*b)[chunk]
+	if c == nil {
+		if *b == nil {
+			*b = bitChunks{}
+		}
+		c = new([64]uint64)
+		(*b)[chunk] = c
+	}
+	c[word] |= mask
+}
+
+func (b *bitChunks) add(n uint64) { b.set(n/rangeChunkSize, int(n/64%64), 1<<(n%64)) }
+
+// len is how many numbers the set holds.
+func (b bitChunks) len() int64 {
+	var n int64
+	for _, c := range b {
+		for _, m := range c {
+			n += int64(bits.OnesCount64(m))
+		}
+	}
+	return n
+}
+
+// gaps returns the offsets from first of the first limit numbers of a range of
+// span numbers that the set does not hold. Numbers wrap at 2^64.
+func (b bitChunks) gaps(first uint64, span int64, limit int) []int64 {
+	var offsets []int64
+	for i := int64(0); i < span && len(offsets) < limit; {
+		n := first + uint64(i)
+		var word uint64
+		if c := b[n/rangeChunkSize]; c != nil {
+			word = c[n/64%64]
+		}
+		if n%64 == 0 && word == math.MaxUint64 {
+			i += 64
+			continue
+		}
+		if word&(1<<(n%64)) == 0 {
+			offsets = append(offsets, i)
+		}
+		i++
+	}
+	return offsets
+}
+
+// dateLayout is the time layout of v, a date that validDate accepts.
+func dateLayout(v string) string {
+	if len(v) == 8 {
+		return "20060102"
+	}
+	return time.DateOnly
+}
+
+// dayNumber is the days from 1970-01-01 to v, a date that validDate accepts.
+func dayNumber(v string) int64 {
+	t, err := time.Parse(dateLayout(v), v)
+	if err != nil {
+		return 0
+	}
+	return t.Unix() / 86400
 }
 
 func (s *fieldCounter) count(v string, n int64) {
@@ -848,20 +963,12 @@ func (s *fieldCounter) mark(chunk uint64, word int, mask uint64) {
 	if s.unchecked {
 		return
 	}
-	c := s.chunks[chunk]
-	if c == nil {
-		if len(s.chunks) == rangeChunks {
-			s.unchecked = true
-			s.chunks = nil
-			return
-		}
-		if s.chunks == nil {
-			s.chunks = make(map[uint64]*[64]uint64)
-		}
-		c = new([64]uint64)
-		s.chunks[chunk] = c
+	if s.chunks[chunk] == nil && len(s.chunks) == rangeChunks {
+		s.unchecked = true
+		s.chunks = nil
+		return
 	}
-	c[word] |= mask
+	s.chunks.set(chunk, word, mask)
 }
 
 // parseUint64Residue returns v mod 2^64 for a nonempty ASCII decimal integer.
@@ -907,6 +1014,9 @@ func (s *fieldCounter) add(v string, numeric bool, scopeNames uint64, count int6
 		_, err := time.Parse("20060102150405", v)
 		s.invalidTimestamp = err != nil
 	}
+	if !seen && validDate(v) {
+		s.days.add(uint64(dayNumber(v)))
+	}
 	if !numeric || seen || s.unchecked {
 		return
 	}
@@ -917,12 +1027,10 @@ func (s *fieldCounter) add(v string, numeric bool, scopeNames uint64, count int6
 	if s.chunks == nil {
 		s.anchor = n
 	}
-	s.bound = max(s.bound, scopeNames)
-	// A span longer than the file count proves a gap; one chunk's worth
-	// of numbers more is kept so that a small gap is still counted.
-	// Circular distance is a lower bound on the distance between the
-	// integers.
-	if min(n-s.anchor, s.anchor-n) >= scopeNames+rangeChunkSize {
+	// Two numbers this far apart prove the range sparse, so its gaps are not
+	// counted. Circular distance is a lower bound on the distance between
+	// the integers.
+	if min(n-s.anchor, s.anchor-n) >= spanLimit(scopeNames) {
 		s.unchecked = true
 		s.chunks = nil
 		return
@@ -936,7 +1044,6 @@ func (s *fieldCounter) merge(b fieldCounter) {
 		s.minWidth = b.minWidth
 	}
 	s.observations += b.observations
-	s.bound = max(s.bound, b.bound)
 	s.maxWidth = max(s.maxWidth, b.maxWidth)
 	if b.capped {
 		s.capped = true
@@ -949,6 +1056,13 @@ func (s *fieldCounter) merge(b fieldCounter) {
 	// fold lanes only after all adds complete).
 	if s.capped {
 		s.lastCount = nil
+	}
+	for k, c := range b.days {
+		for i, m := range c {
+			if m != 0 {
+				s.days.set(k, i, m)
+			}
+		}
 	}
 	if s.unchecked || b.unchecked {
 		s.unchecked = true
@@ -990,76 +1104,84 @@ func (s fieldCounter) summary(f Evidence) *FieldStatistics {
 		})
 		r.Top = r.Top[:min(5, len(r.Top))]
 	}
-	if !f.Complete || f.Type != "COUNTER" && f.Type != "YEAR" && f.Type != "DATE_COMPACT" {
-		return r
+	if f.Complete {
+		s.checkRange(r, f)
 	}
-	lo, ok := new(big.Int).SetString(f.Min, 10)
-	hi, valid := new(big.Int).SetString(f.Max, 10)
-	if !ok || !valid {
-		return r
-	}
-	span := new(big.Int).Add(new(big.Int).Sub(hi, lo), big.NewInt(1))
-	r.IntegerSpan = json.Number(span.String())
-	// A range of more numbers than files has one missing, whatever the
-	// evidence kept.
-	if span.Cmp(big.NewInt(s.observations)) <= 0 {
-		if s.unchecked {
-			r.Range = "unchecked"
-			return r
-		}
-		if span.Cmp(big.NewInt(s.numbers())) == 0 {
-			r.Range = "complete"
-			r.Missing = new(int64)
-			return r
-		}
-	}
-	r.Range = "incomplete"
-	r.Missing = s.missing(span)
 	return r
 }
 
-// numbers is how many different numbers the chunks hold.
-func (s fieldCounter) numbers() int64 {
-	var n int64
-	for _, c := range s.chunks {
-		for _, m := range c {
-			n += int64(bits.OnesCount64(m))
-		}
-	}
-	return n
-}
+// integerField reports whether a field of type typ holds whole numbers.
+func integerField(typ string) bool { return typ == "COUNTER" || typ == "YEAR" }
 
-// missing is how many numbers of a range of span numbers no value has,
-// or nil where that is not known exactly: from the values themselves when
-// they were all kept, two spellings such as 01 and 1 being one number,
-// or else from the chunks while they hold every number, below 2^64 apart.
-func (s fieldCounter) missing(span *big.Int) *int64 {
-	var seen *big.Int
-	if !s.capped {
-		numbers := map[string]bool{}
-		for v := range s.counts {
-			n, ok := new(big.Int).SetString(v, 10)
-			if !ok {
-				return nil
+// dateField reports whether a field of type typ holds calendar dates.
+func dateField(typ string) bool { return typ == "DATE_COMPACT" || typ == "DATE_ISO" }
+
+// checkRange sets what r says of the range of f, whose endpoints are complete:
+// its span, the numbers behind its spellings, and its gaps where the values are
+// dense enough to be a sequence. What it says does not depend on how the files
+// were split over lanes: a lane gives up its chunks only for a range that is
+// sparse by its span alone, or for one that fills more chunks than any count
+// keeps.
+func (s fieldCounter) checkRange(r *FieldStatistics, f Evidence) {
+	var first, span *big.Int
+	seen, checked := s.chunks, !s.unchecked
+	name := func(offset int64) string {
+		return fmt.Sprintf("%0*d", s.minWidth, new(big.Int).Add(first, big.NewInt(offset)))
+	}
+	switch {
+	case dateField(f.Type) && validDate(f.Min) && validDate(f.Max):
+		lo := dayNumber(f.Min)
+		first, span = big.NewInt(lo), big.NewInt(dayNumber(f.Max)-lo+1)
+		seen, checked = s.days, true
+		name = func(offset int64) string {
+			return time.Unix((lo+offset)*86400, 0).UTC().Format(dateLayout(f.Min))
+		}
+	case integerField(f.Type):
+		lo, ok := new(big.Int).SetString(f.Min, 10)
+		hi, valid := new(big.Int).SetString(f.Max, 10)
+		if !ok || !valid {
+			return
+		}
+		first, span = lo, new(big.Int).Add(new(big.Int).Sub(hi, lo), big.NewInt(1))
+		if !s.capped {
+			numbers := make(map[string]bool, len(s.counts))
+			for v := range s.counts {
+				numbers[strings.TrimLeft(v, "0")] = true
 			}
-			numbers[n.String()] = true
+			if len(numbers) < r.Distinct {
+				r.Numbers = len(numbers)
+			}
 		}
-		seen = big.NewInt(int64(len(numbers)))
-	} else {
-		// A lane gives up its chunks for a number that far from its
-		// first. Where no lane need have, none did: the chunks then hold
-		// every number on any split, and otherwise give no count.
-		if s.unchecked || !span.IsUint64() || span.Uint64() > s.bound+rangeChunkSize {
-			return nil
+	default:
+		return
+	}
+	r.IntegerSpan = json.Number(span.String())
+	// The seconds of a compact timestamp are no sequence of whole numbers.
+	// Fewer files than a dense range has numbers prove it sparse.
+	if r.Timestamp || !fillsDensely(s.observations, span) {
+		return
+	}
+	if !checked {
+		r.Range = "unchecked"
+		return
+	}
+	numbers := seen.len()
+	missing := span.Int64() - numbers
+	switch {
+	case missing == 0:
+		r.Range = "complete"
+	case numbers >= denseNumbers && fillsDensely(numbers, span):
+		r.Range = "incomplete"
+		if missing <= gapNames {
+			residue := new(big.Int).And(first, new(big.Int).SetUint64(math.MaxUint64)).Uint64()
+			for _, offset := range seen.gaps(residue, span.Int64(), gapNames) {
+				r.MissingValues = append(r.MissingValues, name(offset))
+			}
 		}
-		seen = big.NewInt(s.numbers())
+	default:
+		return
 	}
-	missing := new(big.Int).Sub(span, seen)
-	if missing.Sign() <= 0 || !missing.IsInt64() {
-		return nil
-	}
-	n := missing.Int64()
-	return &n
+	r.Missing = &missing
 }
 
 func (t *tally) countFields(parts []part, idx int, fixed []string, scopeNames uint64, count int64) {

@@ -4,6 +4,7 @@
 package pathshape
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strings"
@@ -91,6 +92,15 @@ func publishRows(r *Summary, state *laneState, branches map[string]*branchTally,
 		groupOf[i] = -1
 	}
 	selected := selectGroups(groups, candidates, indexes, branches, r.Total)
+	measures := make(map[int]Measure, len(selected))
+	for _, group := range selected {
+		for _, j := range group {
+			measures[group[0]] = plus(measures[group[0]], candidates[j].Measure)
+		}
+	}
+	slices.SortFunc(selected, func(a, b []int) int {
+		return cmp.Or(largestFirst(r.Total)(measures[a[0]], measures[b[0]]), cmp.Compare(a[0], b[0]))
+	})
 	for g, group := range selected {
 		for _, j := range group {
 			groupOf[indexes[j]] = g
@@ -104,8 +114,6 @@ func publishRows(r *Summary, state *laneState, branches map[string]*branchTally,
 
 	var covered Measure
 	var shown []int
-	groupNum := make([]int, len(selected))
-	nextGroup := 0
 	for _, i := range order {
 		m := models[i]
 		if m.row.Measure.bad {
@@ -120,16 +128,15 @@ func publishRows(r *Summary, state *laneState, branches map[string]*branchTally,
 			}
 			continue
 		}
-		g := groupOf[i]
-		if groupNum[g] == 0 {
-			nextGroup++
-			groupNum[g] = nextGroup
-		}
-		row := m.row
-		row.Group = groupNum[g]
 		shown = append(shown, i)
+		addM(&covered, m.row.Measure)
+	}
+	// The groups in the order they are printed, and the rows of each as ranked.
+	slices.SortStableFunc(shown, func(a, b int) int { return cmp.Compare(groupOf[a], groupOf[b]) })
+	for _, i := range shown {
+		row := models[i].row
+		row.Group = groupOf[i] + 1
 		r.Top = append(r.Top, row)
-		addM(&covered, row.Measure)
 	}
 	if state.loose.m.bad {
 		return errors.New("outside measure overflow")
@@ -182,6 +189,7 @@ func finishSummary(r *Summary, state *laneState, covered Measure, reasons map[st
 	r.Outside = OutsideSummary{
 		Measure:       state.loose.m,
 		Unnamed:       state.unnamed,
+		Skipped:       state.skipped,
 		FolderMarkers: state.folderMarkers,
 		Sample:        state.loose.bag.list(),
 	}

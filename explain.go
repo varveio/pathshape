@@ -160,6 +160,9 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		if s.Outside.Unnamed > 0 {
 			fmt.Fprintf(&b, " (%s empty/invalid/folder-marker)", count(s.Outside.Unnamed))
 		}
+		if s.Outside.Skipped > 0 {
+			fmt.Fprintf(&b, " (%s not compared: over the length or depth limit, or not a file name)", count(s.Outside.Skipped))
+		}
 		b.WriteByte('\n')
 		if len(s.UncoveredBranches) > 0 {
 			b.WriteString("  Top uncovered branches:\n")
@@ -197,6 +200,9 @@ func writeExplainRule(b *strings.Builder, row Row) {
 			fmt.Fprintf(b, "       rule: leaf (%d segments)\n", len(row.Rule.Segments))
 		}
 	}
+	if row.Combinations > row.Measure.Count && row.Measure.Count > 0 {
+		fmt.Fprintf(b, "       combinations: %s of %s possible\n", count(row.Measure.Count), count(row.Combinations))
+	}
 	for i, f := range row.Fields {
 		var parts []string
 		parts = append(parts, f.Type)
@@ -213,6 +219,9 @@ func writeExplainRule(b *strings.Builder, row Row) {
 				parts = append(parts, fmt.Sprintf(">%d distinct", st.MoreThan))
 			case st.Distinct > 0:
 				parts = append(parts, fmt.Sprintf("%d distinct", st.Distinct))
+			}
+			if st.Numbers > 0 {
+				parts = append(parts, fmt.Sprintf("%d numbers", st.Numbers))
 			}
 			if st.Range != "" {
 				if st.Missing != nil && *st.Missing > 0 {
