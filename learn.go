@@ -17,8 +17,8 @@ import (
 // under it; estimateVersion names an estimate from the same rules. Any
 // change to what a count makes of the same stored rules needs a new name.
 const (
-	countVersion    = "sample-frozen-19"
-	estimateVersion = "sample-estimate-13"
+	countVersion    = "sample-frozen-21"
+	estimateVersion = "sample-estimate-15"
 )
 
 // Rules are the frozen layouts learned for one scope from a sample
@@ -31,6 +31,10 @@ type Rules struct {
 	// models are the rows counted; baseline, where not nil, are the rows
 	// of file names alone, counted beside them as a second answer.
 	models, baseline []*model
+
+	// deepest is the folder that a count keeps the folders of, for the hint
+	// where to look next (deepestFolder), or empty.
+	deepest string
 
 	// reasons and distinct are the limits and candidates of models, and
 	// leafReasons and leafDistinct those of baseline.
@@ -110,9 +114,10 @@ func learnWithWork(ctx context.Context, s *Sampler, prefix string, workLimit int
 		if err := ctx.Err(); err != nil {
 			return nil, folderWorkStats{}, err
 		}
+		r.deepest = deepestFolder(items, r.models)
 		return r, folderWorkStats{}, nil
 	}
-	work := &folderWork{ctx: ctx, limit: workLimit}
+	work := &folderWork{ctx: ctx, names: eligible, limit: workLimit}
 	var excluded map[string]bool
 	for {
 		found := maps.Clone(leafReasons)
@@ -143,7 +148,69 @@ func learnWithWork(ctx context.Context, s *Sampler, prefix string, workLimit int
 	if err := ctx.Err(); err != nil {
 		return nil, folderWorkStats{}, err
 	}
+	r.deepest = deepestFolder(items, r.models)
 	return r, work.stats(), nil
+}
+
+// deepestFolder is the folder, ending in a slash, that holds nearly all of what
+// a report of models leaves out of the sample, and has no folder that does: the
+// next look is at one of its folders. It is empty where the scope itself is that
+// folder.
+func deepestFolder(items sampleHeap, models []*model) string {
+	var total Measure
+	printed := make([]bool, len(items))
+	for _, it := range items {
+		addM(&total, it.measure())
+	}
+	order := rankRows(models, total)
+	for _, i := range order[:min(len(order), TemplateMaxRows)] {
+		for _, item := range models[i].items {
+			printed[item] = true
+		}
+	}
+	var left sampleHeap
+	for i, it := range items {
+		if !printed[i] {
+			left = append(left, it)
+		}
+	}
+	deepest, weigh := "", weight(total)
+	for {
+		var all, folder Measure
+		folders := map[string]*Measure{}
+		for _, it := range left {
+			m := it.measure()
+			addM(&all, m)
+			if name, _, ok := strings.Cut(it.x.Key[len(deepest):], "/"); ok {
+				if folders[name] == nil {
+					folders[name] = new(Measure)
+				}
+				addM(folders[name], m)
+			}
+		}
+		most := ""
+		for name, m := range folders {
+			if weigh(*m) > weigh(folder) || weigh(*m) == weigh(folder) && name < most {
+				most, folder = name, *m
+			}
+		}
+		if weigh(folder) == 0 || !nearlyAll(weigh(folder), weigh(all)) {
+			return deepest
+		}
+		deepest += most + "/"
+		left = slices.DeleteFunc(left, func(it sampleItem) bool { return !strings.HasPrefix(it.x.Key, deepest) })
+	}
+}
+
+// lane is a lane of a count against rows rows of r, of a listing of at most
+// bound files.
+func (r *Rules) lane(rows int, bound uint64) *laneState {
+	state := lane(rows)
+	state.folders.of = map[string]*folderRoute{}
+	state.deepest = r.deepest
+	state.deep = folderRoutes{of: map[string]*folderRoute{}, limit: countedFolders}
+	state.directory.scopeNames = bound
+	return state
 }
 
 // claimRounds bounds the discoveries of the rows of file names that
@@ -464,13 +531,9 @@ func cloneModels(models []*model) []*model {
 // and, where baseline is not nil, against it beside them. first, where not
 // nil, is the first pass's fingerprint, which the read must match.
 func (r *Rules) count(ctx context.Context, scan FilesystemScan, recount bool, models, baseline []*model, first *fingerprint, bound uint64) (*laneState, ScopeFigures, error) {
-	state := lane(len(models))
-	state.matched = map[string]*routeMeasures{}
-	state.directory.scopeNames = bound
+	state := r.lane(len(models), bound)
 	if baseline != nil {
-		state.baseline, state.baselineModels = lane(len(baseline)), baseline
-		state.baseline.matched = map[string]*routeMeasures{}
-		state.baseline.directory.scopeNames = bound
+		state.baseline, state.baselineModels = r.lane(len(baseline), bound), baseline
 	}
 	read := fingerprint{}
 	if first != nil {
@@ -603,17 +666,17 @@ func finish(r Summary, children []ScopeFolder, state *laneState, models []*model
 		}
 	}
 	if len(kept) < len(models) {
-		for _, routes := range state.matched {
+		for _, routes := range state.allRoutes() {
 			routes.renumber(to)
 		}
 	}
 	models = kept
 
-	models = mergeRecountTitles(models, state.matched)
+	models = mergeRecountTitles(models, state.allRoutes())
 
 	r.Distinct = distinct
-	branches := r.immediateFolders(children, state, reasons)
-	if err := publishRows(&r, state, branches, models, reasons); err != nil {
+	folders, branches := r.immediateFolders(children, state, reasons)
+	if err := publishRows(&r, state, folders, branches, models, reasons); err != nil {
 		return Summary{}, err
 	}
 	return r, nil

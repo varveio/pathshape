@@ -35,6 +35,33 @@ func Escape(s string) string {
 	return escaped.String()
 }
 
+// Name writes a file name, or a part of one, so that it is safe to print, no
+// two names are written alike, and braces can stand for something else beside
+// it: a backslash before each \, { and }, \u{hex} for each unsafe character, and
+// \x{hex} for each byte that is not UTF-8.
+func Name(s string) string {
+	if Clean(s) && !strings.ContainsAny(s, `\{}`) {
+		return s
+	}
+	var escaped strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&escaped, `\x{%X}`, s[i])
+		case Unsafe(r):
+			fmt.Fprintf(&escaped, `\u{%X}`, r)
+		case r == '\\' || r == '{' || r == '}':
+			escaped.WriteByte('\\')
+			fallthrough
+		default:
+			escaped.WriteRune(r)
+		}
+		i += size
+	}
+	return escaped.String()
+}
+
 // Clean reports whether s is UTF-8 with no unsafe character.
 func Clean(s string) bool {
 	return utf8.ValidString(s) && strings.IndexFunc(s, Unsafe) < 0

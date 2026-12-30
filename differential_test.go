@@ -111,6 +111,20 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 	var previous [][]string
 	a := entries[0]
 	var b strings.Builder
+	// A brace or a backslash of a name has a backslash before it, and a
+	// character that is not safe to print has its number instead.
+	literal := func(s string) {
+		for _, r := range s {
+			switch {
+			case strings.ContainsRune(`\{}`, r):
+				b.WriteByte('\\')
+			case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029:
+				fmt.Fprintf(&b, `\u{%X}`, r)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
 	for i, p := range a.parts {
 		if i > 0 {
 			b.WriteByte('/')
@@ -126,7 +140,7 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 			g.values = append(g.values, v)
 			pos := strings.IndexByte(s, 0)
 			prefix := s[:pos]
-			b.WriteString(prefix)
+			literal(prefix)
 			kind := s[pos+1]
 			s = s[pos+2:]
 			complete := true
@@ -136,7 +150,7 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 			fixed := kind != 'p' && complete && v[0] == v[len(v)-1]
 			g.fixed = append(g.fixed, fixed)
 			if fixed {
-				b.WriteString(v[0])
+				literal(v[0])
 				continue
 			}
 			f := Evidence{Position: len(g.row.Fields), Type: types[kind], Complete: complete, Multiple: v[0] != v[len(v)-1], Min: v[0], Max: v[len(v)-1]}
@@ -177,19 +191,28 @@ func refSummarize(entries []refEntry, rules []refRule, recount bool) *refRoute {
 				}
 			}
 			previous = append(previous, ordered)
+			if recount && f.Type == "COUNTER" && !slices.ContainsFunc(v, func(x string) bool {
+				_, err := time.Parse("20060102", x)
+				return err != nil || x < "1900" || x >= "2200"
+			}) {
+				f.Type = "DATE_COMPACT"
+			}
 			f.Statistics = referenceStats(v, f)
 			g.row.Fields = append(g.row.Fields, f)
 			fmt.Fprintf(&b, "{%d}", len(g.row.Fields))
 		}
-		b.WriteString(s)
+		literal(s)
 	}
 	g.row.Template = b.String()
+	different := map[string]bool{}
 	for _, e := range entries {
+		different[e.x.Key] = true
 		g.keys = append(g.keys, e.x)
 		g.row.Measure.Count++
 		g.row.Measure.Size += e.x.Size
 		g.row.Examples = append(g.row.Examples, e.x.Key)
 	}
+	g.row.Combinations = int64(len(different))
 	slices.Sort(g.row.Examples)
 	g.row.Examples = slices.Compact(g.row.Examples)
 	g.row.Examples = g.row.Examples[:min(3, len(g.row.Examples))]
@@ -708,7 +731,7 @@ func refGroup(routes []*refRoute, by rankOrder) []Row {
 func referenceSelect(rows []Row, by rankOrder, limit, reserve int, total independentCount, in []Example, routes []*refRoute) []Row {
 	if len(rows) <= limit {
 		numberGroups(rows)
-		return rows
+		return refInOrder(rows, total)
 	}
 	if by == rankByCountThenBytes {
 		tail := rows[limit-reserve:]
@@ -759,35 +782,53 @@ func referenceSelect(rows []Row, by rankOrder, limit, reserve int, total indepen
 				}
 			}
 		}
-		groupOf := make([]int, len(rows))
-		for i := range groupOf {
-			groupOf[i] = -1
-		}
-		selected := selectGroups(groups, rows, indexes, branches, measure)
-		for g, group := range selected {
+		selected := map[int]bool{}
+		for _, group := range selectGroups(groups, rows, indexes, branches, measure) {
 			for _, i := range group {
-				groupOf[i] = g
+				selected[i] = true
 			}
 		}
-		groupNum := make([]int, len(selected))
-		nextGroup := 0
+		numberGroups(rows)
 		var result []Row
 		for i, row := range rows {
-			g := groupOf[i]
-			if g < 0 {
-				continue
+			if selected[i] {
+				result = append(result, row)
 			}
-			if groupNum[g] == 0 {
-				nextGroup++
-				groupNum[g] = nextGroup
-			}
-			row.Group = groupNum[g]
-			result = append(result, row)
 		}
-		return result
+		return refInOrder(result, total)
 	}
 	out := rows[:limit]
 	numberGroups(out)
+	return out
+}
+
+// refInOrder lists rows, whose groups are numbered, group after group, the group of the most bytes first,
+// then the one of the most files; without a byte in the scope, by files.
+func refInOrder(rows []Row, total independentCount) []Row {
+	sums := map[int]independentCount{}
+	for _, r := range rows {
+		s := sums[r.Group]
+		s.count += r.Measure.Count
+		s.size += r.Measure.Size
+		sums[r.Group] = s
+	}
+	var out []Row
+	for n := 1; len(sums) > 0; n++ {
+		best := 0
+		for g, s := range sums {
+			b := sums[best]
+			if best == 0 || s.size > b.size || s.size == b.size && (s.count > b.count || s.count == b.count && g < best) {
+				best = g
+			}
+		}
+		delete(sums, best)
+		for _, r := range rows {
+			if r.Group == best {
+				r.Group = n
+				out = append(out, r)
+			}
+		}
+	}
 	return out
 }
 
@@ -1097,10 +1138,34 @@ func verifyOracle(t *testing.T, in []Example) {
 		actual := got.Top[i]
 
 		actual.Rule = nil // Membership is checked independently above.
+		want[i].PossibleCombinations = refCombinations(want[i])
+		if want[i].PossibleCombinations == 0 {
+			want[i].Combinations = 0
+		}
 		if !reflect.DeepEqual(want[i], actual) {
 			t.Fatalf("C row %d\nwant %+v\ngot  %+v", i, want[i], got.Top[i])
 		}
 	}
+}
+
+// refCombinations is the product of how many values each field has that repeats
+// no other, for two such fields or more, all of whose values are counted.
+func refCombinations(r Row) int64 {
+	product, varying := int64(1), 0
+	for _, f := range r.Fields {
+		if f.SameAsField > 0 || f.Statistics.Distinct == 1 {
+			continue
+		}
+		if f.Statistics.Distinct == 0 {
+			return 0
+		}
+		varying++
+		product *= int64(f.Statistics.Distinct)
+	}
+	if varying < 2 {
+		return 0
+	}
+	return product
 }
 
 func fixture() []Example {
@@ -1286,7 +1351,6 @@ func TestSnapshotOracles(t *testing.T) {
 
 func referenceStats(values []string, f Evidence) *FieldStatistics {
 	counts := map[string]int64{}
-	ints := map[string]bool{}
 	width := len(values[0])
 	timestamp := true
 	for _, v := range values {
@@ -1296,10 +1360,6 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 		}
 		if _, err := time.Parse("20060102150405", v); err != nil {
 			timestamp = false
-		}
-		n, ok := new(big.Int).SetString(v, 10)
-		if ok {
-			ints[n.String()] = true
 		}
 	}
 	r := &FieldStatistics{Width: width, Timestamp: timestamp && f.Type == "COUNTER"}
@@ -1319,19 +1379,73 @@ func referenceStats(values []string, f Evidence) *FieldStatistics {
 		})
 		r.Top = r.Top[:min(5, len(r.Top))]
 	}
-	if f.Complete && (f.Type == "YEAR" || f.Type == "COUNTER" || f.Type == "DATE_COMPACT") {
-		lo, _ := new(big.Int).SetString(f.Min, 10)
-		hi, _ := new(big.Int).SetString(f.Max, 10)
-		span := new(big.Int).Sub(hi, lo)
-		r.IntegerSpan = json.Number(new(big.Int).Add(span, big.NewInt(1)).String())
-		r.Range = "incomplete"
-		if span.Cmp(big.NewInt(int64(len(ints)-1))) == 0 {
-			r.Range = "complete"
+	if !f.Complete || !slices.Contains([]string{"YEAR", "COUNTER", "DATE_COMPACT", "DATE_ISO"}, f.Type) {
+		return r
+	}
+	// The values as whole numbers, a date as its days since 1970.
+	date := strings.HasPrefix(f.Type, "DATE_")
+	number := func(v string) *big.Int {
+		if date {
+			layout := "20060102"
+			if len(v) == 10 {
+				layout = "2006-01-02"
+			}
+			if day, err := time.Parse(layout, v); err == nil {
+				return big.NewInt(day.Unix() / 86400)
+			}
 		}
-		// Every number of the range that no value is, a number spelled
-		// two ways being one.
-		missing := new(big.Int).Sub(span, big.NewInt(int64(len(ints)-1))).Int64()
-		r.Missing = &missing
+		n, _ := new(big.Int).SetString(v, 10)
+		return n
+	}
+	ints := map[string]bool{}
+	narrow := len(values[0])
+	for _, v := range values {
+		ints[number(v).String()] = true
+		narrow = min(narrow, len(v))
+	}
+	if !date && r.MoreThan == 0 && len(ints) < r.Distinct {
+		r.DistinctNumbers = len(ints)
+	}
+	lo := number(f.Min)
+	span := new(big.Int).Sub(number(f.Max), lo)
+	span.Add(span, big.NewInt(1))
+	r.IntegerSpan = json.Number(span.String())
+	missing := new(big.Int).Sub(span, big.NewInt(int64(len(ints)))).Int64()
+	// Gaps are claimed of a sequence only: no gap at all, or at least four of
+	// five numbers there.
+	switch {
+	case r.Timestamp:
+	case missing == 0:
+		r.Range, r.Missing = "complete", &missing
+	case span.IsInt64() && 5*int64(len(ints)) >= 4*span.Int64():
+		r.Range, r.Missing = "incomplete", &missing
+		for i := int64(0); len(r.MissingExamples) < 5 && i < span.Int64(); i++ {
+			n := new(big.Int).Add(lo, big.NewInt(i))
+			if ints[n.String()] {
+				continue
+			}
+			name := fmt.Sprintf("%0*d", narrow, n)
+			if date {
+				day := time.Unix(86400*n.Int64(), 0).UTC()
+				name = day.Format("20060102")
+				if len(f.Min) == 10 {
+					name = day.Format("2006-01-02")
+				}
+			}
+			r.MissingExamples = append(r.MissingExamples, name)
+		}
+	}
+	// Dates that lack each weekend and no other day are working days.
+	if date && r.Range == "incomplete" {
+		weekends := true
+		for i := range span.Int64() {
+			day := lo.Int64() + i
+			off := slices.Contains([]string{"Saturday", "Sunday"}, time.Unix(86400*day, 0).UTC().Weekday().String())
+			weekends = weekends && off != ints[strconv.FormatInt(day, 10)]
+		}
+		if weekends {
+			r.Range, r.Missing, r.MissingExamples = "", nil, nil
+		}
 	}
 	return r
 }

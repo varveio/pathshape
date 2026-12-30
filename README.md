@@ -40,7 +40,7 @@ Or run without installing via `uvx pathshape /path/to/data`. See [Installation](
 pathshape /path/to/data
 
 # Read plain or gzip-compressed listings directly (from a repo checkout)
-pathshape testdata/inputs/data.tsv.gz --fields
+pathshape testdata/inputs/data.tsv.gz --values
 
 # Pipe from find (NUL-delimited for arbitrary filenames)
 find /path/to/data -type f -print0 | pathshape -0
@@ -98,7 +98,7 @@ func main() {
 		os.Exit(1)
 	}
 	_ = pathshape.WriteTable(os.Stdout, summary, "runs", "", pathshape.TableOptions{
-		Fields: true,
+		Values: true,
 	})
 }
 ```
@@ -143,7 +143,7 @@ for group in summary["top"]:
 - [Python guide](docs/python.md) — `summarize`, `summarize_dir`, streaming iterators, and CLI invocation from Python
 - [Architecture](docs/architecture.md) — the 4-layer engine, sibling corroboration gates, memory costs, and limits
 - [Prior art and related work](docs/prior-art.md) — comparison with log parsers, string profilers, URL clusterers, and data-lake catalogs
-- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 4 schema and validation rules
+- [Rules JSON format](docs/rules-format.md) — `RulesFormat` 5 schema and validation rules
 - [Benchmarks](docs/benchmarks.md) — reproducible throughput and peak-RSS scorecard
 - [Testing](docs/testing.md) — unit tests, exhaustive oracle, fuzzers, cliff & RSS sweep
 

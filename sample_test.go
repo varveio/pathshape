@@ -292,7 +292,7 @@ func BenchmarkSamplerAdd(b *testing.B) {
 // release pinned each folder set-0 to set-6 to a row of its own
 // (TestOneDigitFoldersOfThePreviousReleaseAreOneRow).
 func TestSamplerMatchesThePreviousRelease(t *testing.T) {
-	if got, want := sampleJSON(t, goldenOf(t)), sampleJSON(t, previousRecord(t)); !bytes.Equal(got, want) {
+	if got, want := sampleJSON(t, goldenOf(t, uncomparedListing())), sampleJSON(t, previousRecord(t)); !bytes.Equal(got, want) {
 		t.Fatalf("differs from the previous release:\n%s", got)
 	}
 }
@@ -304,7 +304,7 @@ func TestSamplerRulesAndAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := answersJSON(t, goldenOf(t)); !bytes.Equal(got, bytes.TrimSpace(want)) {
+	if got := answersJSON(t, goldenOf(t, goldenListing())); !bytes.Equal(got, bytes.TrimSpace(want)) {
 		t.Fatalf("rules and answers differ from testdata/sampler/answers.json:\n%s", got)
 	}
 }
@@ -345,7 +345,7 @@ func TestSamplerAnswersOutsideTheRowsAreThePreviousRelease(t *testing.T) {
 		Largest []prevExample `json:"largest_files"`
 		Abstain bool          `json:"abstain"`
 	}
-	prev, got := previousRecord(t), goldenOf(t)
+	prev, got := previousRecord(t), goldenOf(t, uncomparedListing())
 	var prevEstimate, gotEstimate estimate
 	var prevCompute, gotCompute compute
 	for _, x := range []struct {
@@ -382,7 +382,7 @@ func TestOneDigitFoldersOfThePreviousReleaseAreOneRow(t *testing.T) {
 	if err := json.Unmarshal(previousRecord(t).Compute, &prev); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(goldenOf(t).Compute, &got); err != nil {
+	if err := json.Unmarshal(goldenOf(t, uncomparedListing()).Compute, &got); err != nil {
 		t.Fatal(err)
 	}
 	var files, size int64
@@ -395,13 +395,15 @@ func TestOneDigitFoldersOfThePreviousReleaseAreOneRow(t *testing.T) {
 }
 
 // previousRecord is testdata/sampler/main.json with this release's
-// algorithm versions.
+// algorithm versions, as it would be of uncomparedListing: the previous release
+// compared neither names with braces nor names with a NUL with a pattern.
 func previousRecord(t *testing.T) goldenRecord {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "sampler", "main.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	data = bytes.ReplaceAll(data, []byte("{part}"), []byte(`\u0000part`))
 	data = bytes.ReplaceAll(data, []byte("sample-frozen-8"), []byte(countVersion))
 	data = bytes.ReplaceAll(data, []byte("sample-estimate-1"), []byte(estimateVersion))
 	var r goldenRecord
@@ -460,7 +462,19 @@ func goldenListing() []Example {
 	return rows
 }
 
-// goldenRecord is what a Sampler of 40 names fed goldenListing holds, the
+// uncomparedListing is goldenListing with a NUL in place of the braces, whose
+// names this release still compares with no pattern, as the previous one did
+// goldenListing's: what it makes of all other names is the previous release's.
+// TestSamplerListingWithBraces has what it makes of the names with braces.
+func uncomparedListing() []Example {
+	rows := goldenListing()
+	for i := range rows {
+		rows[i].Key = strings.ReplaceAll(rows[i].Key, "{part}", "\x00part")
+	}
+	return rows
+}
+
+// goldenRecord is what a Sampler of 40 names fed the listing holds, the
 // rules learned from it for the root, their estimate, and what Compute
 // answers of the same listing.
 type goldenRecord struct {
@@ -475,9 +489,8 @@ type goldenRecord struct {
 	Compute              json.RawMessage
 }
 
-func goldenOf(t *testing.T) goldenRecord {
+func goldenOf(t *testing.T, listing []Example) goldenRecord {
 	t.Helper()
-	listing := goldenListing()
 	s := NewSampler(40)
 	for _, x := range listing {
 		if err := s.Add(x.Key, x.Size); err != nil {
@@ -660,7 +673,7 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 			t.Fatalf("CoveredBytes = %v, want >= 0.95", summary.Inference.Estimate.CoveredBytes)
 		}
 
-		// Default view (without --all) must still display the 96%-byte
+		// Default view (without --full) must still display the 96%-byte
 		// checkpoint pattern even though it sits in slot 13 past the first 12
 		// file-count slots.
 		var table strings.Builder
@@ -812,11 +825,8 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 				yIdx = i
 			}
 		}
-		if zIdx < countFirst || yIdx < countFirst {
-			t.Fatalf("expected both giants promoted via preferShare at >= countFirst (%d): zIdx=%d yIdx=%d", countFirst, zIdx, yIdx)
-		}
-		if zIdx >= yIdx {
-			t.Fatalf("near-MaxInt64 competing giant order inverted: z_giant at %d, y_medium at %d", zIdx, yIdx)
+		if zIdx != 0 || yIdx != 1 {
+			t.Fatalf("want both giants promoted via preferShare and listed first, by their bytes: zIdx=%d yIdx=%d", zIdx, yIdx)
 		}
 		if bs := msum.Top[zIdx].ByteShare; bs == nil || *bs < 0.55 || *bs > 0.75 {
 			t.Fatalf("z_giant ByteShare = %v, want ~0.65", bs)

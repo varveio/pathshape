@@ -455,7 +455,7 @@ func TestFoldersThatAreNoIDs(t *testing.T) {
 		names []string
 		rows  []string
 	}{
-		{folders("2024-01-%02d", 1, 20), []string{"180 d/{2024-01-01..2024-01-20 · 20 values}/photo-{01..09}.jpg"}},
+		{folders("2024-01-%02d", 1, 20), []string{"180 d/{2024-01-01..2024-01-20}/photo-{01..09}.jpg"}},
 		{folders("v%d", 1, 9), []string{"81 d/{name · 9 values}/photo-{01..09}.jpg"}},
 		{append(folders("chr%d", 1, 22), "chrX"), []string{"198 d/chr{1..22}/photo-{01..09}.jpg", "9 d/chrX/photo-{01..09}.jpg"}},
 		{folders("Q%d", 1, 4), []string{"36 d/{Q1,Q2,Q3,Q4}/photo-{01..09}.jpg"}},
@@ -1287,16 +1287,6 @@ func tallyFSEntries(entries []fsEntry) ScopeFigures {
 	}
 }
 
-// folderView is the folders view of s.
-func folderView(t *testing.T, s Summary) string {
-	t.Helper()
-	var out strings.Builder
-	if err := WriteTable(&out, s, "fixture:", "fixture", TableOptions{Width: 200, View: ViewFolders}); err != nil {
-		t.Fatal(err)
-	}
-	return out.String()
-}
-
 // TestBranchOfFolderSpace measures a folder by the files the layouts leave
 // out, as the outside line does, and not by its folders' own blocks: runs/,
 // half of it the blocks of its folders and every file of it in the layout,
@@ -1363,7 +1353,7 @@ func TestBucketMarkerIsDirect(t *testing.T) {
 	if r.Direct.Count != 1 || len(r.Folders) != 1 || r.Folders[0].Name != "a" || r.Folders[0].Measure.Count != 1 {
 		t.Errorf("direct = %+v, folders = %+v: want the marker direct and a/ of 1 file", r.Direct, r.Folders)
 	}
-	if got := folderView(t, r); !strings.Contains(got, "  a/\n") || strings.Contains(got, "directly") {
+	if got := foldersReport(r, TableOptions{Width: 200}); !strings.Contains(got, "  a/\n") || strings.Contains(got, "directly") {
 		t.Errorf("folders view:\n%s\nwant a/ and no file directly in the folder", got)
 	}
 }
@@ -1379,7 +1369,7 @@ func TestBucketNameTooLongIsDirectInReport(t *testing.T) {
 	if r.Direct.Count != 0 || len(r.Folders) != 0 {
 		t.Errorf("direct = %+v, folders = %+v: want neither", r.Direct, r.Folders)
 	}
-	if got := folderView(t, r); !strings.Contains(got, "All 1 file is directly in this folder, in no folder under it.") {
+	if got := foldersReport(r, TableOptions{Width: 200}); !strings.Contains(got, "The only file is directly in this folder, in no folder under it.") {
 		t.Errorf("folders view:\n%s\nwant the file directly in the folder", got)
 	}
 }
@@ -1396,7 +1386,7 @@ func TestDirectFileWithNameBelow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := folderView(t, r)
+	got := foldersReport(r, TableOptions{Width: 200})
 	if r.Direct.Count != 1 || r.Total.Count != 1 || strings.Contains(got, "in no folder under it") || !strings.Contains(got, "1 file directly in this folder") {
 		t.Errorf("direct %+v of %+v, folders view:\n%s\nwant the ordinary line of 1 file directly", r.Direct, r.Total, got)
 	}

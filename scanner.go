@@ -65,21 +65,26 @@ func (v names) list(limit int, by rankOrder) []NamedMeasure {
 	return a[:min(limit, len(a))]
 }
 
-// laneState is one pass's read. In the recount, matched holds the files
-// each route matched under each immediate folder that has a name to show,
-// and routes those of the folder child, the last one read.
+// laneState is one pass's read.
 type laneState struct {
-	matched                          map[string]*routeMeasures
-	routes                           *routeMeasures
+	// folders holds, in the recount, the immediate folders that a route
+	// matched a file in, and deep every folder of the folder deepest
+	// (Rules.deepest), with deepAll the files of deepest itself.
+	folders, deep folderRoutes
+	deepest       string
+	deepAll       folderRoute
+
 	directory                        dirCache
 	loose                            tally
 	reasons                          map[string]bool
 	descriptor                       Measure
 	recorded, unnamed, folderMarkers int64
-	descs                            names
-	child                            string
-	largest                          []largestEntry
-	models                           []tally
+	// skipped counts the files whose names could not be compared with the
+	// rows, other than the unnamed.
+	skipped int64
+	descs   names
+	largest []largestEntry
+	models  []tally
 
 	// A recount with repeated-folder rows counts a second answer in the
 	// same read: baseline, the rows of file names alone (baselineModels),
@@ -89,74 +94,118 @@ type laneState struct {
 	baseline       *laneState
 	baselineModels []*model
 	overlap        bool
-
-	// matchedCap, where above 0, bounds matched to the lexicographically
-	// smallest names it has met (a count on lanes, countedFolders); past
-	// it matchedCapped is set and the other folders keep no routes. Once
-	// left out a name never comes back, so those kept are whole. Once
-	// matched reaches matchedCap, matchedHeap keeps the retained keys as a
-	// max-heap so eviction is O(log matchedCap); refused says that child is
-	// one left out.
-	matchedCap    int
-	matchedCapped bool
-	matchedHeap   []string
-	refused       bool
 }
 
 func lane(rows int) *laneState {
 	return &laneState{reasons: map[string]bool{}, descs: names{}, models: make([]tally, rows)}
 }
 
-// routesOf is the routes' files under the immediate folder child, or nil
-// where child is no name that a folder is shown or named by.
-func (l *laneState) routesOf(child string) *routeMeasures {
-	if (l.routes != nil || l.refused) && child == l.child {
-		return l.routes
-	}
-	if len(child) > TemplateKeyBytes || !utf8.ValidString(child) {
-		return nil
-	}
-	routes := l.matched[child]
-	if routes == nil {
-		if !l.admit(child) {
-			l.child, l.routes, l.refused = strings.Clone(child), nil, true
-			return nil
+// allRoutes is every measure by route that l keeps, which move with their
+// routes.
+func (l *laneState) allRoutes() []*routeMeasures {
+	all := []*routeMeasures{&l.deepAll.matched}
+	for _, folders := range []folderRoutes{l.folders, l.deep} {
+		for _, f := range folders.of {
+			all = append(all, &f.matched)
 		}
-		routes = new(routeMeasures)
-		l.matched[strings.Clone(child)] = routes
 	}
-	l.child, l.routes, l.refused = strings.Clone(child), routes, false
-	return l.routes
+	return all
 }
 
-// admit makes room in matched for a new name, or reports that the name is
-// past those matched keeps (matchedCap).
-func (l *laneState) admit(name string) bool {
-	if l.matchedCap == 0 || len(l.matched) < l.matchedCap {
+// folderRoute is the files that each route matched under one folder, and in
+// laneState.deep and deepAll all files that were compared with the routes.
+type folderRoute struct {
+	files   Measure
+	matched routeMeasures
+}
+
+// folderRoutes is the folders of one folder that have a name to show, by name.
+// Limit, where above 0, bounds them to the lexicographically smallest names met
+// (countedFolders); past it capped is set and the other folders keep nothing.
+// Once left out a name never comes back, so those kept are whole.
+type folderRoutes struct {
+	of     map[string]*folderRoute
+	limit  int
+	capped bool
+
+	// name is the last folder read, with its files in last; refused says
+	// that it is one left out. Heap keeps the names as a max-heap once there
+	// are limit of them, so that eviction is O(log limit).
+	name    string
+	last    *folderRoute
+	refused bool
+	heap    []string
+}
+
+// get is the files of the folder name, or nil where it has none to keep.
+func (f *folderRoutes) get(name string) *folderRoute {
+	if (f.last != nil || f.refused) && name == f.name {
+		return f.last
+	}
+	if len(name) > TemplateKeyBytes || !utf8.ValidString(name) {
+		return nil
+	}
+	folder := f.of[name]
+	if folder == nil {
+		if !f.admit(name) {
+			f.name, f.last, f.refused = strings.Clone(name), nil, true
+			return nil
+		}
+		folder = new(folderRoute)
+		f.of[strings.Clone(name)] = folder
+	}
+	f.name, f.last, f.refused = strings.Clone(name), folder, false
+	return folder
+}
+
+// admit makes room for a new name, or reports that the name is past those kept.
+func (f *folderRoutes) admit(name string) bool {
+	if f.limit == 0 || len(f.of) < f.limit {
 		return true
 	}
-	l.matchedCapped = true
-	if l.matchedHeap == nil {
-		h := make([]string, 0, len(l.matched))
-		for k := range l.matched {
+	f.capped = true
+	if f.heap == nil {
+		h := make([]string, 0, len(f.of))
+		for k := range f.of {
 			h = append(h, k)
 		}
 		for i := len(h)/2 - 1; i >= 0; i-- {
 			maxHeapSiftDown(h, i)
 		}
-		l.matchedHeap = h
+		f.heap = h
 	}
-	if name >= l.matchedHeap[0] {
+	if name >= f.heap[0] {
 		return false
 	}
-	evicted := l.matchedHeap[0]
-	delete(l.matched, evicted)
-	if l.child == evicted {
-		l.child, l.routes = "", nil
+	evicted := f.heap[0]
+	delete(f.of, evicted)
+	if f.name == evicted {
+		f.name, f.last = "", nil
 	}
-	l.matchedHeap[0] = strings.Clone(name)
-	maxHeapSiftDown(l.matchedHeap, 0)
+	f.heap[0] = strings.Clone(name)
+	maxHeapSiftDown(f.heap, 0)
 	return true
+}
+
+func (f *folderRoutes) merge(o *folderRoutes) {
+	for name, folder := range o.of {
+		into := f.of[name]
+		if into == nil {
+			if f.admit(name) {
+				f.of[name] = folder
+			}
+			continue
+		}
+		into.merge(folder)
+	}
+	f.capped = f.capped || o.capped
+}
+
+func (f *folderRoute) merge(o *folderRoute) {
+	addM(&f.files, o.files)
+	for _, r := range o.matched {
+		f.matched.add(r.route, r.m)
+	}
 }
 
 func maxHeapSiftDown(h []string, i int) {
@@ -206,22 +255,30 @@ func (l *laneState) count(k, why string, ok bool, x Example, m Measure, models [
 		addM(&l.loose.m, m)
 		return
 	}
+	route := -1
+	if ok {
+		if route = l.recordFolder(k, x, m, models); route < 0 {
+			route = l.directory.record(k, x, m, models, l.models, l.reasons)
+		}
+	}
 	// The files a route matched under a folder are kept from its first
 	// match there, so a folder that no row matches in keeps nothing.
-	routes := func() *routeMeasures {
-		if !hasChild {
-			return nil
+	if route >= 0 && hasChild {
+		if folder := l.folders.get(child); folder != nil {
+			folder.matched.add(route, m)
 		}
-		return l.routesOf(child)
 	}
-	if ok && l.recordFolder(k, x, m, models, routes) {
+	if l.deepest != "" && strings.HasPrefix(k, l.deepest) {
+		l.countDeep(k[len(l.deepest):], route, m)
+	}
+	if route >= 0 {
 		return
 	}
-	if ok && l.directory.record(k, x, m, models, l.models, l.reasons, routes) {
-		return
-	}
-	if why != "" && why != "literal" {
-		l.reasons[why] = true
+	if !ok {
+		l.skipped++
+		if why != "literal" {
+			l.reasons[why] = true
+		}
 	}
 	addM(&l.loose.m, m)
 	if len(k) <= TemplateKeyBytes {
@@ -229,23 +286,37 @@ func (l *laneState) count(k, why string, ok bool, x Example, m Measure, models [
 	}
 }
 
-// recordFolder counts a file in the repeated-folder row that accepts it;
-// no two of them accept one file. Where a row of file names beside them
-// accepts it too, two rows of the answer would accept one file: overlap
-// says so, and the answer is the baseline (Rules.answer).
-func (l *laneState) recordFolder(k string, x Example, m Measure, models []*model, routes func() *routeMeasures) bool {
+// countDeep counts a file of the folder deepest, by its path there, that route
+// matched, or none where it is negative.
+func (l *laneState) countDeep(path string, route int, m Measure) {
+	add := func(folder *folderRoute) {
+		addM(&folder.files, m)
+		if route >= 0 {
+			folder.matched.add(route, m)
+		}
+	}
+	add(&l.deepAll)
+	if name, _, ok := strings.Cut(path, "/"); ok {
+		if folder := l.deep.get(name); folder != nil {
+			add(folder)
+		}
+	}
+}
+
+// recordFolder counts a file in the repeated-folder row that accepts it, and
+// returns the row, or -1; no two of them accept one file. Where a row of file
+// names beside them accepts it too, two rows of the answer would accept one
+// file: overlap says so, and the answer is the baseline (Rules.answer).
+func (l *laneState) recordFolder(k string, x Example, m Measure, models []*model) int {
 	i, member, tail := folderOwner(models, k)
 	if i < 0 {
-		return false
+		return -1
 	}
 	if r, _, _ := l.directory.lookup(k, models, l.models); r != nil {
 		l.overlap = true
 	}
 	l.models[i].addFolder(models[i].row.Rule.Folder, k, member, tail, x, m, l.directory.scopeNames)
-	if under := routes(); under != nil {
-		under.add(i, m)
-	}
-	return true
+	return i
 }
 
 func (l *laneState) sidebars(why string, x Example, m Measure) {

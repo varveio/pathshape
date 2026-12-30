@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/varveio/pathshape/internal/termtext"
 )
 
 // lineBudget is the number of lines a report aims at, L in the summary
@@ -21,31 +24,44 @@ const lineBudget = 24
 
 const (
 	// allOutsideLimit is the default number of outside examples printed when
-	// TableOptions.All is set and TableOptions.ShowOutside is 0.
+	// TableOptions.Full is set and TableOptions.ShowOutside is 0.
 	allOutsideLimit = 8
 
 	// allDescriptorLimit is the maximum number of descriptor examples printed
-	// on the descriptor summary line when TableOptions.All is set.
+	// on the descriptor summary line when TableOptions.Full is set.
 	allDescriptorLimit = 5
 )
 
-// View chooses what a report shows under its header.
-type View int
+// OptionNames are the names by which the program that prints a report lets
+// its user ask for more, as the report's hints give them.
+type OptionNames struct {
+	// Values is the option that sets TableOptions.Values, "--values" where
+	// empty.
+	Values string
 
-const (
-	// ViewAuto shows the layouts where the groups printed sum TARGET up,
-	// and the folders otherwise.
-	ViewAuto View = iota
-	// ViewLayouts shows the layouts whatever they hold.
-	ViewLayouts
-	// ViewFolders shows the folders whatever the layouts hold.
-	ViewFolders
-)
+	// Full is the option that sets TableOptions.Full, "--full" where empty.
+	Full string
+}
 
 // TableOptions selects what a report prints and how wide its lines are.
 type TableOptions struct {
-	// Fields adds field profiles under each layout printed.
-	Fields bool
+	// Values adds, under each layout printed, a line for each of its fields:
+	// how many values it has, their range and its gaps, and the commonest. It
+	// also says of every layout how many combinations of its values are there,
+	// which is otherwise said only where a reader could take it for a full
+	// product (possible).
+	Values bool
+
+	// NoHeader leaves out the heads of the columns, such as FILES, SIZE and
+	// PATTERN.
+	NoHeader bool
+
+	// Names are the names of the options that the report's hints mention.
+	Names OptionNames
+
+	// UnknownSize is what stands for a size that is not known, "unknown"
+	// where empty.
+	UnknownSize string
 
 	// Filesystem identifies a replay of a filesystem inventory.
 	Filesystem bool
@@ -72,22 +88,20 @@ type TableOptions struct {
 	// Width fitting and escaping always run on plain text before styling.
 	Color bool
 
-	// All prints every group and fits nothing, and shows the layouts
-	// unless View is ViewFolders.
-	All bool
+	// Full prints every group and fits nothing, and shows the layouts
+	// whether or not they sum the scope up.
+	Full bool
 
 	// ShowOutside, when positive, prints up to ShowOutside representative
-	// filenames from Summary.Outside.Sample even when All is false, and
-	// overrides All's default limit (8) when both are set.
+	// filenames from Summary.Outside.Sample even when Full is false, and
+	// overrides Full's default limit (8) when both are set.
 	ShowOutside int
 
-	// View forces the layouts or the folders.
-	View View
-
-	// FolderCommand formats the command that summarizes the named
-	// immediate folder. It gets the name as it is and its result is printed
-	// as it is, so it must quote control characters for the terminal.
-	FolderCommand func(string) string
+	// NextCommand formats the command that summarizes the folder
+	// Summary.NextPrefix. It gets the prefix as it is, with the slash at its
+	// end, and its result is printed as it is, so it must quote control
+	// characters for the terminal.
+	NextCommand func(prefix string) string
 
 	// FolderSizes is the command that lists the folders of TARGET by size,
 	// printed where the answer cannot rank them.
@@ -124,16 +138,29 @@ type page struct {
 	// bound and cell come before a lower bound in a sentence and in a
 	// cell.
 	bound, cell string
+
+	// unknown stands for a size that is not known, and names are the
+	// options that hints mention.
+	unknown string
+	names   OptionNames
+
+	// heads is whether columns have heads.
+	heads bool
 }
 
-// WriteTable prints the adaptive report of a summary: the header, then
-// the layouts that sum TARGET up or, where none do, the folders under it,
-// each line fitted to the width of options. When options.Source is empty
-// and observed is non-empty, the header appends "inventory of <observed>";
-// pass empty observed to omit it.
-func WriteTable(w io.Writer, s Summary, label, observed string, options TableOptions) error {
-	p := page{width: options.Width, color: options.Color}
-	if options.All {
+// newPage is an empty report.
+func newPage(options TableOptions) *page {
+	p := &page{
+		width:   options.Width,
+		color:   options.Color,
+		unknown: cmp.Or(options.UnknownSize, "unknown"),
+		names: OptionNames{
+			Values: cmp.Or(options.Names.Values, "--values"),
+			Full:   cmp.Or(options.Names.Full, "--full"),
+		},
+		heads: !options.NoHeader,
+	}
+	if options.Full {
 		p.width = 0
 	}
 	if options.Truncated {
@@ -142,7 +169,22 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 			p.bound = p.cell
 		}
 	}
+	return p
+}
 
+// WriteTable prints the adaptive report of a summary: the header, then
+// the layouts that sum TARGET up, the ones with the most bytes first, or,
+// where none do, the folders under it, each line fitted to the width of
+// options. A pattern that is wider is continued on the next line, never cut.
+// When options.Source is empty and observed is non-empty, the header appends
+// "inventory of <observed>"; pass empty observed to omit it. An answer of
+// another version, or of none (Summary.Version), is printed without its gaps
+// and combinations, which that version may have worked out by other rules, and
+// with a line that says so.
+func WriteTable(w io.Writer, s Summary, label, observed string, options TableOptions) error {
+	note := s.omittedClaims()
+	s = s.vetted()
+	p := newPage(options)
 	source := "inventory"
 	if options.Filesystem {
 		source = "filesystem inventory"
@@ -169,19 +211,14 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 		return err
 	}
 
+	// Rows that this package counted are in this order already.
+	slices.SortStableFunc(groups, func(a, b group) int { return largestFirst(s.Total)(a.measure, b.measure) })
 	selected, rest := budgetGroups(groups, s.Total)
-	summarized := !s.Abstain && sumsUp(selected, s.Total, s.Others, s.Outside.FolderMarkers)
-	layouts := summarized
-	switch {
-	case options.View == ViewFolders:
-		layouts = false
-	case options.View == ViewLayouts || options.All:
-		layouts = true
-	}
+	layouts := options.Full || !s.Abstain && sumsUp(selected, s.Total, s.Others, s.Outside.FolderMarkers)
 
-	if options.All {
+	if options.Full {
 		if slices.Contains(s.Inference.Reasons, "ambiguous_title") {
-			p.put("  Some families share a title. At most one is shown per title.")
+			p.wrapProse("  ", "Some patterns would print as the same line. Only the one with the most files is shown, and the files of the others count as outside.")
 		}
 		if s.SharedIdentities {
 			p.put("  Some hard-linked names put the same file in multiple measures. Coverage counts each file once.")
@@ -190,7 +227,7 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 
 	switch {
 	case s.Total.Count == 0:
-		if options.All {
+		if options.Full {
 			sampled := int64(0)
 			if s.Inference.SampleSize != nil {
 				sampled = *s.Inference.SampleSize
@@ -203,14 +240,17 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 			p.put("  No files here.")
 		}
 	case layouts:
-		if options.All {
+		if options.Full {
 			selected, rest = groups, nil
 		}
 		p.layouts(s, groups, selected, rest, options)
 	default:
-		p.folders(s, groups, selected, rest, options, summarized)
+		p.folders(s, groups, options)
 	}
 
+	if note != "" {
+		p.wrapStyled("  "+note, p.dim)
+	}
 	_, err := io.WriteString(w, strings.Join(p.lines, "\n")+"\n")
 	return err
 }
@@ -218,12 +258,12 @@ func WriteTable(w io.Writer, s Summary, label, observed string, options TableOpt
 func singleRowGroup(row Row) group {
 	title := row.Display()
 	if row.Measure.Count == 1 && len(row.Examples) == 1 {
-		title = row.Examples[0]
+		title = termtext.Name(row.Examples[0])
 	}
 	return group{
 		rows:    []Row{row},
 		measure: row.Measure,
-		title:   terminalPath(title),
+		title:   printedPattern(title),
 	}
 }
 
@@ -256,7 +296,7 @@ func tableGroups(rows []Row) []group {
 			}
 			continue
 		}
-		g.title = terminalPath(title)
+		g.title = printedPattern(title)
 		for _, label := range labels {
 			g.suffixes = append(g.suffixes, terminal(label))
 		}
@@ -265,19 +305,47 @@ func tableGroups(rows []Row) []group {
 	return groups
 }
 
-// budgetGroups keeps, in the answer's order, each group of at least 1% of
-// the files or of the bytes of total, and returns the others apart. The
-// answer has at most 15 groups, within the 16 the line budget leaves.
+// largestFirst compares two groups or rows of a scope of measure total by the
+// order that an answer lists them in: the most bytes first where any size is
+// known, then the most files.
+func largestFirst(total Measure) func(a, b Measure) int {
+	bytes := knownBytes(total)
+	return func(a, b Measure) int {
+		if bytes {
+			if a.Sizeless() != b.Sizeless() {
+				if a.Sizeless() {
+					return 1
+				}
+				return -1
+			}
+			if a.Size != b.Size {
+				return cmp.Compare(b.Size, a.Size)
+			}
+		}
+		return cmp.Compare(b.Count, a.Count)
+	}
+}
+
+// orderName says what largestFirst orders by.
+func orderName(bytes bool) string {
+	if bytes {
+		return "largest first"
+	}
+	return "most files first"
+}
+
+// budgetGroups splits groups, which are in the order of largestFirst, after
+// the last that holds at least 1% of the files or of the bytes of total, so
+// that every group left out is smaller than each one kept. The answer has at
+// most 15 groups, within the 16 the line budget leaves.
 func budgetGroups(groups []group, total Measure) (selected, rest []group) {
-	for _, g := range groups {
-		big := atLeast(g.measure.Count, total.Count, 100) || knownBytes(total) && atLeast(g.measure.Size, total.Size, 100)
-		if big {
-			selected = append(selected, g)
-		} else {
-			rest = append(rest, g)
+	n := 0
+	for i, g := range groups {
+		if atLeast(g.measure.Count, total.Count, 100) || knownBytes(total) && atLeast(g.measure.Size, total.Size, 100) {
+			n = i + 1
 		}
 	}
-	return selected, rest
+	return groups[:n], groups[n:]
 }
 
 // sumsUp reports whether the groups printed hold at least half of the
@@ -320,58 +388,136 @@ const abstentionLine = "  Patterns do not sum this prefix up."
 // patterns do not sum TARGET up.
 const fallbackGroups = 3
 
+// patternIndent is the column at which a pattern or a folder begins.
+const patternIndent = 25
+
+// figures is the start of a table line: the files and the size of m.
+func (p *page) figures(m Measure) string {
+	return fmt.Sprintf("  %9s  %10s  ", p.cell+count(m.Count), p.size(m, p.cell))
+}
+
+// titles is how each group's template is printed. One that takes more than two
+// lines has its long braces shortened ({#}, {*}), unless another would then
+// print as the same line, or the lines of its fields under it name them.
+func (p *page) titles(groups []group, values bool) []string {
+	titles := make([]string, len(groups))
+	shortened := map[string]int{}
+	for i, g := range groups {
+		titles[i] = g.display(0)
+		if !values && p.width > 0 && len(p.patternLines(titles[i], patternIndent)) > 2 {
+			titles[i] = g.display(1)
+		}
+		shortened[titles[i]]++
+	}
+	for i, g := range groups {
+		if shortened[titles[i]] > 1 {
+			titles[i] = g.display(0)
+		}
+	}
+	return titles
+}
+
+// patternLines breaks a template into lines for a table whose figures take
+// indent columns, the lines after the first two columns further in.
+func (p *page) patternLines(title string, indent int) []string {
+	if p.width <= 0 {
+		return []string{title}
+	}
+	return breakPattern(title, max(p.width-indent, 1), max(p.width-indent-2, 1))
+}
+
+// tableLine prints figures and then title, a template or a folder, whole: it
+// goes on in further lines where the width leaves no room, and under the
+// figures where they leave it next to none.
+func (p *page) tableLine(figures, title string, style func(string) string) {
+	indent := cells(figures)
+	lead := figures
+	if p.width > 0 && p.width < indent+20 && cells(title) > p.width-indent {
+		p.putRaw(fit(strings.TrimRight(figures, " "), p.width))
+		indent = min(4, p.width/4)
+		lead = strings.Repeat(" ", indent)
+	}
+	for _, line := range p.patternLines(title, indent) {
+		p.putRaw(lead + style(line))
+		lead = strings.Repeat(" ", indent+2)
+	}
+}
+
 // patternTable prints the head of the pattern table and one line for each
 // group, with its members, its fields and, for the first, an example. It
-// returns the level the templates were printed at (display).
-func (p *page) patternTable(s Summary, selected []group, options TableOptions) int {
-	room := p.width - 24
-	level := 0
-	if p.width > 0 && slices.ContainsFunc(selected, func(g group) bool { return cells(g.display(0)) > room }) {
-		level = 1
+// returns the templates as printed.
+func (p *page) patternTable(s Summary, selected []group, options TableOptions) []string {
+	titles := p.titles(selected, options.Values)
+	head := "PATTERN"
+	if len(tableGroups(s.Top)) > 1 {
+		head += " (" + orderName(knownBytes(s.Total)) + ")"
 	}
-	p.putDim(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), "PATTERN"))
+	p.head(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), head))
 	for i, g := range selected {
-		title := g.display(level)
-		if p.width > 0 {
-			title = fit(title, room)
-		}
-		prefix := fmt.Sprintf("  %9s  %10s  ", p.cell+count(g.measure.Count), p.size(g.measure, p.cell))
-		plain := prefix + title
-		if p.width > 0 {
-			plain = fit(plain, p.width)
-		}
-		if strings.HasPrefix(plain, prefix) {
-			p.putRaw(prefix + p.pattern(plain[len(prefix):]))
-		} else {
-			p.putRaw(plain)
-		}
-		p.members(g)
-		if options.Fields {
-			p.fields(g, options.All)
+		p.tableLine(p.figures(g.measure), titles[i], p.pattern)
+		p.members(g, options.Values || options.Full)
+		if options.Values {
+			p.fields(g, options.Full)
 		}
 		if i == 0 && len(g.rows[0].Examples) > 0 {
-			p.putDim(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", terminalPath(g.rows[0].Examples[0])))
+			p.putFitted(fmt.Sprintf("  %9s  %10s  e.g. %s", "", "", printedPath(g.rows[0].Examples[0])))
 		}
 	}
 
-	return level
+	return titles
+}
+
+// possible reports whether a report says how many combinations of its fields'
+// values row has: where some are missing and the reader could take it for a full
+// product, since at least half of them are there, or each field shows all of its
+// values. Of a sparser row, such as one of dates and serial numbers, it would
+// say only that the numbers are unrelated. Always asks for every row that lacks
+// some. A row with too many to count may lack some, and has no more than files.
+func possible(row Row, always bool) bool {
+	have, all := row.Combinations, row.PossibleCombinations
+	if all == 0 || have >= all {
+		return false
+	}
+	if have == 0 {
+		have = min(row.Measure.Count, all)
+	}
+	return always || have >= all-all/2 || !slices.ContainsFunc(row.Fields, func(f Evidence) bool {
+		return f.SameAsField == 0 && f.Statistics.Missing == nil && shortList(f) == ""
+	})
+}
+
+// combinationWords says how many of the possible combinations of its fields'
+// values row has, and noun what they are, or that they were too many to count.
+// Cell comes before a count of what a listing held that is not complete.
+func combinationWords(row Row, cell, noun string) string {
+	all := count(row.PossibleCombinations) + " possible" + noun
+	switch {
+	case row.PossibleCombinations == 0 || row.Combinations >= row.PossibleCombinations:
+		return ""
+	case row.Combinations > 0:
+		return cell + count(row.Combinations) + " of " + all
+	case cell == "" && row.Measure.Count < row.PossibleCombinations:
+		return "at most " + count(row.Measure.Count) + " of " + all
+	}
+	return all + ", too many to check"
 }
 
 // layouts prints the groups selected, one line each, and the lines after
 // them.
 func (p *page) layouts(s Summary, groups, selected, rest []group, options TableOptions) {
-	p.coverage(s, len(groups), options.All, options.Replayed)
+	p.coverage(s, len(groups), options.Full, options.Replayed)
 	if s.Abstain {
 		p.put(abstentionLine)
 	}
-	if options.All || s.Abstain && len(selected) > 0 {
+	ranges := slices.ContainsFunc(selected, func(g group) bool { return strings.Contains(g.display(0), "..") })
+	if ranges && (options.Full || s.Abstain) {
 		p.wrapProse("  ", rangeLegend)
-		if legend := s.EqualityLegend(); legend != "" {
-			p.wrapProse("  ", legend)
-		}
 	}
 
-	level := p.patternTable(s, selected, options)
+	var titles []string
+	if len(selected) > 0 {
+		titles = p.patternTable(s, selected, options)
+	}
 
 	more := ""
 	if slices.Contains(s.Inference.Reasons, "model_limit") && len(groups) >= TemplateMaxRows {
@@ -383,32 +529,38 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		if more != "" {
 			parts = append(parts, more)
 		}
-		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), append(parts, "--all shows them"))
+		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), append(parts, p.names.Full+" shows them"))
 	}
 
-	outside := "the pattern"
-	if len(groups) != 1 {
-		outside = fmt.Sprintf("all %d patterns", len(groups))
+	outside := fmt.Sprintf("all %d patterns", len(groups))
+	switch len(groups) {
+	case 0:
+		outside = "any pattern"
+	case 1:
+		outside = "the pattern"
 	}
 	head := fmt.Sprintf("  Outside %s: %s", outside, p.bound+files(s.Outside.Measure.Count))
 	parts := []string{p.size(s.Outside.Measure, p.bound)}
 	if s.Outside.Unnamed > 0 {
 		parts = append(parts, fmt.Sprintf("%s%s empty, invalid or folder-marker %s", p.bound, count(s.Outside.Unnamed), noun(int(min(s.Outside.Unnamed, 2)), "name")))
 	}
-	if more != "" && options.All {
+	if s.Outside.Skipped > 0 {
+		parts = append(parts, p.skipped(s))
+	}
+	if more != "" && options.Full {
 		parts = append(parts, more)
 	}
 	outsideLimit := options.ShowOutside
-	if options.All && outsideLimit <= 0 {
+	if options.Full && outsideLimit <= 0 {
 		outsideLimit = allOutsideLimit
 	}
 	branches := slices.DeleteFunc(slices.Clone(s.UncoveredBranches), func(b BranchHint) bool { return b.Total.Count == 1 })
 	line := head + " · " + strings.Join(parts, " · ")
 	switch {
-	case options.All:
+	case options.Full:
 		p.putDim(line)
 		p.outsideNames(s.Outside.Sample, outsideLimit)
-		p.branches(s, branches, options.FolderCommand)
+		p.branches(s, branches)
 	case p.width > 0 && cells(line) > p.width:
 		p.wrapDim(head, parts)
 		p.outsideNames(s.Outside.Sample, outsideLimit)
@@ -421,48 +573,127 @@ func (p *page) layouts(s Summary, groups, selected, rest []group, options TableO
 		p.putDim("  Folders and other entries: " + p.size(s.Others, p.bound) + " on disk")
 	}
 
-	next := ""
-	if len(branches) > 0 && options.FolderCommand != nil {
-		next = options.FolderCommand(branches[0].Name)
-	}
-
-	if line := s.dominantFile(options.Incomplete || options.Truncated); line != "" {
+	if line := p.dominantFile(s, options.Incomplete || options.Truncated); line != "" {
 		p.put("  " + line)
 	}
-	if options.All {
+	if options.Full {
 		p.descriptors(s)
 		if s.Abstain {
 			if i := s.StandaloneFamily(); i >= 0 {
 				family := s.Top[i]
-				p.put(fmt.Sprintf("  Largest repeated family (%s of scope): %s", byteShare(family.Measure, s.Total), terminalPath(family.Display())))
+				p.put(fmt.Sprintf("  Largest repeated family (%s of scope): %s", byteShare(family.Measure, s.Total), printedPattern(family.Display())))
 			}
-			p.folderTable(s, options)
+			p.folderTable(s, options, branches)
 			p.largestFiles(s.Largest)
 		}
 	}
-	p.shortened(level)
-	p.next(next)
+	p.legend(titles)
+	p.next(s, options)
 }
 
-// shortened explains the marks of templates printed at a level above 0.
-func (p *page) shortened(level int) {
-	if level > 0 {
-		p.wrapDim("  {#} a number", []string{"{*} a name", "--fields shows ranges and counts"})
+// skipped says how many files have names that were compared with no pattern.
+func (p *page) skipped(s Summary) string {
+	return fmt.Sprintf("%s%s not compared (over %s bytes, over %d folders deep, or not a file name)",
+		p.bound, count(s.Outside.Skipped)+" "+noun(int(min(s.Outside.Skipped, 2)), "name"), count(TemplateKeyBytes), templateDepthLimit-1)
+}
+
+// legend explains, on one line, the notation that the templates printed use, if
+// any does.
+func (p *page) legend(titles []string) {
+	var suffix, letters, braces, backslash, number, name bool
+	used := map[string]bool{}
+	for _, title := range titles {
+		suffix = suffix || strings.HasPrefix(title, suffixLabel)
+		for token := range patternTokens(title) {
+			content, ok := braceContent(token)
+			if !ok {
+				braces = braces || token == `\{` || token == `\}`
+				backslash = backslash || token == `\\`
+				continue
+			}
+			if strings.HasPrefix(content, "=") {
+				letters = true
+				continue
+			}
+			if m := letterText.FindStringSubmatch(content); m != nil {
+				content = m[2]
+			}
+			kind, _, counted := strings.Cut(content, " · ")
+			switch {
+			case content == "#":
+				number = true
+			case content == "*":
+				name = true
+			case content == "hex", content == "id", counted && (kind == "name" || kind == "code"):
+				used[kind] = true
+			case content == "path", content == "1 path", strings.HasSuffix(content, " paths"):
+				used["paths"] = true
+			}
+		}
 	}
+
+	var parts []string
+	add := func(when bool, part string) {
+		if when {
+			parts = append(parts, part)
+		}
+	}
+	add(suffix, "per suffix = files that differ only in their ending, counted together")
+	add(letters, "{A=…} and {=A} = the same text in both places")
+	add(used["hex"], "{hex} = a hexadecimal ID")
+	add(used["id"], "{id} = a UUID")
+	add(used["name"], "{name · N values} = N different names")
+	add(used["code"], "{code · N values} = N different short codes")
+	add(used["paths"], "{N paths} = N different paths inside those folders")
+	add(braces, `\{ and \} = braces in the names themselves`)
+	add(backslash, `\\ = a backslash in the names themselves`)
+	add(number, "{#} = a number")
+	add(name, "{*} = a name")
+	add(number || name, p.names.Values+" shows ranges and counts")
+	if len(parts) == 0 {
+		return
+	}
+	line := "  Key: " + parts[0]
+	for _, part := range parts[1:] {
+		if p.width > 0 && cells(line+"; "+part) > p.width {
+			p.wrapStyled(line+";", p.dim)
+			line = "    " + part
+			continue
+		}
+		line += "; " + part
+	}
+	p.wrapStyled(line, p.dim)
 }
 
 // members prints, under a suffix group, the files and the size of each of
 // its rows by its ending, joined by " | ", on a second line where the
-// width leaves no room for the next.
-func (p *page) members(g group) {
+// width leaves no room for the next. Under any group it says where files are
+// fewer than the combinations of the values shown (possible).
+func (p *page) members(g group, always bool) {
 	if len(g.suffixes) == 0 {
+		if row := g.rows[0]; possible(row, always) {
+			p.putDim(fmt.Sprintf("%*s%s", patternIndent, "", combinationWords(row, p.cell, " combinations")))
+		}
 		return
 	}
 
 	const indent = "                "
+	// Endings that miss as many share one line for it.
+	first, short := g.rows[0], true
+	for _, row := range g.rows {
+		short = short && possible(row, always) && combinationWords(row, p.cell, "") == combinationWords(first, p.cell, "")
+	}
 	line := ""
 	for i, row := range g.rows {
-		part := fmt.Sprintf("%s %s · %s", g.suffixes[i], p.cell+files(row.Measure.Count), p.size(row.Measure, p.cell))
+		of := ""
+		switch {
+		case short || !possible(row, always):
+		case row.Combinations == row.Measure.Count:
+			of = " of " + count(row.PossibleCombinations) + " possible"
+		default: // The listing repeats some names, or has too many.
+			of = " (" + combinationWords(row, p.cell, "") + ")"
+		}
+		part := fmt.Sprintf("%s %s%s · %s", g.suffixes[i], p.cell+files(row.Measure.Count), of, p.size(row.Measure, p.cell))
 		switch {
 		case line == "":
 			line = indent + part
@@ -474,6 +705,9 @@ func (p *page) members(g group) {
 		}
 	}
 	p.putDim(line)
+	if short {
+		p.putDim(indent + combinationWords(first, p.cell, " combinations for each ending"))
+	}
 }
 
 // coverage prints the line of what every layout of the answer holds, the
@@ -521,7 +755,7 @@ func (p *page) coverage(s Summary, layouts int, full, replayed bool) {
 // most, and so not against the layouts the line counts.
 func (p *page) largestShare(s Summary, line string, branches []BranchHint) string {
 	for i, b := range branches {
-		add := fmt.Sprintf(", %s/ (%s)", terminalPath(b.Name), p.cell+sizeText(b.UnexplainedBytes))
+		add := fmt.Sprintf(", %s/ (%s)", printedPath(b.Name), p.cell+sizeText(b.UnexplainedBytes))
 		if i == 0 {
 			add = " · largest share in" + add[1:]
 		}
@@ -533,14 +767,14 @@ func (p *page) largestShare(s Summary, line string, branches []BranchHint) strin
 	return line
 }
 
-// branches prints, with --all, one line for each folder that holds much
+// branches prints, in the full report, one line for each folder that holds much
 // of what is outside, with its files, its size and how much of it the
 // layouts leave out. Those of an abstained answer are measured against
 // its largest layout, or against none.
-func (p *page) branches(s Summary, branches []BranchHint, command func(string) string) {
+func (p *page) branches(s Summary, branches []BranchHint) {
 	standalone := s.StandaloneFamily()
-	for i, b := range branches {
-		line := fmt.Sprintf("  %s/ · %s · %s", terminalPath(b.Name), p.bound+files(b.Total.Count), p.size(b.Total, p.bound))
+	for _, b := range branches {
+		line := fmt.Sprintf("  %s/ · %s · %s", printedPath(b.Name), p.bound+files(b.Total.Count), p.size(b.Total, p.bound))
 		switch {
 		case !s.Abstain:
 			line += fmt.Sprintf(" · %s outside the patterns · %s of its bytes in them", p.bound+sizeText(b.UnexplainedBytes), share(b.Covered.Size, b.Total.Size))
@@ -548,12 +782,6 @@ func (p *page) branches(s Summary, branches []BranchHint, command func(string) s
 			line += fmt.Sprintf(" · %s outside the largest pattern · %s of its bytes in it", p.bound+sizeText(b.UnexplainedBytes), share(b.Covered.Size, b.Total.Size))
 		default:
 			line += fmt.Sprintf(" · %s unexplained · %s covered", p.bound+sizeText(b.UnexplainedBytes), share(b.Covered.Size, b.Total.Size))
-		}
-		// The first branch's command is printed with Next.
-		if i > 0 && command != nil {
-			if step := command(b.Name); step != "" {
-				line += " · " + step
-			}
 		}
 		p.put(line)
 	}
@@ -581,9 +809,9 @@ func (p *page) outsideNames(sample []Example, limit int) {
 		}
 	}
 
-	line := "  Outside, e.g. " + largestFile(names[0])
+	line := "  Outside, e.g. " + p.file(names[0], len("  Outside, e.g. "))
 	for _, x := range names[1:] {
-		item := largestFile(x)
+		item := p.file(x, 4)
 		if p.width > 0 && cells(line)+cells(", "+item) > p.width {
 			p.put(line)
 			line = "    " + item
@@ -594,7 +822,7 @@ func (p *page) outsideNames(sample []Example, limit int) {
 	p.put(line)
 }
 
-// descriptors prints, with --all, the files such as README and LICENSE,
+// descriptors prints, in the full report, the files such as README and LICENSE,
 // in the layouts or outside them, and the nearest path for up to the first
 // five descriptor families by name (rankByName).
 func (p *page) descriptors(s Summary) {
@@ -607,7 +835,7 @@ func (p *page) descriptors(s Summary) {
 		if d.Nearest == "" {
 			continue
 		}
-		examples = append(examples, terminalPath(d.Nearest))
+		examples = append(examples, printedPath(d.Nearest))
 		if len(examples) == allDescriptorLimit {
 			break
 		}
@@ -624,9 +852,13 @@ func (p *page) largestFiles(largest []Example) {
 	if len(largest) == 0 {
 		return
 	}
-	line := "  Largest files: " + largestFile(largest[0])
+	lead := "  Largest files: "
+	if len(largest) == 1 {
+		lead = "  Largest file: "
+	}
+	line := lead + p.file(largest[0], len(lead))
 	if len(largest) > 1 {
-		second := ", " + largestFile(largest[1])
+		second := ", " + p.file(largest[1], 0)
 		if p.width == 0 || cells(line)+cells(second) <= p.width {
 			line += second
 		}
@@ -680,34 +912,37 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 	p.wrap(head, headParts)
 
 	var shown, folded []group
-	if options.All {
+	if options.Full {
 		shown = groups
 	} else {
-		for _, g := range groups {
+		n := 0
+		for i, g := range groups {
 			fShare, bShare, rowHasBytes := estimateGroupShares(g)
-			if fShare >= 0.01 || (rowHasBytes && bShare >= 0.01) {
-				shown = append(shown, g)
-			} else {
-				folded = append(folded, g)
+			if fShare >= 0.01 || rowHasBytes && bShare >= 0.01 {
+				n = i + 1
 			}
 		}
+		shown, folded = groups[:n], groups[n:]
 		if len(shown) == 0 {
 			n := min(10, len(groups))
 			shown, folded = groups[:n], groups[n:]
 		}
 	}
 
-	if hasBytes {
-		p.putDim(fmt.Sprintf("  %6s  %6s  %s", "FILES%", "BYTES%", "PATTERN"))
-	} else {
-		p.putDim("      SHARE  PATTERN")
+	head = "PATTERN"
+	if len(groups) > 1 {
+		head += " (" + orderName(hasBytes) + ")"
 	}
+	if hasBytes {
+		p.head(fmt.Sprintf("  %6s  %6s  %s", "FILES%", "BYTES%", head))
+	} else {
+		p.head("      SHARE  " + head)
+	}
+	var titles []string
 	for gi, g := range shown {
 		groupShare, groupByteShare, rowHasBytes := estimateGroupShares(g)
-		title := g.title
-		if len(g.rows) > 1 && len(g.suffixes) > 0 {
-			title = "per suffix: " + title
-		}
+		title := g.display(0)
+		titles = append(titles, title)
 		var prefix string
 		if hasBytes {
 			byteCell := "n/a"
@@ -718,28 +953,13 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		} else {
 			prefix = fmt.Sprintf("  %9s  ", formatEstimateShare(groupShare))
 		}
-		rowLine := prefix + terminal(title)
-		if p.width > 0 && cells(rowLine) > p.width {
-			rowLine = truncateLine(rowLine, p.width)
-		}
-		if p.width > 0 {
-			rowLine = fit(rowLine, p.width)
-		}
-		if strings.HasPrefix(rowLine, prefix) {
-			p.putRaw(prefix + p.pattern(rowLine[len(prefix):]))
-		} else {
-			p.putRaw(rowLine)
-		}
+		p.tableLine(prefix, title, p.pattern)
 		if gi == 0 && len(g.rows) > 0 && len(g.rows[0].Examples) > 0 {
 			indent := 13
 			if hasBytes {
 				indent = 18
 			}
-			ex := fmt.Sprintf("%*se.g. %s", indent, "", terminalPath(g.rows[0].Examples[0]))
-			if p.width > 0 && cells(ex) > p.width {
-				ex = truncateLine(ex, p.width)
-			}
-			p.putDim(ex)
+			p.putFitted(fmt.Sprintf("%*se.g. %s", indent, "", printedPath(g.rows[0].Examples[0])))
 		}
 	}
 	if len(folded) > 0 {
@@ -764,9 +984,10 @@ func (p *page) estimate(s Summary, groups []group, options TableOptions) {
 		if hasBytes && foldedHasBytes {
 			foldedParts = append(foldedParts, fmt.Sprintf("%s of bytes", formatEstimateShare(foldedByteShare)))
 		}
-		foldedParts = append(foldedParts, "--all shows them")
+		foldedParts = append(foldedParts, p.names.Full+" shows them")
 		p.wrap(foldedHead, foldedParts)
 	}
+	p.legend(titles)
 	p.largestFiles(s.Largest)
 }
 
@@ -796,56 +1017,25 @@ func formatEstimateShare(f float64) string {
 	}
 }
 
-func truncateLine(line string, width int) string {
-	if width <= 1 || cells(line) <= width {
-		return line
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range line {
-		w := cells(string(r))
-		if used+w >= width {
-			break
-		}
-		b.WriteRune(r)
-		used += w
-	}
-	b.WriteRune('…')
-	return b.String()
-}
-
-// fallbackPatterns prints the largest layouts found above the folders, and
-// one line for the others. The largest are those of the most bytes where
-// TARGET's bytes are known, of the most files otherwise and between equal
-// sizes, and among equals those the answer has first.
-func (p *page) fallbackPatterns(s Summary, selected, rest []group, options TableOptions) {
-	ranked := slices.Concat(selected, rest)
-	bytes := knownBytes(s.Total)
-	slices.SortStableFunc(ranked, func(a, b group) int {
-		if bytes && a.measure.Size != b.measure.Size {
-			return cmp.Compare(b.measure.Size, a.measure.Size)
-		}
-		return cmp.Compare(b.measure.Count, a.measure.Count)
-	})
-	selected, rest = ranked, nil
-	if len(ranked) > fallbackGroups {
-		selected, rest = ranked[:fallbackGroups], ranked[fallbackGroups:]
-	}
-	level := 0
+// fallbackPatterns prints the first of groups, the largest, above the folders,
+// and one line for the others.
+func (p *page) fallbackPatterns(s Summary, groups []group, options TableOptions) {
+	n := min(len(groups), fallbackGroups)
+	selected, rest := groups[:n], groups[n:]
+	var titles []string
 	if len(selected) > 0 {
-		level = p.patternTable(s, selected, options)
+		titles = p.patternTable(s, selected, options)
 	}
 	if len(rest) > 0 {
 		m := sum(rest)
-		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), []string{p.bound + files(m.Count), p.size(m, p.bound), "--all shows them"})
+		p.wrapDim(fmt.Sprintf("  + %d smaller %s", len(rest), noun(len(rest), "pattern")), []string{p.bound + files(m.Count), p.size(m, p.bound), p.names.Full + " shows them"})
 	}
-	p.shortened(level)
+	p.legend(titles)
 }
 
 // folders prints the folders under TARGET by size, where the layouts do not
-// sum it up or when ViewFolders was explicitly requested. In the first case
-// the largest layouts found come before them.
-func (p *page) folders(s Summary, groups, selected, rest []group, options TableOptions, summarized bool) {
+// sum it up, after the largest layouts found.
+func (p *page) folders(s Summary, groups []group, options TableOptions) {
 	if s.Matched.Count == 0 {
 		p.put("  No pattern repeats here.")
 	} else {
@@ -853,75 +1043,72 @@ func (p *page) folders(s Summary, groups, selected, rest []group, options TableO
 		if len(groups) == 1 {
 			verb = "holds"
 		}
-		verdict := ""
-		if !summarized {
-			verdict = ", too few to sum it up"
-		}
+		const verdict = ", too few to sum it up"
 		held := fmt.Sprintf("%s %s %s of the files", plural(len(groups), "pattern"), verb, share(s.Matched.Count, s.Total.Count))
 		if s.Total.Unsized > s.Matched.Unsized {
 			p.wrapProse("  ", fmt.Sprintf("%s (%s of known bytes; %s)%s", held, p.size(s.Matched, ""), plural(int(s.Total.Unsized), "unsized file"), verdict))
 		} else {
 			p.wrapProse("  ", fmt.Sprintf("%s · %s of the bytes%s", held, byteShare(s.Matched, s.Total), verdict))
 		}
-		if options.View != ViewFolders {
-			p.fallbackPatterns(s, selected, rest, options)
-		}
+		p.fallbackPatterns(s, groups, options)
 	}
 
-	shown := p.folderTable(s, options)
+	if s.Outside.Skipped > 0 {
+		p.wrapProse("  ", p.skipped(s)+".")
+	}
+
+	p.folderTable(s, options, nil)
 	p.largestFiles(s.Largest)
 	if options.ShowOutside > 0 {
 		p.outsideNames(s.Outside.Sample, options.ShowOutside)
 	}
-
-	pick := slices.IndexFunc(shown, func(f folder) bool { return f.layout })
-	if pick < 0 && len(shown) > 0 && shown[0].measure.Count > 1 {
-		pick = 0
-	}
-	if pick >= 0 && s.Total.Count > 1 && options.FolderCommand != nil {
-		p.next(options.FolderCommand(shown[pick].name))
-	}
+	p.next(s, options)
 }
 
 // folderTable prints the folders under TARGET that hold at least 1% of
-// its files or bytes, every folder with --all, and then the line of the
-// others, and returns the folders printed.
-func (p *page) folderTable(s Summary, options TableOptions) []folder {
-	all := s.folderList(options.All)
+// its files or bytes, every folder in the full report, and then the line of the
+// others.
+func (p *page) folderTable(s Summary, options TableOptions, told []BranchHint) {
+	all := s.folderList(options.Full)
 	var shown, rest []folder
 	for _, f := range all {
 		big := atLeast(f.measure.Count, s.Total.Count, 100) || knownBytes(s.Total) && atLeast(f.measure.Size, s.Total.Size, 100)
-		if options.All || (s.FoldersCapped || big) && len(shown) < lineBudget-8 {
+		if options.Full || (s.FoldersCapped || big) && len(shown) < lineBudget-8 {
 			shown = append(shown, f)
 		} else {
 			rest = append(rest, f)
 		}
 	}
 
-	if len(shown) > 0 {
+	isTold := func(f folder) bool {
+		return slices.ContainsFunc(told, func(b BranchHint) bool { return b.Name == f.name })
+	}
+	listed := slices.DeleteFunc(slices.Clone(shown), isTold)
+	if len(listed) > 0 {
 		heading := "FOLDER"
 		switch {
-		case s.FoldersCapped && options.All:
-			heading = fmt.Sprintf("FOLDER (%d of more than %d)", len(shown), folderCap)
+		case s.FoldersCapped && options.Full:
+			heading = fmt.Sprintf("FOLDER (%d of more than %d)", len(listed), folderCap)
 		case s.FoldersCapped:
 			heading = "FOLDER (each holds 5% of the bytes or more)"
 		}
-		p.putDim(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), heading))
+		if len(listed) < len(shown) {
+			heading += " besides those above"
+		}
+		p.head(fmt.Sprintf("  %9s  %10s  %s", "FILES", sizeHead(s), heading))
 	}
-	for _, f := range shown {
-		mark := ""
+	for _, f := range listed {
+		const mark = "  · has a pattern"
+		title := printedPath(f.name) + "/"
 		if f.layout {
-			mark = "  " + p.cyan("· has a pattern")
+			title += mark
 		}
-		plain := fmt.Sprintf("  %9s  %10s  %s/", p.cell+count(f.measure.Count), p.size(f.measure, p.cell), terminalPath(f.name))
-		if f.layout {
-			plain += "  · has a pattern"
-		}
-		if p.width > 0 && cells(plain) > p.width {
-			p.put(plain)
-		} else {
-			p.putRaw(fmt.Sprintf("  %9s  %10s  %s/%s", p.cell+count(f.measure.Count), p.size(f.measure, p.cell), terminalPath(f.name), mark))
-		}
+		p.tableLine(p.figures(f.measure), title, func(line string) string {
+			if name, ok := strings.CutSuffix(line, mark); ok && f.layout {
+				return name + "  " + p.cyan("· has a pattern")
+			}
+			return line
+		})
 	}
 
 	overlap := slices.Contains(s.Inference.Reasons, folderOverlap)
@@ -931,14 +1118,14 @@ func (p *page) folderTable(s Summary, options TableOptions) []folder {
 	if s.FoldersCapped {
 		p.cappedRest(s, shown, overlap || options.Incomplete || options.Truncated)
 		line := fmt.Sprintf("  More than %d folders here.", folderCap)
-		if options.FolderSizes != "" {
-			line += " To list them by size: " + options.FolderSizes
+		if options.FolderSizes == "" {
+			p.put(line)
+		} else {
+			p.command(line+" To list them by size:", options.FolderSizes)
 		}
-		p.put(line)
 	} else {
 		p.folderRest(s, all, rest, options.Incomplete || options.Truncated)
 	}
-	return shown
 }
 
 // folderList is the folders of the answer, largest first, two of one size
@@ -1008,11 +1195,11 @@ func (p *page) folderRest(s Summary, all, rest []folder, incomplete bool) {
 	}
 	switch {
 	case !incomplete && direct.Count == total.Count && !below:
-		verb := "are"
+		all := "All " + files(total.Count) + " are"
 		if total.Count == 1 {
-			verb = "is"
+			all = "The only file is"
 		}
-		p.put(fmt.Sprintf("  All %s %s directly in this folder, in no folder under it.", files(total.Count), verb))
+		p.put("  " + all + " directly in this folder, in no folder under it.")
 	case direct.Count > 0:
 		p.put(fmt.Sprintf("  %s directly in this folder · %s", p.bound+files(direct.Count), p.size(direct, p.bound)))
 	}
@@ -1049,12 +1236,26 @@ func (p *page) cappedRest(s Summary, shown []folder, uncertain bool) {
 	}
 }
 
-func largestFile(f Example) string {
-	name := terminalPath(f.Key)
+// file is a file and its size, for a line on which indent columns come before
+// it. A name too long for the line is shortened, and its size is not.
+func (p *page) file(f Example, indent int) string {
+	name := printedPath(f.Key)
 	if name == "" {
 		name = "[path omitted]"
 	}
-	return name + " (" + sizeText(f.Size) + ")"
+	size := " (" + p.sizeText(f.Size) + ")"
+	if room := p.width - indent - cells(size); p.width > 0 && cells(name) > room {
+		name = fit(name, room)
+	}
+	return name + size
+}
+
+// sizeText is sizeText, or the page's word for a size that is not known.
+func (p *page) sizeText(n int64) string {
+	if n < 0 {
+		return p.unknown
+	}
+	return sizeText(n)
 }
 
 // fields prints each row's field profiles. The compact view lists independent
@@ -1080,8 +1281,8 @@ func (p *page) fields(g group, full bool) {
 
 func (p *page) rowFields(row Row, ending string) {
 	type line struct {
-		brace, kind, detail string
-		values              []string
+		brace, kind     string
+		detail, commons []string
 	}
 	var lines []line
 	braceWidth, kindWidth := 0, 0
@@ -1091,7 +1292,7 @@ func (p *page) rowFields(row Row, ending string) {
 			continue
 		}
 		l := line{brace: brace, kind: fieldKind(f.Type)}
-		l.detail, l.values = fieldDetail(f, row.Measure.Count)
+		l.detail, l.commons = fieldDetail(f, row.Measure.Count)
 		lines = append(lines, l)
 		braceWidth = max(braceWidth, cells(l.brace))
 		kindWidth = max(kindWidth, cells(l.kind))
@@ -1101,50 +1302,87 @@ func (p *page) rowFields(row Row, ending string) {
 		p.put(fmt.Sprintf("%16sin the %s files:", "", ending))
 	}
 	for _, l := range lines {
-		head := fmt.Sprintf("%16s%s  %s  %s", "", padCells(l.brace, braceWidth), padCells(l.kind, kindWidth), l.detail)
-		values := l.values
-		text := head + commonest(values)
-		for p.width > 0 && len(values) > 0 && cells(text) > p.width {
-			values = values[:len(values)-1]
-			text = head + commonest(values)
+		head := fmt.Sprintf("%16s%s  %s", "", padCells(l.brace, braceWidth), padCells(l.kind, kindWidth))
+		p.flow(head, "  ", append(l.detail, commonest(l.commons)...))
+	}
+}
+
+// flow prints head, sep and then parts, each of which begins with its own
+// separator but the first, and goes on in a further line where the width
+// leaves no room for the next, so that no figure is cut. A head that is wider
+// than a line breaks as a pattern does, and a part between its words, if they
+// all fit a line.
+func (p *page) flow(head, sep string, parts []string) {
+	const indent = 18
+	words := func(line string) {
+		if slices.ContainsFunc(units(strings.Fields(line)), func(word string) bool { return cells(word) > p.width-indent-2 }) {
+			p.putWhole(line)
+			return
 		}
-		p.put(text)
+		p.put(line)
+	}
+	line, put := head, p.putWhole
+	for i, part := range parts {
+		if i == 0 {
+			part = sep + part
+		}
+		if p.width > 0 && cells(line)+cells(part) > p.width {
+			if strings.HasPrefix(part, ",") {
+				line += ","
+			}
+			put(strings.TrimRight(line, " "))
+			line, put = strings.Repeat(" ", indent)+strings.TrimLeft(part, " ,·"), words
+			continue
+		}
+		line += part
+	}
+	put(line)
+}
+
+// putWhole prints a line that is broken, and not cut, where it is too wide.
+func (p *page) putWhole(line string) {
+	if p.width <= 0 || cells(line) <= p.width {
+		p.putRaw(line)
+		return
+	}
+	indent := min(18, p.width/4)
+	for i, part := range breakPattern(line, p.width, p.width-indent) {
+		if i > 0 {
+			part = strings.Repeat(" ", indent) + part
+		}
+		p.putRaw(part)
 	}
 }
 
 func (p *page) fullField(f Evidence) {
-	distinct, status, top := "unknown", "unknown", "unavailable"
-	if st := f.Statistics; st != nil {
-		distinct = count(int64(st.Distinct))
-		if st.MoreThan > 0 {
-			distinct = fmt.Sprintf("more than %d", st.MoreThan)
-		}
-		if st.Range != "" {
-			status = st.Range
-		}
-		var values []string
-		for _, v := range st.Top {
-			values = append(values, fmt.Sprintf("%s (%s)", terminal(v.Value), files(v.Paths)))
-		}
-		if len(values) > 0 {
-			top = strings.Join(values, ", ")
+	parts := []string{"values unknown"}
+	if f.Statistics != nil {
+		detail, _ := fieldDetail(f, 0)
+		parts = detail
+		for i, v := range f.Statistics.Top {
+			sep := ", "
+			if i == 0 {
+				sep = " · commonest "
+			}
+			parts = append(parts, fmt.Sprintf("%s%s (%s)", sep, termtext.Name(v.Value), files(v.Paths)))
 		}
 	}
-	span := "unavailable"
-	if f.Complete {
-		span = terminal(f.Min) + ".." + terminal(f.Max)
-	}
-	p.put(fmt.Sprintf("                Field %d · %s · %s distinct · range %s (%s) · top values %s", f.Position+1, terminal(f.Type), distinct, span, status, top))
+	p.flow(fmt.Sprintf("                Field %d · %s", f.Position+1, terminal(f.Type)), " · ", parts)
 }
 
-func commonest(values []string) string {
-	if len(values) == 0 {
-		return ""
+// commonest is the parts of a line that name values, the first after a label.
+func commonest(values []string) []string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = ", " + v
+		if i == 0 {
+			parts[i] = " · commonest " + v
+		}
 	}
-	return " · commonest " + strings.Join(values, ", ")
+	return parts
 }
 
-// fieldKind is a field's type as the --fields lines name it.
+// fieldKind is a field's type as the lines of TableOptions.Values name it.
 func fieldKind(kind string) string {
 	switch kind {
 	case "COUNTER":
@@ -1155,61 +1393,79 @@ func fieldKind(kind string) string {
 	return strings.ReplaceAll(strings.ToLower(kind), "_", " ")
 }
 
-// fieldDetail is how many values a field has, the range they span, and
-// the commonest values. Equal frequencies are summarized when the top
-// values all have the same count and it accounts for every file in the row.
-// Division checks the total without overflowing.
-func fieldDetail(f Evidence, rowFiles int64) (string, []string) {
+// fieldDetail is how many values a field has, the range they span with its
+// gaps, and the commonest values, as parts of one line that each begin with
+// their separator. Equal frequencies are summarized when the top values all have
+// the same count and it accounts for every file in the row, where rowFiles is
+// above 0. Division checks the total without overflowing.
+func fieldDetail(f Evidence, rowFiles int64) (detail, values []string) {
 	st := f.Statistics
 	if st == nil {
-		return "no details", nil
+		return []string{"no details"}, nil
 	}
 
-	detail := plural(st.Distinct, "value")
-	if st.MoreThan > 0 {
-		detail = fmt.Sprintf("more than %d values", st.MoreThan)
+	word := "value"
+	if dateField(f.Type) {
+		word = "date"
 	}
-	if f.Complete {
-		detail += ", " + terminal(f.Min) + ".." + terminal(f.Max)
-		// The decimal gap across a month boundary includes impossible dates.
-		if f.Type != "DATE_COMPACT" && !st.Timestamp {
-			detail += missingWords(st)
-		}
+	head := plural(st.Distinct, word)
+	switch {
+	case st.MoreThan > 0:
+		head = fmt.Sprintf("more than %d %ss", st.MoreThan, word)
+	case spelledNumbers(f) > 0:
+		head = plural(st.Distinct, "spelling") + " of " + plural(spelledNumbers(f), "number")
+	}
+	switch {
+	case f.Complete && f.Min == f.Max:
+		head += ", " + termtext.Name(f.Min)
+	case f.Complete:
+		head += " in " + termtext.Name(f.Min) + ".." + termtext.Name(f.Max)
+	}
+	detail = []string{head}
+	if gaps := gapWords(st); f.Complete && gaps != "" {
+		detail = append(detail, ", "+gaps)
 	}
 
 	distinct := int64(st.Distinct)
-	even := len(st.Top) > 0 && st.MoreThan == 0 && distinct > 0 && rowFiles%distinct == 0 && rowFiles/distinct == st.Top[0].Paths
+	even := rowFiles > 0 && len(st.Top) > 0 && st.MoreThan == 0 && distinct > 0 && rowFiles%distinct == 0 && rowFiles/distinct == st.Top[0].Paths
 	for _, v := range st.Top {
 		even = even && v.Paths == st.Top[0].Paths
 	}
 	if even {
-		detail += " · " + files(st.Top[0].Paths) + " each"
-		return detail, nil
+		return append(detail, " · "+files(st.Top[0].Paths)+" each"), nil
 	}
-	var values []string
 	for _, v := range st.Top {
-		values = append(values, terminal(v.Value)+" ("+files(v.Paths)+")")
+		values = append(values, termtext.Name(v.Value)+" ("+files(v.Paths)+")")
 	}
 	return detail, values
 }
 
-// missingWords is what a field line says of the whole numbers of its range
-// that no name has, by the range's status: none, how many where that is
-// known, some, or that the range was not checked for them.
-func missingWords(st *FieldStatistics) string {
-	switch st.Range {
-	case "complete":
-		return ", none missing"
-	case "incomplete":
-		if st.Missing != nil && *st.Missing > 0 {
-			return ", " + count(*st.Missing) + " missing"
+// gapWords is what a field line says of the gaps in its range, by the range's
+// status: none, how many and which, or that they were not checked for. It says
+// nothing where the values are no sequence (FieldStatistics.Range).
+func gapWords(st *FieldStatistics) string {
+	switch {
+	case st.Range == "complete" && st.Distinct != 1:
+		return "none missing"
+	case st.Range == "incomplete" && st.Missing != nil && *st.Missing > 0:
+		words := count(*st.Missing) + " missing"
+		if len(st.MissingExamples) == 0 {
+			return words
 		}
-		return ", some missing"
-	case "unchecked":
-		return ", not checked for gaps"
+		if int64(len(st.MissingExamples)) < *st.Missing {
+			words += ", e.g."
+		} else {
+			words += ":"
+		}
+		return words + " " + terminal(strings.Join(st.MissingExamples, ", "))
+	case st.Range == "unchecked":
+		return "not checked for gaps"
 	}
 	return ""
 }
+
+// suffixLabel begins the line of a suffix group.
+const suffixLabel = "per suffix: "
 
 // display is the group's template as a line shows it: at level 0 with
 // every brace whole, at level 1 with each long brace marked {#} or {*}.
@@ -1218,7 +1474,7 @@ func missingWords(st *FieldStatistics) string {
 func (g group) display(level int) string {
 	title := compact(g.title, level)
 	if len(g.suffixes) > 0 {
-		title = "per suffix: " + strings.TrimSuffix(title, "{suffix}") + "{" + strings.Join(g.suffixes, ",") + "}"
+		title = suffixLabel + strings.TrimSuffix(title, "{suffix}") + "{" + strings.Join(g.suffixes, ",") + "}"
 	}
 	return title
 }
@@ -1226,7 +1482,7 @@ func (g group) display(level int) string {
 // dominantFile names the largest file when it holds more than half of the
 // bytes. A truncated listing bounds the total from below, so no share of
 // it is proven.
-func (s Summary) dominantFile(truncated bool) string {
+func (p *page) dominantFile(s Summary, truncated bool) string {
 	if truncated || !knownBytes(s.Total) || s.Total.Partial() || len(s.Largest) == 0 {
 		return ""
 	}
@@ -1234,22 +1490,42 @@ func (s Summary) dominantFile(truncated bool) string {
 	if largest.Size <= 0 || largest.Size <= s.Total.Size-largest.Size {
 		return ""
 	}
-	return fmt.Sprintf("One file is %s of the bytes: %s", share(largest.Size, s.Total.Size), largestFile(largest))
+	lead := fmt.Sprintf("One file is %s of the bytes: ", share(largest.Size, s.Total.Size))
+	return lead + p.file(largest, 2+cells(lead))
 }
 
-// next prints the one command the report suggests, if any. It is never
-// cut, so that it can be pasted as it is printed: one wider than the
-// terminal is left out.
-func (p *page) next(command string) {
-	line := "  Next: " + command
-	if command == "" || p.width > 0 && cells(line) > p.width {
+// next prints the one command the report suggests, if any: a look at the folder
+// that the answer names for it.
+func (p *page) next(s Summary, options TableOptions) {
+	if s.NextPrefix == "" || options.NextCommand == nil {
 		return
 	}
-	if p.color {
-		p.lines = append(p.lines, p.dim("  Next:")+" "+command)
+	if command := options.NextCommand(s.NextPrefix); command != "" {
+		p.command("  Next:", command)
+	}
+}
+
+// command prints lead and then a command, whole, so that it can be pasted as
+// it is printed: one that does not fit beside lead has a line of its own, which
+// may be wider than the terminal.
+func (p *page) command(lead, command string) {
+	if p.width > 0 && cells(lead+" "+command) > p.width {
+		p.wrapStyled(lead, p.dim)
+		p.putRaw("    " + command)
 		return
 	}
-	p.lines = append(p.lines, line)
+	p.putRaw(p.dim(lead) + " " + command)
+}
+
+// wrapStyled prints a line of text word by word in lines of the width that
+// begin as far in as it does, each styled.
+func (p *page) wrapStyled(line string, style func(string) string) {
+	start := len(p.lines)
+	text := strings.TrimLeft(line, " ")
+	p.wrapProse(line[:len(line)-len(text)], text)
+	for i := start; i < len(p.lines); i++ {
+		p.lines[i] = style(p.lines[i])
+	}
 }
 
 // wrap prints head and then each part after " · ", starting a line of four
@@ -1302,10 +1578,24 @@ func (p *page) putRaw(line string) {
 }
 
 func (p *page) putDim(line string) {
+	for _, part := range wrapWords(line, p.width) {
+		p.lines = append(p.lines, p.dim(part))
+	}
+}
+
+// putFitted prints a dim line that ends in a name, cut to the width.
+func (p *page) putFitted(line string) {
 	if p.width > 0 {
 		line = fit(line, p.width)
 	}
 	p.lines = append(p.lines, p.dim(line))
+}
+
+// head prints the heads of the columns.
+func (p *page) head(line string) {
+	if p.heads {
+		p.putFitted(line)
+	}
 }
 
 func (p *page) putStyled(plain, styled string) {
@@ -1323,7 +1613,7 @@ func (p *page) wrapProse(indent, text string) {
 		p.put(indent + text)
 		return
 	}
-	words := strings.Fields(text)
+	words := units(strings.Fields(text))
 	if len(words) == 0 {
 		return
 	}
@@ -1340,10 +1630,55 @@ func (p *page) wrapProse(indent, text string) {
 }
 
 func (p *page) put(line string) {
-	if p.width > 0 {
-		line = fit(line, p.width)
+	p.lines = append(p.lines, wrapWords(line, p.width)...)
+}
+
+// unit is a word that a number before it counts.
+var unit = regexp.MustCompile(`^([KMGTPE]i)?B\b|^(files?|values?|dates?|names?|numbers|spellings|patterns?|folders?|missing|possible)\b`)
+
+// units joins each number in words with its unit in the word after it, so that
+// no line ends between the two.
+func units(words []string) []string {
+	joined := words[:0:0]
+	for i, word := range words {
+		if i > 0 && unit.MatchString(word) && strings.ContainsAny(words[i-1], "0123456789") {
+			joined[len(joined)-1] += " " + word
+			continue
+		}
+		joined = append(joined, word)
 	}
-	p.lines = append(p.lines, line)
+	return joined
+}
+
+// wrapWords breaks a line that is wider than width between its words, the lines
+// after the first two columns further in, so that no figure is lost. A
+// separator at a break is left out, and only a word that is wider than a line,
+// such as a name, is cut. A width of 0 breaks nothing.
+func wrapWords(line string, width int) []string {
+	if width <= 0 || cells(line) <= width {
+		return []string{line}
+	}
+	text := strings.TrimLeft(line, " ")
+	indent := min(len(line)-len(text), width/2)
+	var lines []string
+	line = strings.Repeat(" ", indent)
+	indent = min(indent+2, width/2)
+	started := false
+	for _, word := range units(strings.Split(text, " ")) {
+		if started && cells(line)+1+cells(word) > width {
+			lines = append(lines, strings.TrimRight(strings.TrimSuffix(line, " ·"), " "))
+			line, started = strings.Repeat(" ", indent), false
+			if word == "·" {
+				continue
+			}
+		}
+		if started {
+			line += " "
+		}
+		line += fit(word, width-cells(line))
+		started = true
+	}
+	return append(lines, line)
 }
 
 // sizeHead is the head of the size column: ON DISK on an on-disk scan, whose
@@ -1355,10 +1690,10 @@ func sizeHead(s Summary) string {
 	return "SIZE"
 }
 
-// size is a measure's size after prefix, or unknown.
+// size is a measure's size after prefix, or the word for an unknown one.
 func (p *page) size(m Measure, prefix string) string {
 	if m.Sizeless() {
-		return "unknown"
+		return p.unknown
 	}
 	return prefix + sizeText(m.Size)
 }

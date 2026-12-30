@@ -233,10 +233,10 @@ func TestDifferentialMatrix(t *testing.T) {
 
 			// 4. WriteTable renders deterministically and agrees between Recount and parallel CountLane.
 			var t1, t2 strings.Builder
-			if err := WriteTable(&t1, rec, "fixture:", "fixture", TableOptions{View: ViewLayouts}); err != nil {
+			if err := WriteTable(&t1, rec, "fixture:", "fixture", TableOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteTable(&t2, parSum, "fixture:", "fixture", TableOptions{View: ViewLayouts}); err != nil {
+			if err := WriteTable(&t2, parSum, "fixture:", "fixture", TableOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if t1.String() != t2.String() {
@@ -298,4 +298,28 @@ func TestFolderWorkExhaustionStage(t *testing.T) {
 	if !stats.Exhausted || stats.ExhaustedAt != workStageRead || stats.Limit != 10 {
 		t.Fatalf("tight budget stats = %+v, want Exhausted=true ExhaustedAt=%q Limit=10", stats, workStageRead)
 	}
+}
+
+// foldersReport is the part of a report under its header where the patterns do
+// not sum the scope up, for any summary.
+func foldersReport(s Summary, options TableOptions) string {
+	p := newPage(options)
+	p.folders(s, sortedGroups(s), options)
+	return strings.Join(p.lines, "\n") + "\n"
+}
+
+// patternsReport is the part of a report under its header where the patterns
+// sum the scope up, for any summary.
+func patternsReport(s Summary, options TableOptions) string {
+	p := newPage(options)
+	groups := sortedGroups(s)
+	selected, rest := budgetGroups(groups, s.Total)
+	p.layouts(s, groups, selected, rest, options)
+	return strings.Join(p.lines, "\n") + "\n"
+}
+
+func sortedGroups(s Summary) []group {
+	groups := tableGroups(s.Top)
+	slices.SortStableFunc(groups, func(a, b group) int { return largestFirst(s.Total)(a.measure, b.measure) })
+	return groups
 }

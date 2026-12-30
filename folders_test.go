@@ -140,7 +140,7 @@ func TestRepeatedFoldersSumUpSampleReports(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("want two repeated-folder rows, got %d:\n%s", len(rows), strings.Join(lines, "\n"))
 	}
-	samples := rows[0]
+	samples := rows[1]
 	if samples.Template != "{1}/bamQC/{2}/{3}" || samples.Measure.Count != 11*50+7*2 {
 		t.Fatalf("sample row %q holds %d files", samples.Template, samples.Measure.Count)
 	}
@@ -148,7 +148,7 @@ func TestRepeatedFoldersSumUpSampleReports(t *testing.T) {
 		f[0].Statistics.Distinct != 11 || f[2].Statistics.Distinct != 52 {
 		t.Fatalf("sample row fields %+v", samples.Fields)
 	}
-	if pair := rows[1]; pair.Template != "{1}/{2}" || pair.Measure.Count != 2*41 || pair.Display() != "{1234N,9876T}/{82 paths}" {
+	if pair := rows[0]; pair.Template != "{1}/{2}" || pair.Measure.Count != 2*41 || pair.Display() != "{1234N,9876T}/{82 paths}" {
 		t.Fatalf("tumor and normal row %q (%s) holds %d files", pair.Template, pair.Display(), pair.Measure.Count)
 	}
 	if !slices.ContainsFunc(lines, func(line string) bool {
@@ -1198,13 +1198,13 @@ func TestAbstainingBaselineKeepsTheFolderAnswer(t *testing.T) {
 // keeps nothing, in either of the two answers.
 func TestRecountKeepsNothingForAFolderNoRowMatchesIn(t *testing.T) {
 	l := lane(0)
-	l.matched = map[string]*routeMeasures{}
+	l.folders.of = map[string]*folderRoute{}
 	for i := range 100 {
 		key := fmt.Sprintf("dataset-%s/%s.parquet", word(i), word(i))
 		l.count(key, "", true, Example{Key: key, Size: 1}, Measure{Count: 1, Size: 1}, nil, "dataset-"+word(i), true)
 	}
-	if len(l.matched) != 0 || l.loose.m.Count != 100 {
-		t.Fatalf("%d folders kept for %d files outside the rows, want none for 100", len(l.matched), l.loose.m.Count)
+	if len(l.folders.of) != 0 || l.loose.m.Count != 100 {
+		t.Fatalf("%d folders kept for %d files outside the rows, want none for 100", len(l.folders.of), l.loose.m.Count)
 	}
 }
 
@@ -1589,13 +1589,13 @@ func TestCommitFoldersShareOneLayout(t *testing.T) {
 }
 
 // A commit or a hex-looking word beside dated folders leaves their dates
-// counters.
+// numbers, which the answer gives as dates.
 func TestHexBesideDecimalFolders(t *testing.T) {
 	in := filesUnder([]string{"backup-20260101", "backup-20260102", "backup-a1b2c3d4", "backup-68b9930a74962f3c42eee71f51e6dd2646269199"}, "out.bin")
 	s := checkedSummary(t, in)
 	checkRows(t, s, "2 backup-{20260101,20260102}/out.bin")
-	if s.Top[0].Fields[0].Type != "COUNTER" {
-		t.Fatal(s.Top[0].Fields)
+	if f := s.Top[0].Fields[0]; f.Type != "DATE_COMPACT" || !strings.HasSuffix(s.Top[0].Rule.Segments[0].Shape, mark+string(rune(kindNumberRoute))) {
+		t.Fatalf("%q %+v", s.Top[0].Rule.Segments[0].Shape, s.Top[0].Fields)
 	}
 	verifyOracle(t, in)
 }
@@ -2327,7 +2327,7 @@ func TestIdenticalSiblingsClusterWithinTheBudget(t *testing.T) {
 }
 
 func TestNoFilesInPartialSummary(t *testing.T) {
-	for _, options := range []TableOptions{{Incomplete: true}, {Truncated: true, All: true}} {
+	for _, options := range []TableOptions{{Incomplete: true}, {Truncated: true, Full: true}} {
 		_, lines := writeReport(t, nil, options)
 		if !slices.Contains(lines, "  No files observed.") || slices.Contains(lines, "  No files here.") {
 			t.Errorf("partial report:\n%s", strings.Join(lines, "\n"))
@@ -2388,11 +2388,7 @@ func TestCappedFolderWithSoleObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	if err := WriteTable(&out, s, "archive:", "now", TableOptions{View: ViewFolders, All: true}); err != nil {
-		t.Fatal(err)
-	}
-	report := out.String()
+	report := foldersReport(s, TableOptions{Full: true})
 	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  a/\n") ||
 		!strings.Contains(report, "overlap") || strings.Contains(report, "directly in this folder") {
 		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
@@ -2416,7 +2412,7 @@ func TestCappedFoldersWithSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := folderView(t, s)
+	report := foldersReport(s, TableOptions{Width: 200})
 	if !slices.Contains(s.Inference.Reasons, "folder_overlap") || !strings.Contains(report, "  d01/") ||
 		!strings.Contains(report, "overlap") || strings.Contains(report, "+ other folders") {
 		t.Errorf("caps %v, report:\n%s", s.Inference.Reasons, report)
@@ -2439,7 +2435,7 @@ func TestCappedFoldersWithSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := folderView(t, s); !strings.Contains(got, "+ 2 smaller folders\n  1 file directly in this folder · 4.0 KiB") {
+	if got := foldersReport(s, TableOptions{Width: 200}); !strings.Contains(got, "+ 2 smaller folders\n  1 file directly in this folder · 4.0 KiB") {
 		t.Errorf("uncapped report:\n%s", got)
 	}
 }
@@ -2458,7 +2454,7 @@ func TestCappedFoldersWithDirectoryBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := folderView(t, s)
+	report := foldersReport(s, TableOptions{Width: 200})
 	if !strings.Contains(report, "+ other folders and entries · 0 files · 136.0 KiB") || !strings.Contains(report, "1 file directly in this folder · 4.0 KiB") {
 		t.Errorf("report:\n%s", report)
 	}
@@ -2484,11 +2480,7 @@ func TestFolderOverlapOfSymlinkBlocks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out strings.Builder
-		if err := WriteTable(&out, s, "disk:", "now", TableOptions{View: ViewFolders, All: all}); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+		return foldersReport(s, TableOptions{Full: all})
 	}
 
 	// With the cap, subtracting both children would lose the root's
@@ -2522,11 +2514,7 @@ func TestFolderOverlapWithoutFolderRows(t *testing.T) {
 	for i := range 200 {
 		s.Folders = append(s.Folders, NamedMeasure{Name: fmt.Sprintf("d%03d", i), Measure: Measure{Count: 1, Size: 1}})
 	}
-	var out strings.Builder
-	if err := WriteTable(&out, s, "home:", "now", TableOptions{View: ViewFolders}); err != nil {
-		t.Fatal(err)
-	}
-	report := out.String()
+	report := foldersReport(s, TableOptions{})
 	if strings.Contains(report, "overlap") || !strings.Contains(report, "  + 200 smaller folders\n") {
 		t.Errorf("report:\n%s", report)
 	}
@@ -2610,7 +2598,7 @@ func TestFiveFoldersGetGuidanceInOrder(t *testing.T) {
 		{Key: "echo/wren.tar", Size: 600},
 		{Key: "echo/stoat.yaml", Size: 600},
 	}
-	_, lines := writeReport(t, keys, TableOptions{All: true})
+	_, lines := writeReport(t, keys, TableOptions{Full: true})
 
 	var got []string
 	for _, line := range lines {

@@ -4,6 +4,8 @@
 package pathshape
 
 import (
+	"iter"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -31,16 +33,19 @@ func renderRow(path []rule, g *tally) Row {
 			if pos < 0 {
 				break
 			}
-			title.WriteString(s[:pos])
+			title.WriteString(termtext.Name(s[:pos]))
 			f := g.fields[idx]
 			idx++
 			if f.Complete && !f.Multiple && s[pos+1] != kindPartition {
-				title.WriteString(f.Min)
+				title.WriteString(termtext.Name(f.Min))
 			} else {
 				if len(g.stats) > 0 {
 					c := g.stats[idx-1]
 					if f.Complete && c.byteMin != nil && c.maxWidth <= TemplateValueBytes && mixedValues(f.Min, f.Max) {
 						f.Min, f.Max = string(c.byteMin), string(c.byteMax)
+					}
+					if c.dates(f) {
+						f.Type = "DATE_COMPACT"
 					}
 					f.Statistics = c.summary(f)
 				}
@@ -60,10 +65,38 @@ func renderRow(path []rule, g *tally) Row {
 			}
 			s = s[pos+2:]
 		}
-		title.WriteString(s)
+		title.WriteString(termtext.Name(s))
 	}
 	r.Template = title.String()
+	if n := possibleCombinations(r); n > 0 && !g.names.none {
+		r.Combinations, r.PossibleCombinations = int64(g.names.count()), n
+	}
 	return r
+}
+
+// possibleCombinations is Row.PossibleCombinations, from the row's fields.
+func possibleCombinations(r Row) int64 {
+	product, varying := int64(1), 0
+	for _, f := range r.Fields {
+		if f.SameAsField > 0 {
+			continue
+		}
+		if f.Statistics == nil || f.Statistics.Distinct == 0 {
+			return 0
+		}
+		n := int64(f.Statistics.Distinct)
+		if product > math.MaxInt64/n {
+			return 0
+		}
+		product *= n
+		if n > 1 {
+			varying++
+		}
+	}
+	if varying < 2 {
+		return 0
+	}
+	return product
 }
 
 func rangeDisplay(r Row) string {
@@ -124,7 +157,7 @@ func fieldDisplay(f Evidence) string {
 	}
 	// Prefer actual spellings, including small contiguous sets. A long list
 	// falls through to a measured width, labeled span or cardinality.
-	if st != nil && st.Distinct > 0 && (st.Distinct <= 4 || st.Distinct == 5 && st.Range == "incomplete") {
+	if st != nil && st.Distinct > 0 && (st.Distinct <= 4 || st.Distinct == 5 && integerField(f.Type) && st.Range != "complete") {
 		if list := shortList(f); list != "" {
 			return list
 		}
@@ -181,24 +214,19 @@ func displayValue(f Evidence, v string) string {
 }
 
 // rangeQualifier labels a range by its count of values. A range of more
-// than four values has no label where its whole numbers are proved
-// complete or its type is neither a number nor a date. A range of no
+// than four values has no label where every number or date of it was seen, each
+// spelled one way, or its type is neither a number nor a date. A range of no
 // known count is labeled endpoints.
 func rangeQualifier(f Evidence) string {
 	st := f.Statistics
 	if st == nil {
 		return " · endpoints"
 	}
-	if st.Distinct > 4 || st.MoreThan > 0 {
-		switch f.Type {
-		case "COUNTER", "YEAR":
-			if st.Range == "complete" {
-				return ""
-			}
-		case "DATE_COMPACT", "DATE_ISO":
-		default:
-			return ""
-		}
+	if spelledNumbers(f) > 0 {
+		return " · " + strconv.Itoa(st.Distinct) + " spellings"
+	}
+	if (st.Distinct > 4 || st.MoreThan > 0) && (st.Range == "complete" || !integerField(f.Type) && !dateField(f.Type)) {
+		return ""
 	}
 	if st.MoreThan > 0 {
 		return " · >" + strconv.Itoa(st.MoreThan) + " values"
@@ -209,15 +237,33 @@ func rangeQualifier(f Evidence) string {
 	return " · endpoints"
 }
 
+// spelledNumbers is FieldStatistics.DistinctNumbers, worked out from the range
+// where a summary that was built from another form of the answer lacks it: more
+// spellings than a range has numbers means that some have two.
+func spelledNumbers(f Evidence) int {
+	st := f.Statistics
+	if st.DistinctNumbers > 0 || st.Missing == nil || !integerField(f.Type) {
+		return st.DistinctNumbers
+	}
+	lo, err := strconv.ParseInt(f.Min, 10, 64)
+	hi, hiErr := strconv.ParseInt(f.Max, 10, 64)
+	if numbers := hi - lo + 1 - *st.Missing; err == nil && hiErr == nil && numbers > 0 && numbers < int64(st.Distinct) {
+		return int(numbers)
+	}
+	return 0
+}
+
 func shortList(f Evidence) string {
 	st := f.Statistics
 	if st.Distinct > 0 && st.Distinct == len(st.Top) {
 		values := make([]string, 0, len(st.Top))
 		for _, v := range st.Top {
-			if v.Value == "" || strings.ContainsAny(v.Value, ",{} \t\r\n") || strings.Contains(v.Value, "..") {
+			// Values are listed only where the list can be read back: an equals
+			// sign would look like the notation of repeated text ({=A}).
+			if v.Value == "" || strings.ContainsAny(v.Value, ",{}= \t\r\n") || strings.Contains(v.Value, "..") {
 				return ""
 			}
-			values = append(values, displayValue(f, v.Value))
+			values = append(values, termtext.Name(displayValue(f, v.Value)))
 		}
 		sort.Slice(values, func(i, j int) bool { return lessValue(values[i], values[j]) })
 		if mixedValues(values[0], values[len(values)-1]) {
@@ -430,27 +476,20 @@ func (s Summary) FirstRowExample() string {
 // the legend says where such a name is counted.
 const rangeLegend = "Ranges show the smallest and largest values seen. A name with letters in place of a numeric range, such as chrX among chr1 to chr22, is in another row or outside the rows."
 
-// EqualityLegend explains lettered fields when a displayed row proves equality.
-func (s Summary) EqualityLegend() string {
-	for _, row := range s.Top {
-		if slices.ContainsFunc(row.Fields, func(f Evidence) bool { return f.SameAsField > 0 }) {
-			return "A shared letter means the two fields have the same spelling on every path in that row."
-		}
-	}
-	return ""
-}
-
+// terminal makes text of the caller's safe to print. Names of a listing are
+// written by termtext.Name instead, so that no two of them print alike.
 func terminal(s string) string { return termtext.Escape(s) }
 
-// terminalPath is a path, or a template of one, made safe for a terminal
-// as terminal makes text, and with a space that is the first or the last
-// character of a component written as \u{20}, since the end of a line or a
-// cell shows none (escaping hostile terminal characters and control codes). Every
-// other space is written as it is.
-func terminalPath(path string) string {
-	components := strings.Split(path, "/")
+// printedPath is a path of the listing as a report prints it.
+func printedPath(path string) string { return printedPattern(termtext.Name(path)) }
+
+// printedPattern is a template, whose names are escaped already, as a report
+// prints it: safe to print where a stored answer's is not, and with a space that is the first or the last character of a component
+// written as \u{20}, since the end of a line or a cell shows none. Every other
+// space is written as it is.
+func printedPattern(template string) string {
+	components := strings.Split(terminal(template), "/")
 	for i, component := range components {
-		component = terminal(component)
 		if strings.HasPrefix(component, " ") {
 			component = `\u{20}` + component[1:]
 		}
@@ -464,37 +503,178 @@ func terminalPath(path string) string {
 }
 
 var (
-	braceText  = regexp.MustCompile(`\{([^{}]*)\}`)
 	letterText = regexp.MustCompile(`^([A-Z]=)(.*)$`)
 	numberText = regexp.MustCompile(`^[0-9>]`)
+	dateText   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(\.\.|,|$)`)
 )
+
+// patternTokens yields a template as the terminal shows it in pieces: each
+// field in braces, each escaped character (\{, \u{20}, \x{FF}), and each other
+// character alone.
+func patternTokens(title string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for len(title) > 0 {
+			n := 0
+			switch {
+			case title[0] == '\\':
+				n = escapeEnd(title)
+			case title[0] == '{':
+				n = fieldEnd(title)
+			}
+			if n <= 0 {
+				_, n = utf8.DecodeRuneInString(title)
+			}
+			if !yield(title[:n]) {
+				return
+			}
+			title = title[n:]
+		}
+	}
+}
+
+// escapeEnd is the length of the escaped character that begins title: a
+// backslash and one character, or a code in braces after \u or \x.
+func escapeEnd(title string) int {
+	if strings.HasPrefix(title, `\u{`) || strings.HasPrefix(title, `\x{`) {
+		return strings.IndexByte(title, '}') + 1
+	}
+	_, size := utf8.DecodeRuneInString(title[1:])
+	return 1 + size
+}
+
+// fieldEnd is the length of the field in braces that begins title, whose
+// values may hold escaped characters, or 0 where it has no end.
+func fieldEnd(title string) int {
+	for i := 1; i < len(title); i++ {
+		switch title[i] {
+		case '\\':
+			i += max(escapeEnd(title[i:]), 1) - 1
+		case '}':
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// braceContent is what a token of patternTokens holds between its braces, or
+// false where it is no field.
+func braceContent(token string) (string, bool) {
+	if len(token) < 2 || token[0] != '{' {
+		return "", false
+	}
+	return token[1 : len(token)-1], true
+}
 
 // compact is a template as shown at level 0, braces whole, and at level 1
 // with every brace longer than 12 characters, or with a count in it,
-// written {#} for a number and {*} for anything else. A short brace stays,
-// and so does the letter that says two fields are the same ({A=#}, {=A}).
+// written {#} for a number, {date} for a date and {*} for anything else. A
+// short brace stays, and so does the letter that says two fields are the same
+// ({A=#}, {=A}).
 func compact(template string, level int) string {
 	if level == 0 {
 		return template
 	}
-	return braceText.ReplaceAllStringFunc(template, func(whole string) string {
-		content := whole[1 : len(whole)-1]
-		if strings.HasPrefix(content, "=") {
-			return whole
+	var b strings.Builder
+	for token := range patternTokens(template) {
+		content, ok := braceContent(token)
+		if !ok || strings.HasPrefix(content, "=") {
+			b.WriteString(token)
+			continue
 		}
 		prefix := ""
 		if m := letterText.FindStringSubmatch(content); m != nil {
 			prefix, content = m[1], m[2]
 		}
 		if !strings.Contains(content, " · ") && utf8.RuneCountInString(content) <= 12 {
-			return whole
+			b.WriteString(token)
+			continue
 		}
 		mark := "*"
-		if numberText.MatchString(content) || strings.Contains(content, "..") {
+		switch {
+		case dateText.MatchString(content):
+			mark = "date"
+		case numberText.MatchString(content) || strings.Contains(content, ".."):
 			mark = "#"
 		}
-		return "{" + prefix + mark + "}"
-	})
+		b.WriteString("{" + prefix + mark + "}")
+	}
+	return b.String()
+}
+
+// breakPattern breaks a template into lines of at most first columns, then
+// rest: after a slash where it can, then beside a field or after a separator,
+// and inside a longer run of characters only where nothing else fits.
+func breakPattern(text string, first, rest int) []string {
+	var lines []string
+	line, room := "", first
+	place := func(piece string) bool {
+		if cells(line)+cells(piece) > room {
+			return false
+		}
+		line += piece
+		return true
+	}
+	wrap := func() {
+		lines = append(lines, line)
+		line, room = "", max(rest, 1)
+	}
+	for _, component := range strings.SplitAfter(text, "/") {
+		if place(component) {
+			continue
+		}
+		if cells(component) <= rest {
+			wrap()
+			line = component
+			continue
+		}
+		for _, piece := range patternPieces(component) {
+			if place(piece) {
+				continue
+			}
+			if line != "" {
+				wrap()
+			}
+			for _, r := range piece {
+				if place(string(r)) {
+					continue
+				}
+				if line != "" {
+					wrap()
+				}
+				line = string(r)
+			}
+		}
+	}
+	if line != "" || len(lines) == 0 {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// patternPieces splits a path component where a line may be broken: around
+// each field and after each separator.
+func patternPieces(component string) []string {
+	var pieces []string
+	piece := ""
+	end := func() {
+		if piece != "" {
+			pieces = append(pieces, piece)
+			piece = ""
+		}
+	}
+	for token := range patternTokens(component) {
+		if _, field := braceContent(token); field {
+			end()
+			pieces = append(pieces, token)
+			continue
+		}
+		piece += token
+		if len(token) == 1 && delimiter(token[0]) {
+			end()
+		}
+	}
+	end()
+	return pieces
 }
 
 // fit makes text at most room terminal columns wide: first by putting one … in

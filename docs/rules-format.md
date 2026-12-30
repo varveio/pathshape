@@ -1,6 +1,6 @@
 # Rules JSON format
 
-`Rules` can be marshaled to JSON (`encoding/json`) after `Learn` and replayed later via `Rules.Recount` or `Rules.Count`. The current wire schema is `RulesFormat` **4** ([rules_json.go](../rules_json.go)).
+`Rules` can be marshaled to JSON (`encoding/json`) after `Learn` and replayed later via `Rules.Recount` or `Rules.Count`. The current wire schema is `RulesFormat` **5** ([rules_json.go](../rules_json.go)).
 
 ## Top-level object
 
@@ -8,8 +8,8 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 
 ```json
 {
-  "format": 4,
-  "algorithm_version": "sample-frozen-19",
+  "format": 5,
+  "algorithm_version": "sample-frozen-21",
   "prefix": "",
   "rows": [
     {
@@ -53,9 +53,10 @@ Example produced by `pathshape --emit-rules -` on `align/HG00096.cram` .. `align
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `format` | `int` | Wire format version. Must equal `RulesFormat` (`4`). |
-| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-19"`). |
+| `format` | `int` | Wire format version. Must equal `RulesFormat` (`5`). |
+| `algorithm_version` | `string` | Engine algorithm identifier (currently `AlgorithmVersion`, `"sample-frozen-21"`). |
 | `prefix` | `string` | Scope folder prefix (`""` for root, or ending in `"/"` for a subdirectory). |
+| `deepest_folder` | `string` | Optional. The folder of the scope, ending in `"/"`, that holds nearly all of what the patterns left out of the sample. A count tallies its folders to say where to look next (`next_prefix`). |
 | `rows` | `[]ruleJSON` | Frozen rules admitted to recount (at most 50). Each entry pairs a `rule` predicate with its `captures` names. |
 | `baseline` | `*[]ruleJSON` | Leaf-only rules counted beside `rows`. Required when repeated-folder and ordinary leaf rows coexist, optional (may be `null`) for folder-only rules, and rejected when no repeated-folder rows exist. |
 | `cap_reasons` | `[]string` | Cap reasons recorded during discovery for `rows`. |
@@ -77,14 +78,14 @@ Each entry in `rows` (and `baseline`) contains a `rule` object with:
   - `open: true` with optional `exclude` (matches any sibling under `parent` matching `key` and not in `exclude` whose relative path shape is in `tails`), or
   - `open: false` (omitted) with non-empty `names` (closed sibling allowlist fallback when colliding non-member siblings exceed 512).
 
-Format 4 represents all segment tokens, folder inner elements, and tails as structured JSON arrays with no embedded NUL (`\x00`) or SOH (`\x01`) delimiter sentinels, so rules store safely in strict JSON columns such as PostgreSQL `jsonb`.
+The format represents all segment tokens, folder inner elements, and tails as structured JSON arrays with no embedded NUL (`\x00`) or SOH (`\x01`) delimiter sentinels, so rules store safely in strict JSON columns such as PostgreSQL `jsonb`.
 
 ## Validation on load
 
 `Rules.UnmarshalJSON` treats JSON input as untrusted and validates every invariant before returning:
 
-- Rejects any `format` other than `RulesFormat` (`4`) or any `algorithm_version` other than `AlgorithmVersion`.
-- Rejects invalid `prefix` values (non-empty without a trailing `/`), more than 50 rows in `rows` or in `baseline`, more than 50 alternatives on one row, or any row exceeding 16 captures.
+- Rejects any `format` other than `RulesFormat` (`5`) or any `algorithm_version` other than `AlgorithmVersion`.
+- Rejects invalid `prefix` and `deepest_folder` values (non-empty without a trailing `/`), more than 50 rows in `rows` or in `baseline`, more than 50 alternatives on one row, or any row exceeding 16 captures.
 - Rejects unknown capture kinds, mismatched `literals`/`captures` lengths, inconsistent `id_widths`, malformed `folder` rules (including mixing `open: true` with non-empty `names`, mixing `open: false` with non-empty `exclude`, or exceeding 512 `exclude` entries), or alternative paths whose template differs from the owning predicate.
 - Rejects repeated-folder rows appearing after leaf rows, repeated-folder rows inside `baseline`, or mismatched `baseline` presence (required when folder and leaf rows coexist, disallowed without folder rows).
 

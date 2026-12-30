@@ -36,7 +36,7 @@ func TestPinnedTables(t *testing.T) {
 	}
 	// At 80 columns, matching narrow-terminal output.
 	for _, name := range []string{"1000G_2504_high_coverage", "release"} {
-		options := TableOptions{Width: 80, FolderCommand: func(folder string) string { return "pathshape " + name + "/" + folder + "/" }}
+		options := TableOptions{Width: 80, NextCommand: func(prefix string) string { return "pathshape " + name + "/" + prefix }}
 		run(name+".80", func(t *testing.T) {
 			checkTable(t, name+".80", tsvScan(name), options)
 		})
@@ -45,30 +45,7 @@ func TestPinnedTables(t *testing.T) {
 	// Large inventories use the prototype's recounted answer as renderer input.
 	for _, name := range []string{"all", "phase3", "pilot_data", "technical", "ml"} {
 		run(name, func(t *testing.T) {
-			f, err := os.Open(filepath.Join("testdata", "inputs", name+".json.gz"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			z, err := gzip.NewReader(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer z.Close()
-			var legacy struct {
-				Summary
-				LegacyOutside *OutsideSummary `json:"without_template"`
-			}
-			if err := json.NewDecoder(z).Decode(&legacy); err != nil {
-				t.Fatal(err)
-			}
-			summary := legacy.Summary
-			if legacy.LegacyOutside != nil {
-				summary.Outside = *legacy.LegacyOutside
-			}
-			summary.Matched = Measure{Count: summary.Total.Count - summary.Outside.Measure.Count, Size: summary.Total.Size - summary.Outside.Measure.Size}
-			numberGroups(summary.Top) // The prototype answer predates numbered groups.
-			checkRenderedTable(t, name, summary, TableOptions{Filesystem: name == "ml"})
+			checkRenderedTable(t, name, pinnedSummary(t, name), TableOptions{Filesystem: name == "ml"})
 		})
 	}
 
@@ -107,6 +84,35 @@ func TestPinnedTables(t *testing.T) {
 			t.Errorf("no replay for %s", table)
 		}
 	}
+}
+
+// pinnedSummary is the recounted answer pinned as testdata/inputs/NAME.json.gz.
+func pinnedSummary(t *testing.T, name string) Summary {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", "inputs", name+".json.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var legacy struct {
+		Summary
+		LegacyOutside *OutsideSummary `json:"without_template"`
+	}
+	if err := json.NewDecoder(z).Decode(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	summary := legacy.Summary
+	if legacy.LegacyOutside != nil {
+		summary.Outside = *legacy.LegacyOutside
+	}
+	summary.Matched = Measure{Count: summary.Total.Count - summary.Outside.Measure.Count, Size: summary.Total.Size - summary.Outside.Measure.Size}
+	numberGroups(summary.Top) // The prototype answer predates numbered groups.
+	return summary
 }
 
 // tsvScan reads the pinned inventory name: size and key on each line,

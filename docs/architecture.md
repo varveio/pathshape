@@ -71,7 +71,7 @@ Once frozen, `Rules` are immutable and safe for concurrent readers:
 ### Layer 4: Presentation and wire encoding
 
 - **Suffix grouping:** `tableGroups` in [output.go](../output.go) folds up to 4 compatible nonsingleton rows with distinct displays that share a stem pattern and differ only by extension (for example `.cram` and `.cram.crai`, or `.grib2` and `.grib2.idx`) into a single `per suffix:` block with per-extension counts and sizes.
-- **Hostile-name escaping:** `terminalPath` in [render.go](../render.go) escapes ANSI escapes, C0/C1 control codes, bidirectional overrides, and component-edge ASCII spaces (`\u{20}`), and estimates terminal display widths per rune via `golang.org/x/text/width`.
+- **Hostile-name escaping:** `termtext.Name` writes file names so that no two are alike: a backslash before `\`, `{`, and `}`, `\u{HEX}` for control codes and bidirectional overrides, `\x{HEX}` for bytes that are not UTF-8. `printedPath` and `printedPattern` in [render.go](../render.go) add component-edge spaces (`\u{20}`). [render.go](../render.go) also estimates terminal display widths per rune via `golang.org/x/text/width`.
 
 ## Algorithmic properties
 
@@ -98,23 +98,30 @@ Pass 2 counts every entry against the frozen rules and derives field evidence fr
 - **Observed capture equality (`checkEquality` in [estimate.go](../estimate.go)):** On a rule's first owned entry, pathshape records every pair of free captures (within or across segments) holding identical spellings. Any subsequent owned entry where a pair disagrees removes that pair. Merging nonempty lanes intersects surviving pairs. A displayed `{=A}` back-reference means the two captures had identical spellings on every entry that row owned. The display adds no constraint to the frozen rule. A folder rule can independently require a member's own name in its relative path.
 - **Exact conservation ([scanner.go](../scanner.go)):** In a successful exact recount of an additive inventory, `Matched.Count + Outside.Measure.Count == Total.Count` and `Matched.Size + Outside.Measure.Size == Total.Size` for known file bytes. `Outside` counts everything outside the selected display rows, including entries matched by rows omitted past `TemplateMaxRows`. For POSIX filesystems where caller-supplied totals reflect hard-linked files sharing an inode across rows, `SharedIdentities` flags the non-additive overlap.
 - **Recount fast paths ([count.go](../count.go), [discover.go](../discover.go)):** `dirCache` reuses directory matches while consecutive entries share a directory prefix (sorted inputs maximize locality without affecting correctness). `leafRun` reuses a filename's tokenization when only a qualifying final fixed-width decimal capture (`width >= 5`, `width != 8`, preceded by a delimiter, excluding calendar-sensitive spellings) changes between entries.
-- **Parallel recount ([count.go](../count.go), [scanner.go](../scanner.go), [output.go](../output.go)):** Workers can merge disjoint tallies in any order. Each frozen rule retains exact file counts and known byte totals. `UnknownCount` can preserve numeric gap counts that a bounded count drops.
+- **Parallel recount ([count.go](../count.go), [scanner.go](../scanner.go), [output.go](../output.go)):** Workers can merge disjoint tallies in any order. Each frozen rule retains exact file counts and known byte totals. `UnknownCount` gives the same answer as a bounded count.
 
-  `CountLane` tracks routes for the 4,096 lexicographically smallest matched immediate folders (`countedFolders`). Single-lane `Rules.Recount` tracks all of them. Missing routes can suppress branch hints and prevent a branch exchange, changing `Top`, `Matched`, and `Outside`.
+  `CountLane` tracks routes for the 4,096 lexicographically smallest matched immediate folders (`countedFolders`). Single-lane `Rules.Recount` tracks all of them. Both also track the files and routes of up to as many folders inside `Rules.deepest`: the folder, found on the sample, that holds more than 19 twentieths of what the first 15 rows leave out. `nextPrefix` in [publish.go](../publish.go) offers one of those folders only where the count confirms that share, and else an immediate folder. Missing routes can suppress branch hints and prevent a branch exchange, changing `Top`, `Matched`, and `Outside`.
 
 #### Integer range evidence and `range_status`
 
-Each field tracks exact distinct spellings up to `distinctCap` (`256`), retaining up to 5 top values while uncapped ([count.go](../count.go)). For fields with complete evidence and type `COUNTER`, `YEAR`, or `DATE_COMPACT`, pathshape computes `integer_span = max - min + 1` in arbitrary precision and tracks observed integers in a sparse bitmap of up to `rangeChunks` (`1,024`) chunks × `rangeChunkSize` (`4,096`) bits. If the circular numeric distance from the first observed value reaches `scopeNames + 4,096` or more than 1,024 distinct chunks are needed, pathshape drops the bitmap. The span can still prove a gap, as the table shows.
+Each field tracks exact distinct spellings up to `distinctCap` (`256`), retaining up to 5 top values while uncapped ([count.go](../count.go)). For fields with complete evidence and type `COUNTER`, `YEAR`, `DATE_COMPACT`, or `DATE_ISO`, pathshape computes `integer_span = max - min + 1` in arbitrary precision (in calendar days for the two date types) and tracks observed integers in a sparse bitmap of up to `rangeChunks` (`1,024`) chunks × `rangeChunkSize` (`4,096`) bits. If the circular numeric distance from the first observed value reaches `scopeNames + 4,096` or more than 1,024 distinct chunks are needed, pathshape drops the bitmap: values that far apart are too sparse for a claim.
+
+A gap is claimed only in a **dense sequence**: numbers (or dates) that fill at least four fifths of their range, which takes four of them at least (`1,2,4,5` lacks `3`). Numbers that step by two or more fill at most four sevenths of a range from four numbers on, and working days alone fill less than four fifths from three weeks on, so neither reads as a sequence with holes. Neither do run IDs or a few chosen chromosomes. Two working weeks do fill 10 of 12 days, so dates that lack every Saturday and Sunday of their range and no other day make no claim either (`onlyWeekends`).
 
 | Condition | `range_status` | `missing_count` |
 | --- | --- | --- |
-| Unsupported field type or unusable endpoints | Omitted | Omitted |
-| `integer_span` exceeds matched observations (pigeonhole) | `"incomplete"` | Exact when recoverable from bitmap or distinct map, else omitted |
-| `integer_span <= observations`, bitmap abandoned | `"unchecked"` | Omitted |
-| Retained bitmap covers every integer in `integer_span` | `"complete"` | `0` |
-| Retained bitmap proves at least one gap | `"incomplete"` | Exact when recoverable, else omitted |
+| Unsupported field type, unusable endpoints, or a 14-digit calendar timestamp | Omitted | Omitted |
+| Matched observations fill less than four fifths of `integer_span` | Omitted | Omitted |
+| Enough observations, bitmap abandoned | `"unchecked"` | Omitted |
+| Bitmap covers every integer in `integer_span` | `"complete"` | `0` |
+| Integers fill at least four fifths of `integer_span`, with gaps | `"incomplete"` | Exact; `missing_examples` names the first five |
+| Any other gaps | Omitted | Omitted |
 
-`01` and `1` count as distinct spellings but the same integer, and `DATE_COMPACT` uses plain decimal arithmetic (for example, `20260131` to `20260201` has `integer_span = 71` and `missing_count = 69` in JSON; the table renderer suppresses misleading decimal gap prose for `DATE_COMPACT` and recognized 14-digit calendar timestamps in [output.go](../output.go)).
+`01` and `1` count as distinct spellings but the same integer; `distinct_numbers` reports the integers where they are fewer. `20260131` and `20260201` are consecutive dates (`integer_span = 2`). Inside a longer folder name (`dir-20260131`) the scanner reads a compact date as a number, so the recount gives a `COUNTER` field whose values are all calendar dates the type `DATE_COMPACT`.
+
+#### Combinations and repeated names
+
+A row counts its different names by 64-bit hashes (`nameSet` in [count.go](../count.go)), so that a listing that repeats a name does not fill a hole of the grid. `combinations` is that number, and `possible_combinations` the product of the fields' distinct values. A row gives the count up when a field passes 256 values, and says nothing of combinations then. With more than 65,536 names it gives only `possible_combinations`, and the table says `at most 99,999 of 100,000 possible combinations`, by the number of files, or `100,000 possible combinations, too many to check` where there are as many files.
 
 ### Finding repeated folders with missing or optional files
 
@@ -134,6 +141,8 @@ Many directories repeat entire nested subtrees under arbitrary sibling names—f
 4. **Leaf competition and admission:** Reject a cluster if the top 4 leaf groups by files explain at least half its shared files or, with complete positive byte totals, the top 4 by bytes explain at least half its shared bytes. Large groups keep their files. A smaller group with files elsewhere can be displaced if it has more files inside the cluster than outside.
 
    Each member's core must cover at least half its claimable files and at least 2 files. The model must retain more than 4 tail shapes. Its repeat count must exceed the sum of the largest 15 repeat counts among replaced groups (or all of them if fewer).
+
+   At least half of the members' different files must be **shared** (`sharedNames`): another member has the same relative path once each member's own name is masked in it, wherever it is (`alpha/alpha.bam` and `beta/beta.bam`, `alpha/T1_alpha.nii` and `beta/T1_beta.nii`). Files with names of like shapes only (`alpha/report-1000.pdf` and `beta/report-1100.pdf`, `alpha/alpha-1000.pdf` and `beta/beta-1100.pdf`) are not shared. The bar is a part of the files, so it does not depend on how many shapes or members there are. In a sample that holds the part *r* of the names, a path that all *n* members have is seen twice with the chance `1 - (1 - r)^(n - 1)`, and the count of shared paths is divided by it.
 
    Folder candidates compete with leaf rows for the top 15 positions by count, then bytes. At most 12 folder models (`folderModelLimit`) with distinct titles survive.
 5. **Pre-charged work budget:** Selected comparison stages (reading, seeding, extension, weighing, and fitting) charge `folderWorkLimit` (`2²²` = 4,194,304 work units) *before* executing, making the stopping point independent of Go map iteration order. Earlier subtrees can exhaust the shared budget before later subtrees are examined.
@@ -190,10 +199,11 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 | Folder model cap (`folderModelLimit`) | `12` | Maximum repeated-folder rules admitted to recount. |
 | Folder work budget (`folderWorkLimit`) | `4,194,304` (`2²²`) | Deterministic pre-charged comparison budget for folder clustering. |
 | Numeric range bitmap | `1,024` chunks × `4,096` bits | Tracks exact integer continuity up to 1,024 allocated chunks (~560 KB max per numeric field per active tally; up to ~450 MB worst case for 50 rows × 16 numeric fields in one count). |
+| Different names per row (`nameLimit`) | `65,536` | Names hashed for `combinations` (~1 MB max per row per active tally, and ~2 MB more for a moment while it drops repeats; none once a field passes 256 values). |
 
 ## Known limits
 
-- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing `{`, `}`, or NUL (excluded so literal braces never collide with `{1}` template markers), keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
+- **Ineligible keys:** Empty keys, invalid UTF-8, folder markers, trailing slashes, keys containing NUL, keys longer than `TemplateKeyBytes` (1,024 bytes), and keys with 32 or more `/` separators are excluded from pattern discovery and counted in `Outside` (still included in `Total`). `Outside.Skipped` counts those of them that have a name to print, and the report says how many there are. These limits apply to scope-relative keys during exact recount. Sampling initially checks keys as supplied, and training rechecks scope-relative eligibility when the sample is complete.
 - **Unseen layouts:** Discovery samples up to *k* paths. A layout absent from the sample receives no dedicated rule; its entries still participate in recount and may match a broader rule or contribute to `Outside`.
 - **Repeated-folder core under sampling or missing files:** Repeated-folder clustering currently requires a cluster's core relative shapes to appear in every sampled member folder. Past the 65,536-path sample limit (where path-hash sampling drops different files from different folders), or when even a small fraction of files is randomly missing across many folders, the strict intersection shrinks and repeated-folder detection falls back to per-file leaf rows.
 - **Open repeated-folder matching:** Repeated-folder rules generalize past 512 sibling folders using open sibling matching (`open: true` with explicit `exclude` for colliding non-members seen at discovery time) and fall back to a closed `names` allowlist when colliding non-member siblings exceed 512—or on an incomplete sample (`sample_limit`) whenever any colliding non-member appears in the sample ([folders.go](../folders.go)). Pairwise clustering still caps seed candidates at 512 per parent and reports `folder_sibling_limit` when unclustered heavy overflow siblings remain.
@@ -205,7 +215,7 @@ Let `N` be total input entries, `K` the configured sample limit (`<= 65,536`), `
 Field statistics are **marginal per-field summaries**, not full Cartesian expansions of multi-dimensional grids. Consider a checkpoint layout with 271 irregular steps × 64 ranks (`0..63`) × 16 shards (`0..15`), totaling 277,504 files:
 
 - **Remove `rank 37` everywhere:** The `rank` field reports `range_status: "incomplete"` and `missing_count: 1` within `0..63`.
-- **Remove one file:** The `rank` and `shard` ranges remain `"complete"`. If you expect one file per combination, the row's `measure.file_count` (`277,503`) cannot fill a whole number of `64 × 16` grids, but the summary cannot identify which combination is missing.
-- **Remove one irregular interior step:** `measure.file_count` drops by `1,024`, and the step field's `missing_count` may increase even past `distinct_more_than: 256` (while the bitmap remains active). Without an external step schedule, the summary cannot tell whether that step was expected—and removing an endpoint step shrinks the observed range without creating an internal gap.
+- **Remove one file:** The `rank` and `shard` ranges remain `"complete"`. If you expect one file per combination, the row's `measure.file_count` (`277,503`) cannot fill a whole number of `64 × 16` grids. With 256 steps or fewer, the row also reports how many of the possible combinations are there, up to 65,536 of them. The summary cannot identify which one is missing.
+- **Remove one irregular interior step:** `measure.file_count` drops by `1,024`, and the step field makes no claim about gaps, since irregular steps are no dense sequence. Without an external step schedule, the summary cannot tell whether that step was expected. Removing an endpoint step shrinks the observed range without creating an internal gap.
 
 For comparisons with log parsers, string profilers, and disk-usage tools, see [Prior art and related work](prior-art.md).

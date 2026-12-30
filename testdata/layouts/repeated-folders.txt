@@ -4,3 +4,4 @@ repeated-folders  74 files · 4.5 MiB · inventory of fixture
          72     2.6 MiB  samples/{name · 6 values}/{12 paths}
                          e.g. samples/case_b/coverage/depth.tsv
   Outside the pattern: 2 files · 1.9 MiB · largest share in aggregate/ (1.9 MiB)
+  Key: {name · N values} = N different names; {N paths} = N different paths inside those folders

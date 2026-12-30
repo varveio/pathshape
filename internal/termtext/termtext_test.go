@@ -5,6 +5,31 @@ package termtext
 
 import "testing"
 
+func TestName(t *testing.T) {
+	written := map[string]string{}
+	for name, want := range map[string]string{
+		"plain name.txt":     "plain name.txt",
+		"写真 é":               "写真 é",
+		`a\b`:                `a\\b`,
+		"{01}":               `\{01\}`,
+		"a\nb":               `a\u{A}b`,
+		`a\u{A}b`:            `a\\u\{A\}b`,
+		"a\xffb":             `a\x{FF}b`,
+		`a\x{FF}b`:           `a\\x\{FF\}b`,
+		"a\u202eb":           `a\u{202E}b`,
+		"\u00ff\ufffd\\\x80": "\u00ff\ufffd" + `\\\x{80}`,
+	} {
+		got := Name(name)
+		if got != want || !Clean(got) {
+			t.Errorf("%q: %s, want %s", name, got, want)
+		}
+		if other, ok := written[got]; ok {
+			t.Errorf("%q and %q are both %s", name, other, got)
+		}
+		written[got] = name
+	}
+}
+
 func TestEscape(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain/naïve 写真.txt": "plain/naïve 写真.txt",

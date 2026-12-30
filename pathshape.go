@@ -198,9 +198,16 @@ type Evidence struct {
 // examples. Where two learned rules match one file, the file is the row's
 // whose path comes first in claimOrder.
 type Row struct {
-	Rule     *Predicate `json:"rule,omitempty"`
-	Template string     `json:"template"`
-	Measure  Measure    `json:"measure"`
+	Rule *Predicate `json:"rule,omitempty"`
+
+	// Template is the row's path with each field as its number in braces,
+	// {1} for the first. The names' own text around the fields is escaped,
+	// so that no two names are written alike: \\, \{ and \} stand for a
+	// backslash and a brace, \u{HEX} for a character that is not safe to
+	// print, by its code point, and \x{HEX} for a byte that is not UTF-8.
+	// To read the fields, skip each backslash with all that it escapes.
+	Template string  `json:"template"`
+	Measure  Measure `json:"measure"`
 
 	// Group is the one-based number of the row's selected rowGroups group,
 	// ordered by each group's first shown row and assigned by group selection
@@ -209,6 +216,20 @@ type Row struct {
 
 	Fields   []Evidence `json:"fields"`
 	Examples []string   `json:"examples"`
+
+	// Combinations is how many different combinations of its fields' values
+	// the row's files have, and PossibleCombinations how many there would be
+	// if every value of each field came with every value of the others: the
+	// product of their distinct values, fields that repeat another left out.
+	// The row is a full product where the two are equal. Combinations counts
+	// a name that the listing repeats once, so it can be less than
+	// Measure.Count. It is 0 where the row has more than 65,536 of them,
+	// which are not counted: there are at most Measure.Count. Both are 0 for
+	// a row with fewer than two varying fields, where a field has more than
+	// 256 values, and for a repeated folder with files that are named after
+	// it, which no other folder can have.
+	Combinations         int64 `json:"combinations,omitempty"`
+	PossibleCombinations int64 `json:"possible_combinations,omitempty"`
 
 	// Share is an estimate's share of the scope's files in the row
 	// (Rules.Summarize), and nil where Measure counts them.
@@ -230,7 +251,8 @@ type Row struct {
 	estimatedBytes float64
 }
 
-// Display renders the observed field ranges and small code sets for a table row.
+// Display renders the observed field ranges and small code sets for a table
+// row. The names' own text is escaped as in Template.
 func (r Row) Display() string { return rangeDisplay(r) }
 
 // Example identifies an observed inventory entry, its size as Measure.Size
@@ -245,10 +267,15 @@ type Example struct {
 
 // OutsideSummary accounts for entries outside the selected rows, including ineligible names.
 type OutsideSummary struct {
-	Measure       Measure   `json:"measure"`
-	Unnamed       int64     `json:"unnamed_count"`
-	FolderMarkers int64     `json:"folder_marker_count,omitempty"`
-	Sample        []Example `json:"sample"`
+	Measure       Measure `json:"measure"`
+	Unnamed       int64   `json:"unnamed_count"`
+	FolderMarkers int64   `json:"folder_marker_count,omitempty"`
+
+	// Skipped counts the files, beside the Unnamed ones, whose names were
+	// not compared with any pattern: longer than TemplateKeyBytes, more than
+	// 31 folders deep, with a NUL byte, or ending in a slash with a size.
+	Skipped int64     `json:"skipped_count,omitempty"`
+	Sample  []Example `json:"sample"`
 }
 
 // Inference records discovery sample size and the limits reached during a
@@ -288,18 +315,36 @@ type Summary struct {
 	Folders           []NamedMeasure `json:"immediate_folders"`
 	Scope             string         `json:"scope_mode"`
 	Prefix            string         `json:"prefix,omitempty"`
-	Version           string         `json:"algorithm_version"`
-	Inference         Inference      `json:"inference"`
-	Total             Measure        `json:"descriptive_totals"`
-	Direct            Measure        `json:"-"`
-	Covered           Shares         `json:"covered"`
-	Distinct          int            `json:"distinct"`
-	Top               []Row          `json:"top"`
-	Outside           OutsideSummary `json:"outside"`
-	Descriptors       Measure        `json:"descriptor_totals"`
-	DescriptorFiles   []NamedMeasure `json:"descriptor_files"`
-	Largest           []Example      `json:"largest_files"`
-	Abstain           bool           `json:"abstain"`
+	// Version is the version of the rules by which the summary was counted
+	// (AlgorithmVersion) or estimated (EstimateVersion). What an answer says
+	// of gaps and combinations means something else in another version, so
+	// every writer of a summary, its JSON included, leaves both out unless
+	// Version is this release's, and says so (ClaimsOmitted). A summary that
+	// is rebuilt from a stored one must carry it: RestoreSummary asks for it.
+	Version   string    `json:"algorithm_version"`
+	Inference Inference `json:"inference"`
+	Total     Measure   `json:"descriptive_totals"`
+	Direct    Measure   `json:"-"`
+	Covered   Shares    `json:"covered"`
+	Distinct  int       `json:"distinct"`
+
+	// Top is the rows shown, group by group, in the order a table prints
+	// them: the group that holds the most bytes first, or the most files
+	// where no size is known, and then the most files.
+	Top             []Row          `json:"top"`
+	Outside         OutsideSummary `json:"outside"`
+	Descriptors     Measure        `json:"descriptor_totals"`
+	DescriptorFiles []NamedMeasure `json:"descriptor_files"`
+	Largest         []Example      `json:"largest_files"`
+
+	// NextPrefix is the folder to look at next, whose own answer would show
+	// patterns that this one does not, or empty. It is a path in the scope,
+	// of one folder or more, and ends in a slash, so the scope's prefix with
+	// NextPrefix after it is the prefix to learn: "/" is the folder with an
+	// empty name that a listing of absolute paths begins with.
+	NextPrefix string `json:"next_prefix,omitempty"`
+
+	Abstain bool `json:"abstain"`
 
 	// Others is the blocks of a Filesystem's folders and other entries in
 	// Total. Total, Direct, folders and branches are the usage tally's.
@@ -316,6 +361,65 @@ type Summary struct {
 	// Omitted's among them. A file that one of them claims counts outside
 	// even where a shown row's rule matches it too (claimOrder).
 	hidden []*Predicate
+}
+
+// RestoreSummary is s, which its caller rebuilt from an answer that it stored or
+// received, as an answer of the version that made it: the algorithm_version of
+// the JSON. It fails where version is empty, with which every table of s would
+// leave out what it says of gaps and combinations (Summary.Version).
+func RestoreSummary(version string, s Summary) (Summary, error) {
+	if version == "" {
+		return Summary{}, errors.New("a summary with no algorithm version")
+	}
+	s.Version = version
+	return s, nil
+}
+
+// ClaimsOmitted reports whether tables, explanations and JSON of s leave out
+// what its rows say of gaps and combinations, since Version is empty or another
+// release's. An estimate says nothing of either.
+func (s Summary) ClaimsOmitted() bool {
+	return len(s.Top) > 0 && s.Inference.Estimate == nil && s.Version != countVersion
+}
+
+// vetted is s as it is written: without the gaps and combinations of its rows
+// where another version worked them out (ClaimsOmitted). Every writer of a
+// summary begins with it.
+func (s Summary) vetted() Summary {
+	if !s.ClaimsOmitted() {
+		return s
+	}
+	strip := func(rows []Row) []Row {
+		rows = slices.Clone(rows)
+		for i := range rows {
+			rows[i].Combinations, rows[i].PossibleCombinations = 0, 0
+			rows[i].Fields = slices.Clone(rows[i].Fields)
+			for j := range rows[i].Fields {
+				f := &rows[i].Fields[j]
+				if f.Statistics == nil {
+					continue
+				}
+				st := *f.Statistics
+				st.IntegerSpan, st.Range, st.Missing, st.MissingExamples = "", "", nil, nil
+				f.Statistics = &st
+			}
+		}
+		return rows
+	}
+	s.Top, s.Omitted = strip(s.Top), strip(s.Omitted)
+	return s
+}
+
+// omittedClaims says that a report leaves out the gaps and combinations, and
+// why, or nothing where it does not.
+func (s Summary) omittedClaims() string {
+	switch {
+	case !s.ClaimsOmitted():
+		return ""
+	case s.Version == "":
+		return "Gaps and combinations are left out: this answer's version is unknown."
+	}
+	return "Gaps and combinations are left out: this answer was made by " + terminal(s.Version) + ", not " + countVersion + "."
 }
 
 // StandaloneFamily returns the displayed family index on an abstaining

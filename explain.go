@@ -4,10 +4,13 @@
 package pathshape
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/varveio/pathshape/internal/termtext"
 )
 
 var capReasonDescriptions = map[string]string{
@@ -24,10 +27,15 @@ var capReasonDescriptions = map[string]string{
 // pathshape summarized, capped, selected, or abstained on s. It inspects the
 // returned Summary without imposing overhead on normal discovery or counting.
 func WriteExplain(w io.Writer, s Summary, label string) error {
+	note := s.omittedClaims()
+	s = s.vetted()
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "Explain: %s\n", terminal(label))
-	fmt.Fprintf(&b, "  Algorithm: %s\n", s.Version)
+	fmt.Fprintf(&b, "  Algorithm: %s\n", cmp.Or(terminal(s.Version), "unknown"))
+	if note != "" {
+		fmt.Fprintf(&b, "  %s\n", note)
+	}
 	method := s.Inference.Method
 	if method == "" {
 		method = "unknown"
@@ -141,12 +149,12 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		for _, row := range s.Omitted {
 			if s.Inference.Estimate != nil && row.Share != nil {
 				if row.ByteShare != nil {
-					fmt.Fprintf(&b, "    - %s  [%s files, %s bytes est]\n", terminalPath(row.Display()), formatEstimateShare(*row.Share), formatEstimateShare(*row.ByteShare))
+					fmt.Fprintf(&b, "    - %s  [%s files, %s bytes est]\n", printedPattern(row.Display()), formatEstimateShare(*row.Share), formatEstimateShare(*row.ByteShare))
 				} else {
-					fmt.Fprintf(&b, "    - %s  [%s est]\n", terminalPath(row.Display()), formatEstimateShare(*row.Share))
+					fmt.Fprintf(&b, "    - %s  [%s est]\n", printedPattern(row.Display()), formatEstimateShare(*row.Share))
 				}
 			} else {
-				fmt.Fprintf(&b, "    - %s  [%s]\n", terminalPath(row.Display()), files(row.Measure.Count))
+				fmt.Fprintf(&b, "    - %s  [%s]\n", printedPattern(row.Display()), files(row.Measure.Count))
 			}
 		}
 	}
@@ -160,11 +168,14 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		if s.Outside.Unnamed > 0 {
 			fmt.Fprintf(&b, " (%s empty/invalid/folder-marker)", count(s.Outside.Unnamed))
 		}
+		if s.Outside.Skipped > 0 {
+			fmt.Fprintf(&b, " (%s not compared: over the length or depth limit, or not a file name)", count(s.Outside.Skipped))
+		}
 		b.WriteByte('\n')
 		if len(s.UncoveredBranches) > 0 {
 			b.WriteString("  Top uncovered branches:\n")
 			for _, br := range s.UncoveredBranches[:min(5, len(s.UncoveredBranches))] {
-				fmt.Fprintf(&b, "    - %s/  [%s · %s outside]\n", terminalPath(br.Name), files(br.Total.Count), sizeText(br.UnexplainedBytes))
+				fmt.Fprintf(&b, "    - %s/  [%s · %s outside]\n", printedPath(br.Name), files(br.Total.Count), sizeText(br.UnexplainedBytes))
 			}
 		}
 	}
@@ -186,7 +197,7 @@ func writeExplainRule(b *strings.Builder, row Row) {
 		}
 		fmt.Fprintf(b, "       rule: repeated-folder (%s, %d tails", mode, len(f.Tails))
 		if f.Key != "" {
-			fmt.Fprintf(b, ", key=%s", terminal(f.Key))
+			fmt.Fprintf(b, ", key=%s", termtext.Name(f.Key))
 		}
 		b.WriteString(")\n")
 	default:
@@ -197,11 +208,14 @@ func writeExplainRule(b *strings.Builder, row Row) {
 			fmt.Fprintf(b, "       rule: leaf (%d segments)\n", len(row.Rule.Segments))
 		}
 	}
+	if words := combinationWords(row, "", ""); words != "" {
+		fmt.Fprintf(b, "       combinations: %s\n", words)
+	}
 	for i, f := range row.Fields {
 		var parts []string
 		parts = append(parts, f.Type)
 		if f.Name != nil && *f.Name != "" {
-			parts = append(parts, "key="+terminal(*f.Name))
+			parts = append(parts, "key="+termtext.Name(*f.Name))
 		}
 		if f.SameAsField > 0 {
 			parts = append(parts, fmt.Sprintf("same_as=#%d", f.SameAsField))
@@ -214,6 +228,9 @@ func writeExplainRule(b *strings.Builder, row Row) {
 			case st.Distinct > 0:
 				parts = append(parts, fmt.Sprintf("%d distinct", st.Distinct))
 			}
+			if st.DistinctNumbers > 0 {
+				parts = append(parts, fmt.Sprintf("%d numbers", st.DistinctNumbers))
+			}
 			if st.Range != "" {
 				if st.Missing != nil && *st.Missing > 0 {
 					parts = append(parts, fmt.Sprintf("range=%s (%d missing)", st.Range, *st.Missing))
@@ -224,9 +241,9 @@ func writeExplainRule(b *strings.Builder, row Row) {
 		}
 		if f.Complete && f.Min != "" {
 			if f.Min == f.Max {
-				parts = append(parts, "val="+terminal(f.Min))
+				parts = append(parts, "val="+termtext.Name(f.Min))
 			} else {
-				parts = append(parts, fmt.Sprintf("span=%s..%s", terminal(f.Min), terminal(f.Max)))
+				parts = append(parts, fmt.Sprintf("span=%s..%s", termtext.Name(f.Min), termtext.Name(f.Max)))
 			}
 		}
 		fmt.Fprintf(b, "       field #%d: %s\n", i+1, strings.Join(parts, ", "))
@@ -235,7 +252,7 @@ func writeExplainRule(b *strings.Builder, row Row) {
 		var pinned []string
 		for i, v := range row.Rule.Fixed {
 			if v != "" {
-				pinned = append(pinned, fmt.Sprintf("#%d=%s", i+1, terminal(v)))
+				pinned = append(pinned, fmt.Sprintf("#%d=%s", i+1, termtext.Name(v)))
 			}
 		}
 		fmt.Fprintf(b, "       pinned literals: %s\n", strings.Join(pinned, ", "))

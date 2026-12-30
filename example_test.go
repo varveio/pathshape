@@ -77,7 +77,7 @@ func ExampleRules_Recount() {
 		panic(err)
 	}
 
-	// Rules round-trip cleanly as versioned JSON (RulesFormat 4).
+	// Rules round-trip cleanly as versioned JSON (RulesFormat 5).
 	raw, err := json.Marshal(rules)
 	if err != nil {
 		panic(err)
@@ -99,11 +99,12 @@ func ExampleRules_Recount() {
 	// align  6 files · 3.3 KiB
 	//   1 pattern holds 6 files (100%) · 3.3 KiB (100%) · from 6 sampled names
 	//       FILES        SIZE  PATTERN
-	//           6     3.3 KiB  per suffix: align/HG{#}{.cram,.cram.crai}
+	//           6     3.3 KiB  per suffix: align/
+	//                            HG{00096,00097,00098}{.cram,.cram.crai}
 	//                 .cram 3 files · 3.2 KiB | .cram.crai 3 files · 33 B
 	//                          e.g. align/HG00096.cram
 	//   Outside the pattern: 0 files · 0 B
-	//   {#} a number · {*} a name · --fields shows ranges and counts
+	//   Key: per suffix = files that differ only in their ending, counted together
 }
 
 func ExampleCount() {

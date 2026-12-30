@@ -1044,6 +1044,9 @@ func isFolderMarker(k string, n int64) bool {
 	return n == 0 && len(k) > 0 && k[len(k)-1] == '/'
 }
 
+// eligible reports whether a key can be compared with patterns, and otherwise
+// why not: "unnamed" and "literal" keys are no file name that a row can hold,
+// and the others pass a limit, which a summary reports in Inference.Reasons.
 func eligible(k string, n int64) (string, bool) {
 	switch {
 	case !utf8.ValidString(k) || k == "" || isFolderMarker(k, n):
@@ -1052,7 +1055,7 @@ func eligible(k string, n int64) (string, bool) {
 		return "key_length", false
 	case strings.Count(k, "/") >= templateDepthLimit:
 		return "depth_limit", false
-	case (strings.IndexByte(k, '{') >= 0 || strings.IndexByte(k, '}') >= 0 || strings.IndexByte(k, 0) >= 0) || strings.HasSuffix(k, "/"):
+	case strings.IndexByte(k, 0) >= 0 || strings.HasSuffix(k, "/"):
 		return "literal", false
 	}
 	return "", true

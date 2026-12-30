@@ -15,7 +15,7 @@ import (
 // RulesFormat is the version of the encoding of Rules, and a change to
 // the encoding takes another. A change to what a count makes of the same
 // rules takes another algorithm version, which the encoding carries.
-const RulesFormat = 4
+const RulesFormat = 5
 
 // rulesJSON is the encoding of Rules: what a count needs of them, and
 // nothing of the sample they were learned from.
@@ -23,6 +23,10 @@ type rulesJSON struct {
 	Format    int    `json:"format"`
 	Algorithm string `json:"algorithm_version"`
 	Prefix    string `json:"prefix"`
+
+	// Deepest is the folder whose folders a count tallies to say where to
+	// look next, or empty.
+	Deepest string `json:"deepest_folder,omitempty"`
 
 	// Rows are the rows counted; Baseline, where not null, the rows of
 	// file names alone counted beside them.
@@ -488,7 +492,7 @@ func checkNoNUL(list []string, label string) error {
 // MarshalJSON encodes the rules in the stable form of RulesFormat, from
 // which UnmarshalJSON gives rules that count as these do.
 func (r *Rules) MarshalJSON() ([]byte, error) {
-	if strings.Contains(r.prefix, mark) {
+	if strings.Contains(r.prefix+r.deepest, mark) {
 		return nil, errors.New("scope holds NUL")
 	}
 	reasons := sortedKeys(r.reasons)
@@ -524,6 +528,7 @@ func (r *Rules) MarshalJSON() ([]byte, error) {
 		Format:       RulesFormat,
 		Algorithm:    countVersion,
 		Prefix:       r.prefix,
+		Deepest:      r.deepest,
 		Reasons:      reasons,
 		LeafReasons:  leafReasons,
 		Distinct:     r.distinct,
@@ -561,6 +566,9 @@ func (r *Rules) UnmarshalJSON(data []byte) error {
 	if x.Prefix != "" && !strings.HasSuffix(x.Prefix, "/") {
 		return fmt.Errorf("scope %q is not a folder", x.Prefix)
 	}
+	if strings.Contains(x.Deepest, mark) || x.Deepest != "" && !strings.HasSuffix(x.Deepest, "/") {
+		return fmt.Errorf("deepest_folder %q is not a folder", x.Deepest)
+	}
 	if err := checkNoNUL(x.Reasons, "cap_reasons"); err != nil {
 		return err
 	}
@@ -591,6 +599,7 @@ func (r *Rules) UnmarshalJSON(data []byte) error {
 	}
 	loaded := Rules{
 		prefix:       x.Prefix,
+		deepest:      x.Deepest,
 		reasons:      setOf(x.Reasons),
 		leafReasons:  setOf(x.LeafReasons),
 		distinct:     x.Distinct,
@@ -642,7 +651,8 @@ func (r *Rules) wellFormed() error {
 }
 
 // Equal reports whether r and other count alike: the same scope and the
-// same rows, whatever samples they were learned from.
+// same rows, whatever samples they were learned from. Summary.NextPrefix, which
+// follows what a report leaves out of the sample, may still differ.
 func (r *Rules) Equal(other *Rules) bool {
 	if r.prefix != other.prefix || (r.baseline == nil) != (other.baseline == nil) {
 		return false

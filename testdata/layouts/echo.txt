@@ -1,6 +1,6 @@
 echo  70 files · 1.9 GiB · inventory of fixture
   7 patterns hold 70 files (100%) · 1.9 GiB (100%) · from 70 sampled names
-      FILES        SIZE  PATTERN
+      FILES        SIZE  PATTERN (largest first)
          10   312.3 MiB  daily/pr/pr_day_{2015..2024}.nc
                          e.g. daily/pr/pr_day_2015.nc
          10   304.9 MiB  daily/rsds/rsds_day_{2015..2024}.nc

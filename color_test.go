@@ -60,15 +60,10 @@ func TestWriteTableColorMatchesPlainWhenStripped(t *testing.T) {
 	}
 
 	// Folders view must also round-trip identically when ANSI escapes are stripped.
-	var plainFolders, coloredFolders bytes.Buffer
-	if err := WriteTable(&plainFolders, summary, "bucket", "", TableOptions{View: ViewFolders, Color: false}); err != nil {
-		t.Fatalf("WriteTable folders plain: %v", err)
-	}
-	if err := WriteTable(&coloredFolders, summary, "bucket", "", TableOptions{View: ViewFolders, Color: true}); err != nil {
-		t.Fatalf("WriteTable folders colored: %v", err)
-	}
-	if got := ansiEscape.ReplaceAllString(coloredFolders.String(), ""); got != plainFolders.String() {
-		t.Fatalf("stripped colored folders output differs from plain:\ngot:\n%s\nwant:\n%s", got, plainFolders.String())
+	plainFolders := foldersReport(summary, TableOptions{})
+	coloredFolders := foldersReport(summary, TableOptions{Color: true})
+	if got := ansiEscape.ReplaceAllString(coloredFolders, ""); got != plainFolders || coloredFolders == plainFolders {
+		t.Fatalf("stripped colored folders output differs from plain:\ngot:\n%s\nwant:\n%s", got, plainFolders)
 	}
 }
 
@@ -100,12 +95,11 @@ func TestStylePatternHostileEscapesAlreadySanitized(t *testing.T) {
 	}
 }
 
-func TestStylePatternTruncatedBraceClosesReset(t *testing.T) {
-	got := stylePattern("per suffix: data/{HG,NA}{00096..21144…")
-	if !strings.HasSuffix(got, ansiReset+"…") {
-		t.Fatalf("truncated brace did not close ANSI reset cleanly: %q", got)
-	}
-	if stripped := ansiEscape.ReplaceAllString(got, ""); stripped != "per suffix: data/{HG,NA}{00096..21144…" {
-		t.Fatalf("stripped output mismatch: %q", stripped)
+// A file's own braces are literal text, and the field between them is not.
+func TestStylePatternLeavesLiteralBraces(t *testing.T) {
+	const title = `per suffix: item-\{{01..15}\}{.bin,.idx}`
+	want := ansiDim + "per suffix:" + ansiReset + ` item-\{` + ansiCyan + "{01..15}" + ansiReset + `\}` + ansiCyan + "{.bin,.idx}" + ansiReset
+	if got := stylePattern(title); got != want {
+		t.Fatalf("styled %q, want %q", got, want)
 	}
 }
