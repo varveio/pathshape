@@ -175,7 +175,7 @@ func WriteExplain(w io.Writer, s Summary, label string) error {
 		if len(s.UncoveredBranches) > 0 {
 			b.WriteString("  Top uncovered branches:\n")
 			for _, br := range s.UncoveredBranches[:min(5, len(s.UncoveredBranches))] {
-				fmt.Fprintf(&b, "    - %s/  [%s · %s outside]\n", printedPath(br.Name), files(br.Total.Count), sizeText(br.UnexplainedBytes))
+				fmt.Fprintf(&b, "    - %s/  [%s · %s outside]\n", termtext.Path(br.Name), files(br.Total.Count), sizeText(br.UnexplainedBytes))
 			}
 		}
 	}

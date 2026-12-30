@@ -564,7 +564,7 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 				withNewline++
 			}
 			if escape {
-				key = termtext.Name(key)
+				key = termtext.Path(key)
 			}
 			if _, err := bw.WriteString(key); err != nil {
 				return err
@@ -1251,7 +1251,13 @@ func walkLocalDir(ctx context.Context, root, prefix string, stderr io.Writer, no
 		}
 		warned[p] = struct{}{}
 		if len(warned) <= maxWalkWarnings {
-			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %s\n", termtext.Escape(p), termtext.Escape(err.Error()))
+			// The path is written as the report writes it, and only once.
+			reason := err.Error()
+			var failed *fs.PathError
+			if errors.As(err, &failed) {
+				reason = failed.Op + ": " + failed.Err.Error()
+			}
+			fmt.Fprintf(stderr, "pathshape: warning: skipping %s: %s\n", termtext.Path(filepath.ToSlash(p)), termtext.Escape(reason))
 		}
 	}
 	return func(yield func(string, int64) error) error {

@@ -46,7 +46,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 | `--prefix PREFIX` | `""` | Restrict the summary to paths under `PREFIX` (normalized with a trailing `/`). |
 | `--json` | `false` | Write the `Summary` object as indented JSON. |
 | `--explain` | `false` | Print a diagnostic report explaining caps, abstention thresholds, admitted rules, field profiles, and uncovered branches. |
-| `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 4) to `FILE` (or `-` for rules-only stdout). |
+| `--emit-rules FILE` | `""` | Write learned `Rules` JSON (`RulesFormat` 5) to `FILE` (or `-` for rules-only stdout). |
 | `--rules FILE` | `""` | Load saved `Rules` JSON and run a single-pass exact recount. |
 | `--select N` | `0` | Print the exact paths owned by 1-based pattern group `N` (the `group` of the JSON rows and the position in the table, whose default form leaves out the smallest groups; same claim priority, omitted rules, and folder fallback; NUL-delimited with `-0`). |
 | `--outside` | `false` | Print the exact paths falling in `Outside` (unmatched or claimed by omitted rules; NUL-delimited with `-0`). |
@@ -67,7 +67,7 @@ Use `--emit-rules FILE` to save the learned `Rules` JSON alongside a normal summ
 - `--explain` and `--json` are mutually exclusive.
 - `-0` / `--null` works with every `--input` except `s3-ls`; with `auto` (default) it reads plain paths.
 - When combining `--prefix` with `--rules`, a nonempty `--prefix` must match the prefix stored in the rules file.
-- `--select` and `--outside` write names unchanged to a file or pipe, with a stderr note when a newline-delimited name holds a newline (use `-0`). On a terminal they are [escaped](json.md#escaped-names).
+- `--select` and `--outside` write names unchanged to a file or pipe, with a stderr note when a newline-delimited name holds a newline (use `-0`). On a terminal they are [escaped](json.md#escaped-names), as they are in the report.
 - `--select` (`>= 1`) and `--outside` are mutually exclusive and cannot be combined with `--estimate`, `--json`, `--explain`, `--full`, `--show-outside`, `--values`, or `--emit-rules -`.
 - `--emit-rules -` cannot be combined with `--json`, `--explain`, `--full`, `--show-outside`, or `--values`.
 
@@ -88,7 +88,7 @@ Excerpt of the `Summary` JSON produced:
 
 ```json
 {
-  "algorithm_version": "sample-frozen-21",
+  "algorithm_version": "sample-frozen-22",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",

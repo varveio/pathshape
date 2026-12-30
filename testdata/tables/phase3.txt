@@ -27,4 +27,4 @@ phase3  280,114 files · 235.6 TiB · inventory of fixture
                 .bam 2,535 files · 192.2 GiB | .bam.bai 2,535 files · 16.1 MiB | .bam.bas 2,535 files · 4.3 MiB
   Outside all 15 patterns: 21,046 files · 10.0 TiB · 1 empty, invalid or folder-marker name
   Key: per suffix = files that differ only in their ending, counted together; {A=…} and {=A} = the same text in both places; {code · N values} = N different short codes
-  Gaps and combinations are left out: this answer was made by sample-frozen-8, not sample-frozen-21.
+  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-22).

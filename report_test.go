@@ -13,9 +13,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/varveio/pathshape/internal/termtext"
 )
 
 // reportOf is the answer of keys, each of size bytes, and its report.
@@ -662,6 +665,85 @@ func TestNamesPrintUnambiguously(t *testing.T) {
 	}
 }
 
+// An escape whose code is the number of a field is no field.
+func TestEscapesAreNoFields(t *testing.T) {
+	var keys []string
+	for i := range 3 {
+		for j := range 10 {
+			keys = append(keys, fmt.Sprintf("a\x01b-%d-%02d-\x02.bin", i+1, j))
+		}
+	}
+	const want = `a\u{1}b-{1,2,3}-{00..09}-\u{2}.bin`
+	s, report := reportOf(t, keys, 10, TableOptions{Values: true})
+	wantLines(t, report, "  "+want+"\n", `e.g. a\u{1}b-1-00-\u{2}.bin`)
+	var out strings.Builder
+	if err := WriteExplain(&out, s, "x"); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, out.String(), want)
+	if s.Top[0].Template != `a\u{1}b-{1}-{2}-\u{2}.bin` || s.Top[0].Display() != want {
+		t.Errorf("%s, displayed %s", s.Top[0].Template, s.Top[0].Display())
+	}
+
+	_, report = reportOf(t, spell(`f\%02d.dat`, numbers(1, 30)...), 10, TableOptions{})
+	wantLines(t, report, `  f\\{01..30}.dat`+"\n")
+}
+
+// FuzzDisplay reads a row's display back into its literals and fields, whatever
+// the literals hold: the characters whose codes are the numbers of the row's
+// fields first of all.
+func FuzzDisplay(f *testing.F) {
+	f.Add("a", "b", "c")
+	f.Add("\x01{1}", `\u{2}\`, "}\xff{3")
+	f.Add("{", `\`, "\u202e {suffix}")
+	written := regexp.MustCompile(`(?s)\\(?:[ux]\{[0-9A-F]+\}|.)|\{[^{}]*\}|.`)
+	f.Fuzz(func(t *testing.T, a, b, c string) {
+		const fields = 12
+		codes := ""
+		for n := range fields {
+			codes += string(rune(n + 1))
+		}
+		var row Row
+		var want []string
+		var template strings.Builder
+		literal := func(s string) {
+			template.WriteString(termtext.Name(s))
+			want = append(want, termtext.Name(s))
+		}
+		for n := range fields {
+			literal([]string{a, b, c}[n%3] + codes)
+			fmt.Fprintf(&template, "{%d}", n+1)
+			field := Evidence{Position: n, Type: "COUNTER", Complete: true, Multiple: true, Min: strconv.Itoa(100 * n), Max: strconv.Itoa(100*n + 99)}
+			field.Statistics = &FieldStatistics{Distinct: 100, Range: "complete", Missing: new(int64)}
+			shown := fmt.Sprintf("{%d..%d}", 100*n, 100*n+99)
+			switch n {
+			case 3:
+				shown = "{A=300..399}"
+			case 7:
+				field.SameAsField, shown = 4, "{=A}"
+			}
+			row.Fields = append(row.Fields, field)
+			want = append(want, shown)
+		}
+		literal(c + codes + a)
+		row.Template = template.String()
+
+		var got []string
+		text := ""
+		for _, token := range written.FindAllString(row.Display(), -1) {
+			if token[0] == '{' {
+				got = append(got, text, token)
+				text = ""
+				continue
+			}
+			text += token
+		}
+		if got = append(got, text); !slices.Equal(got, want) {
+			t.Errorf("%s\nis displayed as %s", row.Template, row.Display())
+		}
+	})
+}
+
 // Dates are dates in a folder's name as in a file's.
 func TestDatesInFolderNames(t *testing.T) {
 	days := []any{"20240226", "20240227", "20240228", "20240301", "20240302", "20240303"}
@@ -909,7 +991,7 @@ func TestDocumentedExpressionReadsTemplates(t *testing.T) {
 		t.Fatal("docs/json.md has no expression")
 	}
 	fields := regexp.MustCompile(expression)
-	for _, prefix := range []string{"plain-", "{1}-", `a\{2}-`, "a\n{3}-", `u{41}\-`, `\\u-`, "x{FF}-"} {
+	for _, prefix := range []string{"plain-", "{1}-", `a\{2}-`, "a\n{3}-", `u{41}\-`, `\\u-`, "x{FF}-", "a\x01b\x02-"} {
 		var keys []string
 		for i := range 12 {
 			keys = append(keys, fmt.Sprintf("%s%02d_%03d.bin", prefix, i, 7*i))
@@ -1023,7 +1105,8 @@ func oldAnswer(t *testing.T, version string) Summary {
 // combinations, and says that it does.
 func TestEveryWriterChecksTheVersion(t *testing.T) {
 	for _, c := range []struct{ version, why string }{
-		{"sample-frozen-19", "made by sample-frozen-19"},
+		{"sample-frozen-19", "made by an older version of the pattern finder (sample-frozen-19, this one is " + countVersion + ")"},
+		{"sample-frozen-1000", "made by another version of the pattern finder (sample-frozen-1000, "},
 		{"", "version is unknown"},
 	} {
 		s := oldAnswer(t, c.version)

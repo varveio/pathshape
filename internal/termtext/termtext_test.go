@@ -30,6 +30,19 @@ func TestName(t *testing.T) {
 	}
 }
 
+func TestPath(t *testing.T) {
+	for path, want := range map[string]string{
+		"a b/c.txt":  "a b/c.txt",
+		" a/b /c d ": `\u{20}a/b\u{20}/c d\u{20}`,
+		"a/ /b":      `a/\u{20}/b`,
+		`f\01.dat`:   `f\\01.dat`,
+	} {
+		if got := Path(path); got != want {
+			t.Errorf("%q: %s, want %s", path, got, want)
+		}
+	}
+}
+
 func TestEscape(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain/naïve 写真.txt": "plain/naïve 写真.txt",

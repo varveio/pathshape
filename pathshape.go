@@ -5,9 +5,12 @@ package pathshape
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"iter"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -419,7 +422,24 @@ func (s Summary) omittedClaims() string {
 	case s.Version == "":
 		return "Gaps and combinations are left out: this answer's version is unknown."
 	}
-	return "Gaps and combinations are left out: this answer was made by " + terminal(s.Version) + ", not " + countVersion + "."
+	return fmt.Sprintf("Gaps and combinations are left out: this answer was made by %s version of the pattern finder (%s, this one is %s).", relativeAge(s.Version), terminal(s.Version), countVersion)
+}
+
+// relativeAge is "an older" where version is a count of a release before this
+// one, and else "another".
+func relativeAge(version string) string {
+	number := func(version string) int {
+		digits, ok := strings.CutPrefix(version, "sample-frozen-")
+		n, err := strconv.Atoi(digits)
+		if !ok || err != nil {
+			return math.MaxInt
+		}
+		return n
+	}
+	if number(version) < number(countVersion) {
+		return "an older"
+	}
+	return "another"
 }
 
 // StandaloneFamily returns the displayed family index on an abstaining

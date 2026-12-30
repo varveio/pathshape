@@ -732,7 +732,9 @@ type replayFolder struct {
 	values   []map[string]bool
 }
 
-var placeholder = regexp.MustCompile(`\{[0-9]+\}`)
+// placeholder matches an escape, which is no placeholder, or a placeholder with
+// its number in a group.
+var placeholder = regexp.MustCompile(`\\(?:[ux]\{[0-9A-F]+\}|.)|\{([0-9]+)\}`)
 
 // pattern reads a row's template back as a path pattern: each literal
 // part as itself, a placeholder as one component or part of one, and the
@@ -741,7 +743,7 @@ func (f *replayFolder) pattern(row Row) {
 	var b strings.Builder
 	b.WriteString("^")
 	at := 0
-	marks := placeholder.FindAllStringIndex(row.Template, -1)
+	marks := slices.DeleteFunc(placeholder.FindAllStringSubmatchIndex(row.Template, -1), func(m []int) bool { return m[2] < 0 })
 	for i, m := range marks {
 		b.WriteString(regexp.QuoteMeta(row.Template[at:m[0]]))
 		if i == len(marks)-1 {
