@@ -77,7 +77,7 @@ func ExampleRules_Recount() {
 		panic(err)
 	}
 
-	// Rules round-trip cleanly as versioned JSON (RulesFormat 4).
+	// Rules round-trip cleanly as versioned JSON (RulesFormat 5).
 	raw, err := json.Marshal(rules)
 	if err != nil {
 		panic(err)

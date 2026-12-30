@@ -236,7 +236,7 @@ Input:
 
 Modes:
   --estimate          single-pass sampled estimate without Pass 2 recount
-  --emit-rules FILE   write learned Rules JSON (format 4) to file (or - for stdout)
+  --emit-rules FILE   write learned Rules JSON (format 5) to file (or - for stdout)
   --rules FILE        load saved Rules JSON and run a single-pass exact recount
   --select N          print paths owned by 1-based pattern group N (exact ownership)
   --outside           print paths falling outside all selected patterns
@@ -310,7 +310,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.StringVar(&cfg.prefix, "prefix", "", "limit summary to paths under this prefix (normalized with trailing /)")
 	fs.BoolVar(&cfg.asJSON, "json", false, "write the summary as JSON")
 	fs.BoolVar(&cfg.explain, "explain", false, "explain caps, abstention, rules, and field decisions")
-	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 4) to file (or - for stdout)")
+	fs.StringVar(&cfg.emitRules, "emit-rules", "", "write learned Rules JSON (format 5) to file (or - for stdout)")
 	fs.StringVar(&cfg.rulesFile, "rules", "", "load saved Rules JSON and run a single-pass exact recount")
 	fs.BoolVar(&cfg.estimate, "estimate", false, "single-pass sampled estimate without Pass 2 recount")
 	fs.IntVar(&cfg.selectGroup, "select", 0, "print paths owned by 1-based pattern group N")
