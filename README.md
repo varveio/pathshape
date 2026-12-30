@@ -40,7 +40,7 @@ Or run without installing via `uvx pathshape /path/to/data`. See [Installation](
 pathshape /path/to/data
 
 # Read plain or gzip-compressed listings directly (from a repo checkout)
-pathshape testdata/inputs/data.tsv.gz --fields
+pathshape testdata/inputs/data.tsv.gz --values
 
 # Pipe from find (NUL-delimited for arbitrary filenames)
 find /path/to/data -type f -print0 | pathshape -0

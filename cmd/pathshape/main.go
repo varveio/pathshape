@@ -56,11 +56,9 @@ type cliConfig struct {
 	rulesFile     string
 	estimate      bool
 	workers       int
-	all           bool
+	full          bool
 	showOutside   int
-	fields        bool
-	folders       bool
-	patterns      bool
+	values        bool
 	width         int
 	noColor       bool
 	bufferSize    int64
@@ -247,11 +245,9 @@ Modes:
 Output:
   --json              write the summary as JSON
   --explain           explain caps, abstention, rules, and field decisions
-  --all               show all retained patterns and folders without folding smaller rows
+  --full              show all retained patterns and folders without folding smaller rows
   --show-outside N    show up to N representative outside-pattern filenames in the table
-  --fields            show per-field ranges, continuity, and observed values
-  --folders           show immediate folders instead of patterns
-  --patterns          show patterns even when the summary abstains
+  --values            show the values of each field: count, range, gaps, and the commonest
   --width N           table width in terminal columns (0 for unlimited) (default 0)
   --no-color          disable ANSI color in terminal output
 
@@ -320,11 +316,9 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.IntVar(&cfg.selectGroup, "select", 0, "print paths owned by 1-based pattern group N")
 	fs.BoolVar(&cfg.selectOutside, "outside", false, "print paths falling outside all selected patterns")
 	fs.IntVar(&cfg.workers, "workers", 1, "concurrent recount lanes (>= 1, capped at 2*GOMAXPROCS)")
-	fs.BoolVar(&cfg.all, "all", false, "show all patterns and folders without folding smaller rows")
+	fs.BoolVar(&cfg.full, "full", false, "show all patterns and folders without folding smaller rows")
 	fs.IntVar(&cfg.showOutside, "show-outside", 0, "show up to N representative outside-pattern filenames in the table")
-	fs.BoolVar(&cfg.fields, "fields", false, "show per-field ranges, continuity, and top values")
-	fs.BoolVar(&cfg.folders, "folders", false, "show immediate folders instead of patterns")
-	fs.BoolVar(&cfg.patterns, "patterns", false, "show patterns even when the summary abstains")
+	fs.BoolVar(&cfg.values, "values", false, "show the values of each field: count, range, gaps, and the commonest")
 	fs.IntVar(&cfg.width, "width", 0, "table width in terminal columns (0 for unlimited)")
 	fs.BoolVar(&cfg.noColor, "no-color", false, "disable ANSI color in terminal output")
 	fs.Int64Var(&cfg.bufferSize, "buffer", 16<<20, "in-memory stdin buffer in bytes before spilling to a temp file")
@@ -374,21 +368,18 @@ func parseFlags(args []string) (cliConfig, error) {
 		if cfg.estimate {
 			return cfg, errors.New("--select/--outside requires exact ownership and cannot be combined with --estimate")
 		}
-		if cfg.asJSON || cfg.explain || cfg.all || showOutsideSet || cfg.fields || cfg.folders || cfg.patterns || cfg.emitRules == "-" {
+		if cfg.asJSON || cfg.explain || cfg.full || showOutsideSet || cfg.values || cfg.emitRules == "-" {
 			return cfg, errors.New("--select/--outside writes matching paths to stdout and cannot be combined with summary or stdout rules flags")
 		}
 	}
 	if cfg.explain && cfg.asJSON {
 		return cfg, errors.New("cannot specify both --explain and --json")
 	}
-	if cfg.folders && cfg.patterns {
-		return cfg, errors.New("cannot specify both --folders and --patterns")
-	}
 	if cfg.estimate && cfg.rulesFile != "" {
 		return cfg, errors.New("cannot specify both --estimate and --rules")
 	}
 	if cfg.emitRules == "-" {
-		if cfg.asJSON || cfg.explain || cfg.all || showOutsideSet || cfg.fields || cfg.folders || cfg.patterns {
+		if cfg.asJSON || cfg.explain || cfg.full || showOutsideSet || cfg.values {
 			return cfg, errors.New("--emit-rules - writes rules JSON to stdout and cannot be combined with summary output flags")
 		}
 	}
@@ -610,16 +601,10 @@ func execute(ctx context.Context, cfg cliConfig, stdin io.Reader, stdout, stderr
 	opts := pathshape.TableOptions{
 		Width:       cfg.width,
 		Color:       stdoutColor(stdout, cfg.noColor),
-		Full:        cfg.all,
+		Full:        cfg.full,
 		ShowOutside: cfg.showOutside,
-		Values:      cfg.fields,
-		Names:       pathshape.OptionNames{Values: "--fields", Full: "--all"},
+		Values:      cfg.values,
 		Replayed:    loadedRules != nil,
-	}
-	if cfg.folders {
-		opts.View = pathshape.ViewFolders
-	} else if cfg.patterns {
-		opts.View = pathshape.ViewLayouts
 	}
 	if !isStdinTarget(cfg.target) {
 		target := cfg.target

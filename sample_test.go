@@ -663,7 +663,7 @@ func TestEstimateSkewedByteShares(t *testing.T) {
 			t.Fatalf("CoveredBytes = %v, want >= 0.95", summary.Inference.Estimate.CoveredBytes)
 		}
 
-		// Default view (without --all) must still display the 96%-byte
+		// Default view (without --full) must still display the 96%-byte
 		// checkpoint pattern even though it sits in slot 13 past the first 12
 		// file-count slots.
 		var table strings.Builder

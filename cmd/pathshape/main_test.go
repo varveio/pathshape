@@ -1177,7 +1177,7 @@ func TestShowOutsideFlag(t *testing.T) {
 		t.Fatalf("default output should not list outside examples:\n%s", out.String())
 	}
 
-	// --show-outside 10 shows 10 outside entries without --all.
+	// --show-outside 10 shows 10 outside entries without --full.
 	out.Reset()
 	errBuf.Reset()
 	if code := run(context.Background(), []string{"--input", "size-key", "--show-outside", "10"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
@@ -1200,11 +1200,11 @@ func TestShowOutsideFlag(t *testing.T) {
 		t.Fatalf("--show-outside 10 missing expected files: %q", outsideLine)
 	}
 
-	// --all --show-outside 12 overrides --all's default of 8 and prints up to 5 descriptors.
+	// --full --show-outside 12 overrides --full's default of 8 and prints up to 5 descriptors.
 	out.Reset()
 	errBuf.Reset()
-	if code := run(context.Background(), []string{"--input", "size-key", "--all", "--show-outside", "12"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
-		t.Fatalf("--all --show-outside 12 exit=%d stderr=%s", code, errBuf.String())
+	if code := run(context.Background(), []string{"--input", "size-key", "--full", "--show-outside", "12"}, strings.NewReader(listing), &out, &errBuf); code != exitOK {
+		t.Fatalf("--full --show-outside 12 exit=%d stderr=%s", code, errBuf.String())
 	}
 	var allOutside, allDesc string
 	for _, line := range strings.Split(out.String(), "\n") {
@@ -1216,11 +1216,11 @@ func TestShowOutsideFlag(t *testing.T) {
 		}
 	}
 	if items := strings.Split(strings.TrimPrefix(allOutside, "  Outside, e.g. "), ", "); len(items) != 12 {
-		t.Fatalf("--all --show-outside 12 printed %d items, want 12: %q", len(items), allOutside)
+		t.Fatalf("--full --show-outside 12 printed %d items, want 12: %q", len(items), allOutside)
 	}
 	_, descEx, ok := strings.Cut(allDesc, " · e.g. ")
 	if !ok || len(strings.Split(descEx, ", ")) != 5 {
-		t.Fatalf("--all descriptor line unexpected: %q", allDesc)
+		t.Fatalf("--full descriptor line unexpected: %q", allDesc)
 	}
 
 	// Invalid flag values and combinations return exitUsage.
@@ -1263,5 +1263,27 @@ func TestShowOutsideFlag(t *testing.T) {
 	errBuf.Reset()
 	if code := run(context.Background(), []string{"--help"}, nil, &out, &errBuf); code != exitOK || !strings.Contains(out.String(), "--show-outside") {
 		t.Fatalf("--help exit=%d missing --show-outside:\n%s", code, out.String())
+	}
+}
+
+// --values and --full add to the report, whose hints name them, and the names
+// they replace are refused.
+func TestReportFlags(t *testing.T) {
+	const listing = "a/run-01.csv\na/run-02.csv\na/run-03.csv\n"
+	report := func(args ...string) (string, int) {
+		var out, errBuf bytes.Buffer
+		code := run(context.Background(), args, strings.NewReader(listing), &out, &errBuf)
+		return out.String(), code
+	}
+	if got, code := report("--values"); code != exitOK || !strings.Contains(got, "3 values in 01..03, none missing") {
+		t.Errorf("--values: exit %d:\n%s", code, got)
+	}
+	if got, code := report("--full"); code != exitOK || !strings.Contains(got, "an unknown share of logical bytes") {
+		t.Errorf("--full: exit %d:\n%s", code, got)
+	}
+	for _, flag := range []string{"--fields", "--all", "--folders", "--patterns"} {
+		if _, code := report(flag); code != exitUsage {
+			t.Errorf("%s: exit %d, want %d", flag, code, exitUsage)
+		}
 	}
 }

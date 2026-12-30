@@ -2477,7 +2477,7 @@ func TestFullFoldersViewIncludesNotableBranchBeyondCap(t *testing.T) {
 	}
 	joined := strings.Join(lines, "\n")
 	if !strings.Contains(joined, "zzzz/") {
-		t.Fatalf("--folders --all omitted notable branch zzzz/:\n%s", joined)
+		t.Fatalf("the full folders view omitted notable branch zzzz/:\n%s", joined)
 	}
 	if !strings.Contains(joined, "FOLDER (32 of more than 32)") {
 		t.Fatalf("expected heading with 32 folders, got:\n%s", joined)
