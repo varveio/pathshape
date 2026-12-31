@@ -992,15 +992,15 @@ func scannedShortHex(s string) bool {
 }
 
 // shortHexRoute reports whether a folder route shape can match a shortHex
-// name, either all digits ("\x00q") or one or two hex letters followed by
-// digits ("A\x00q", "ab\x00q"). Such rules carry HexMask so they stay
-// disjoint from a sibling hex-shard width rule.
+// name, either all digits ("\x00q") or one to three hex letters followed by
+// digits ("A\x00q", "ab\x00q", "abc\x00q"). Such rules carry HexMask so they
+// stay disjoint from a sibling hex-shard width rule.
 func shortHexRoute(shape string) bool {
 	if shape == markNumberRoute {
 		return true
 	}
 	prefix, ok := strings.CutSuffix(shape, markNumberRoute)
-	if !ok || len(prefix) == 0 || len(prefix) > 2 {
+	if !ok || len(prefix) == 0 || len(prefix) > 3 {
 		return false
 	}
 	for i := range len(prefix) {

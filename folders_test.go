@@ -1910,6 +1910,29 @@ func TestShortHexRouteDisjointFromSiblingHexShard(t *testing.T) {
 	)
 }
 
+// A folder among hex shards of its width is not counted by the rule of a
+// numbered series of wider names, even where no other row holds its file: the
+// shards hold another one, as a row that also fits would hide the mistake.
+func TestSeriesRuleLeavesHexShardsOut(t *testing.T) {
+	for _, c := range []struct {
+		name, series, shards string
+		rows                 []string
+	}{
+		{"three letters", "abc1 abc10 abc11 abc12", "00cd 1ac4 7e7b 9fe0", []string{"3 abc{10,11,12}/a.dat", "4 {00cd,1ac4,7e7b,9fe0}/b.dat"}},
+		{"number before a letter", "3f 1000f 1001f 1002f", "07 a1 e0 9c b4", []string{"3 {1000,1001,1002}f/a.dat", "5 {07,9c,a1,b4,e0}/b.dat"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := append(filesUnder(strings.Fields(c.series), "a.dat"), filesUnder(strings.Fields(c.shards), "b.dat")...)
+			s := checkedSummary(t, in)
+			checkRows(t, s, c.rows...)
+			if s.Outside.Measure.Count != 1 {
+				t.Fatalf("outside count = %d, want 1", s.Outside.Measure.Count)
+			}
+			verifyOracle(t, in)
+		})
+	}
+}
+
 func TestShortHexRouteExhaustive(t *testing.T) {
 	const hexChars = "0123456789abcdef"
 	var buf [4]byte
