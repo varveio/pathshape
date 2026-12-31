@@ -648,7 +648,9 @@ func (w *sampleWalk) siblings(set []cursor) *siblings {
 	}
 	if len(sb.wide) > 0 {
 		sb.corroborateOneDigitDirs(dirLiteral)
+		sb.keepShortHexIDs(dirLiteral)
 	}
+	sb.mask = hexShards(sb.dirs, dirLiteral)
 	for i, n := range dirCounts {
 		if dirLiteral[i] {
 			sb.literal[sb.dirs[i].name] = n
@@ -730,33 +732,12 @@ func (w *sampleWalk) observeNumericFolder(sb *siblings, d int, c cursor, next in
 }
 
 // finish settles what the names read show: the short fields that
-// matching sibling vocabularies open, the widths of hex folder names that
-// are shards, and the classes of the literal folder names that may make a
-// category.
+// matching sibling vocabularies open, and the classes of the literal folder
+// names that may make a category.
 func (sb *siblings) finish(enums map[position]siblingCodes) {
 	// Vary a short field only with matching sibling vocabularies in a complete sample.
 	for pos, parents := range enums {
 		sb.openEnum[pos] = parents.corroborated(pos.kind)
-	}
-	var hexCount, letters, counters [5]int
-	for s := range sb.literal {
-		if shortHex(s) {
-			hexCount[len(s)]++
-			if !digits(s) {
-				letters[len(s)]++
-				if letterThenDigits(s) {
-					counters[len(s)]++
-				}
-			}
-		}
-	}
-	for width, n := range hexCount {
-		// Require at least one letter-bearing shortHex sibling that is not a
-		// letter+digits counter (such as A01..F12 in a 96-well plate) before
-		// treating width-w names as hex shards.
-		if letters[width] > counters[width] && (n >= 4 || width >= 2 && n > letters[width]) {
-			sb.mask |= 1 << width
-		}
 	}
 	for s, n := range sb.literal {
 		if !categoryName(s, sb.mask) {
@@ -769,6 +750,33 @@ func (sb *siblings) finish(enums map[position]siblingCodes) {
 			sb.repeated[class]++
 		}
 	}
+}
+
+// hexShards is the widths, one bit each, at which the short hex names among
+// the literal folders of dirs are hex shards.
+func hexShards(dirs []leafEntry, literal []bool) int {
+	var hexCount, letters, counters [5]int
+	for i := range dirs {
+		if s := dirs[i].name; literal[i] && shortHex(s) {
+			hexCount[len(s)]++
+			if !digits(s) {
+				letters[len(s)]++
+				if letterThenDigits(s) {
+					counters[len(s)]++
+				}
+			}
+		}
+	}
+	mask := 0
+	for width, n := range hexCount {
+		// Require at least one letter-bearing shortHex sibling that is not a
+		// letter+digits counter (such as A01..F12 in a 96-well plate) before
+		// treating width-w names as hex shards.
+		if letters[width] > counters[width] && (n >= 4 || width >= 2 && n > letters[width]) {
+			mask |= 1 << width
+		}
+	}
+	return mask
 }
 
 // dirRule is the rule of folder name s, whose scan's route is route, among
@@ -851,6 +859,29 @@ func (sb *siblings) corroborateOneDigitDirs(dirLiteral []bool) {
 				dirLiteral[i] = false
 				break
 			}
+		}
+	}
+}
+
+// keepShortHexIDs makes a short hex name that corroborateOneDigitDirs read as
+// a counter (d7 beside d12) literal again where every wider number of its
+// series is in a hex shard: hexadecimal IDs without padding are no series.
+func (sb *siblings) keepShortHexIDs(dirLiteral []bool) {
+	shards := hexShards(sb.dirs, dirLiteral)
+	if shards == 0 {
+		return
+	}
+	series := map[string]bool{}
+	for _, l := range sb.dirs {
+		if letterThenDigits(l.name) && shards&(1<<len(l.name)) == 0 {
+			series[l.route] = true
+		}
+	}
+	for i := range sb.dirs {
+		l := &sb.dirs[i]
+		if shortHex(l.name) && hasOneDigit(l.scan.shape) && !series[l.route] {
+			l.scan, l.route = part{shape: l.name}, l.name
+			dirLiteral[i] = true
 		}
 	}
 }

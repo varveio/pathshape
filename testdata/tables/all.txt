@@ -28,4 +28,4 @@ all  477,714 files · 696.8 TiB · inventory of fixture
   + 1 smaller pattern · 2,691 files · 7.8 MiB · more past the limit of 15 · --full shows them
   Outside all 16 patterns: 177,908 files · 255.4 TiB · 27 empty, invalid or folder-marker names · largest share in technical/ (102.4 TiB), phase1/ (72.4 TiB), phase3/ (54.0 TiB)
   Key: per suffix = files that differ only in their ending, counted together; {A=…} and {=A} = the same text in both places; {name · N values} = N different names; {code · N values} = N different short codes
-  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-22).
+  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-23).

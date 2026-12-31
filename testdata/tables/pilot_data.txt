@@ -26,4 +26,4 @@ pilot_data  37,880 files · 12.4 TiB · inventory of fixture
   + 1 smaller pattern · 106 files · 35.6 GiB · more past the limit of 15 · --full shows them
   Outside all 15 patterns: 4,441 files · 840.8 GiB · 1 empty, invalid or folder-marker name
   Key: per suffix = files that differ only in their ending, counted together; {A=…} and {=A} = the same text in both places
-  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-22).
+  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-23).
