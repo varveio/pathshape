@@ -417,7 +417,6 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 		}
 		buckets := map[string]int{}
 		singles := map[string]bool{}
-		var widths, alpha, counters [5]int
 		type branch struct {
 			rule      refRule
 			constants string
@@ -502,6 +501,7 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 		}
 		slices.Sort(wideRoutes)
 		corroboratedDir := map[string]part{}
+		joined := map[string]int{} // the counts of names of those folders
 		if len(wideRoutes) > 0 {
 			var buf tokenBuffer
 			for name := range seenDirs {
@@ -526,27 +526,52 @@ func refLearn(rows []refEntry, fanout int) []*refRoute {
 					}
 					if allWide {
 						corroboratedDir[name] = proj
+						joined[name] = names[name]
 						delete(names, name)
 						break
 					}
 				}
 			}
 		}
-		for s := range names {
-			if shortHex(s) {
-				widths[len(s)]++
-				if !digits(s) {
-					alpha[len(s)]++
-					if refLetterThenDigits(s) {
-						counters[len(s)]++
+		shards := func() int {
+			var widths, alpha, counters [5]int
+			for s := range names {
+				if shortHex(s) {
+					widths[len(s)]++
+					if !digits(s) {
+						alpha[len(s)]++
+						if refLetterThenDigits(s) {
+							counters[len(s)]++
+						}
 					}
 				}
 			}
+			mask := 0
+			for w, n := range widths {
+				if alpha[w] > counters[w] && (n >= 4 || w >= 2 && n > alpha[w]) {
+					mask |= 1 << w
+				}
+			}
+			return mask
 		}
-		mask := 0
-		for w, n := range widths {
-			if alpha[w] > counters[w] && (n >= 4 || w >= 2 && n > alpha[w]) {
-				mask |= 1 << w
+		// A short hex name continues a series only where a folder outside
+		// the hex shards has its letters and a wider number, and is in a hex
+		// shard where the other names of its width are.
+		mask := shards()
+		for s, n := range joined {
+			series := !shortHex(s)
+			for other := range seenDirs {
+				series = series || refLetterThenDigits(other) && strings.TrimRight(other, "0123456789") == s[:len(s)-1] && mask&(1<<len(other)) == 0
+			}
+			if !series {
+				delete(corroboratedDir, s)
+				names[s] = n
+			}
+		}
+		mask = shards()
+		for s := range joined {
+			if shortHex(s) && mask&(1<<len(s)) != 0 {
+				delete(corroboratedDir, s)
 			}
 		}
 		for s, count := range names {

@@ -1849,6 +1849,26 @@ func TestPlateCoordinatesNotSplitAsHexShards(t *testing.T) {
 	verifyOracle(t, withDigit)
 }
 
+// A letter and a digit continue the numbered series of their letter (d1
+// beside d10), also among longer hexadecimal IDs, and stay an ID where only
+// other IDs hold the wider numbers.
+func TestShortHexNamesInASeries(t *testing.T) {
+	for _, c := range []struct {
+		name, folders string
+		rows          []string
+	}{
+		{"series", "d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12", []string{"12 d{1..12}/a.dat"}},
+		{"series beside longer IDs", "d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 1ac4 7e7b 9fe0 00cd", []string{"12 d{1..12}/a.dat", "4 {00cd,1ac4,7e7b,9fe0}/a.dat"}},
+		{"IDs without padding", "31 37 87 d7 012 1ac 7e7 d12", []string{"8 {hex}/a.dat"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := filesUnder(strings.Fields(c.folders), "a.dat")
+			checkRows(t, checkedSummary(t, in), c.rows...)
+			verifyOracle(t, in)
+		})
+	}
+}
+
 func TestShortHexRouteDisjointFromSiblingHexShard(t *testing.T) {
 	// Real 3-char hex shards (including a01, b02 alongside digit-only 000, 001
 	// and non-counter hex c3d, fff) beside 4-char letter+digits folders (a001..a006).

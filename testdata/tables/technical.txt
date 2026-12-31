@@ -24,4 +24,4 @@ technical  118,663 files · 242.1 TiB · inventory of fixture
                 .bam 8,404 files · 191.3 GiB | .bam.bai 8,404 files · 1.7 GiB | .bam.bas 8,404 files · 4.9 MiB
   Outside all 15 patterns: 44,337 files · 41.6 TiB · 12 empty, invalid or folder-marker names · largest share in working/ (33.1 TiB)
   Key: per suffix = files that differ only in their ending, counted together; {A=…} and {=A} = the same text in both places; {name · N values} = N different names; {code · N values} = N different short codes
-  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-22).
+  Gaps and combinations are left out: this answer was made by an older version of the pattern finder (sample-frozen-8, this one is sample-frozen-23).

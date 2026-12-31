@@ -766,7 +766,9 @@ func embeddedCounters(s string, i, j int, dir, asciiOnly, dirOneDigit bool, emit
 		}
 		if !singleChecked {
 			singleChecked = true
-			single = oneDigitRun(s[i:j]) && (!dir || !shortHex(s[i:j]))
+			// In a folder name a short hex token (3f, a1b) is no word and a
+			// counter, unless its one digit follows its letters (d1).
+			single = oneDigitRun(s[i:j]) && (!dir || !shortHex(s[i:j]) || h > i && k == j)
 		}
 		if single {
 			// One digit in a word (M1, R8, IW2, res1km, or with dirOneDigit
