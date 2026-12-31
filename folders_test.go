@@ -1850,8 +1850,8 @@ func TestPlateCoordinatesNotSplitAsHexShards(t *testing.T) {
 }
 
 // A letter and a digit continue the numbered series of their letter (d1
-// beside d10), also among longer hexadecimal IDs, and stay an ID where only
-// other IDs hold the wider numbers.
+// beside d10), also among longer hexadecimal IDs, and stay an ID among
+// shards of their width, or where only other IDs hold the wider numbers.
 func TestShortHexNamesInASeries(t *testing.T) {
 	for _, c := range []struct {
 		name, folders string
@@ -1859,6 +1859,7 @@ func TestShortHexNamesInASeries(t *testing.T) {
 	}{
 		{"series", "d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12", []string{"12 d{1..12}/a.dat"}},
 		{"series beside longer IDs", "d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 1ac4 7e7b 9fe0 00cd", []string{"12 d{1..12}/a.dat", "4 {00cd,1ac4,7e7b,9fe0}/a.dat"}},
+		{"shards beside a series", "07 3f a1 d4 e0 d10 d11", []string{"5 {07,3f,a1,d4,e0}/a.dat", "2 d{10,11}/a.dat"}},
 		{"IDs without padding", "31 37 87 d7 012 1ac 7e7 d12", []string{"8 {hex}/a.dat"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1908,6 +1909,29 @@ func TestShortHexRouteDisjointFromSiblingHexShard(t *testing.T) {
 		"6 store/a{001..006}/obj.bin",
 		"6 store/{hex}/obj.bin",
 	)
+}
+
+// A folder among hex shards of its width is not counted by the rule of a
+// numbered series of wider names, even where no other row holds its file: the
+// shards hold another one, as a row that also fits would hide the mistake.
+func TestSeriesRuleLeavesHexShardsOut(t *testing.T) {
+	for _, c := range []struct {
+		name, series, shards string
+		rows                 []string
+	}{
+		{"three letters", "abc1 abc10 abc11 abc12", "00cd 1ac4 7e7b 9fe0", []string{"3 abc{10,11,12}/a.dat", "4 {00cd,1ac4,7e7b,9fe0}/b.dat"}},
+		{"number before a letter", "3f 1000f 1001f 1002f", "07 a1 e0 9c b4", []string{"3 {1000,1001,1002}f/a.dat", "5 {07,9c,a1,b4,e0}/b.dat"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := append(filesUnder(strings.Fields(c.series), "a.dat"), filesUnder(strings.Fields(c.shards), "b.dat")...)
+			s := checkedSummary(t, in)
+			checkRows(t, s, c.rows...)
+			if s.Outside.Measure.Count != 1 {
+				t.Fatalf("outside count = %d, want 1", s.Outside.Measure.Count)
+			}
+			verifyOracle(t, in)
+		})
+	}
 }
 
 func TestShortHexRouteExhaustive(t *testing.T) {

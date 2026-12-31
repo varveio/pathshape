@@ -88,7 +88,7 @@ Excerpt of the `Summary` JSON produced:
 
 ```json
 {
-  "algorithm_version": "sample-frozen-23",
+  "algorithm_version": "sample-frozen-24",
   "inference": {
     "sample_size": 4,
     "method": "sample_frozen_recount",
