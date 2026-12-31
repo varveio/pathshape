@@ -1644,7 +1644,7 @@ func refCompactTime(v string) bool {
 var (
 	refPrefixedCounterRE  = regexp.MustCompile(`^[A-Z]{2,4}[0-9]{4,}$`)
 	refLetterThenDigitsRE = regexp.MustCompile(`^[A-Za-z]+[0-9]{2,}$`)
-	refShortHexRouteRE    = regexp.MustCompile(`^(?:[A-Fa-f]{1,2})?\x00q$`)
+	refShortHexRouteRE    = regexp.MustCompile(`^(?:[A-Fa-f]{1,3})?\x00q$`)
 )
 
 func refLetterThenDigits(s string) bool {
