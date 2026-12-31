@@ -31,7 +31,7 @@ All notable changes to pathshape are documented in this file.
 
 ### Fixed
 
-- **Short folder names that look hexadecimal (`tokens.go`, `discover.go`):** Read `d1` … `d9` beside `d10` … `d200` as one series, `d{1..200}`. Before, a letter from `a` to `f` and one digit was taken for a hexadecimal ID and split off as `{hex}`. Such a name among hexadecimal IDs of its length stays one.
+- **Short folder names that look hexadecimal (`tokens.go`, `discover.go`):** Read `d1` … `d9` beside `d10` … `d200` as one series, `d{1..200}`. Before, a letter from `a` to `f` and one digit was taken for a hexadecimal ID and split off as `{hex}`. Such a name among hexadecimal IDs of its length stays one. This fixes a lone series, and several series that each reach two digits; a series beside a few sibling names that do not form one (`d1` … `d30` beside `e1`, `e2`, `e3`) can still split.
 - **Counters after a backslash (`tokens.go`):** Find `f\\{01..30}.dat` in `f\01.dat` … `f\30.dat`, which gave `No pattern repeats here.`
 - **Names with braces (`token_reading.go`, `render.go`):** Find patterns in names that hold `{` or `}`, which were left out without a word. Names that no pattern is compared with (too long, too deep, or not a file name) are counted in `Outside.Skipped` (`skipped_count` in JSON) and in the report.
 - **Escaped names (breaking, `Row.Template`, `Row.Display`):** Write names in one scheme in which no two are the same: `\\`, `\{` and `\}` for a name's own backslash and braces, `\u{HEX}` for unsafe characters, and `\x{HEX}` for bytes that are not UTF-8. Every path that the report, `--outside` and `--select` on a terminal, and `skipping` warnings print is written this way. See [Escaped names](docs/json.md#escaped-names).
