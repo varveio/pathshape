@@ -4,6 +4,8 @@ All notable changes to pathshape are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
 ### Added
 
 - **Stratified byte-share estimates (`estimate.go`, `output.go`, `explain.go`):** Added `Row.ByteShare` (`estimated_byte_share` in JSON) and `Estimate.CoveredBytes` (`covered_byte_share` in JSON) for incomplete-sample (`sample_estimate`) summaries using a stratified ratio estimator (heavy files counted 1:1, sampled non-heavy bytes scaled to exact remaining eligible bytes). Both fields remain `nil` and omitted when sizes are unknown, partial, zero, or non-heavy bytes cannot be scaled. Updated estimate table output to render `FILES%  BYTES%  PATTERN` (falling back to `SHARE  PATTERN` when byte shares are absent) and filter default rows at the `>= 1%` file-or-byte share threshold.
