@@ -107,7 +107,7 @@ func resolvedVersion() (ver, rev, built string) {
 		}
 	}
 	if ver == "" {
-		ver = "0.3.0-dev"
+		ver = "0.4.0-dev"
 	}
 	if rev == "" {
 		rev = "unknown"
